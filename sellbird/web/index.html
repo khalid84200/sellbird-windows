@@ -491,7 +491,7 @@
   <div class="subhead">Sending</div>
   <div id="sending-mode-card"></div>
 
-  <div class="subhead">Email provider <span class="hint">Active: <b id="active-provider">…</b>. Set <code>channels.email.provider</code> in <code>sellbird.yaml</code> to gmail, microsoft, smtp or instantly</span></div>
+  <div class="subhead">Email provider <span class="hint">Active: <b id="active-provider">…</b>. Available values for <code>channels.email.provider</code> (<code>sellbird.yaml</code>): gmail, microsoft, smtp or instantly.</span></div>
   <div class="card">
     <div class="settings-row">
       <div>
@@ -675,9 +675,11 @@
   <div class="help-section">
     <h2>Getting started</h2>
     <p>There are three things to do:</p>
-    <pre>1. Open Set up, then Sending and keys, and connect an email provider (Gmail recommended)
-2. Train Sellbird on your product (through Claude or the command line)
-3. Open Set up, then Engine, and click Start</pre>
+    <ol>
+      <li>Open Set up, then Sending and keys, and connect an email provider (Gmail recommended)</li>
+      <li>Train Sellbird on your product (through Claude or the command line)</li>
+      <li>Open Set up, then Engine, and click Start</li>
+    </ol>
     <p>Today shows exactly what's done and what still needs to happen.</p>
   </div>
 
@@ -778,7 +780,9 @@
 </div>
 </div>
 
-<script src="/static/app.js"></script>
+<script src="/static/i18n-core-fr.js"></script>
+<script src="/static/i18n-sections-fr.js"></script>
 <script src="/static/i18n.js"></script>
+<script src="/static/app.js"></script>
 </body>
 </html>

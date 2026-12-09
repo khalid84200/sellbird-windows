@@ -57,9 +57,9 @@ def browser():
         b.close()
 
 
-def _click(browser, init, tabs, mode="open", tools="pass"):
-    page = browser.new_page()
-    page.set_content(HOST % (json.dumps(mcp_cards.card_html()).replace("</", "<\\/"), json.dumps(CARD), json.dumps(LINK),
+def _click(browser, init, tabs, mode="open", tools="pass", card=CARD):
+    page = browser.new_page(locale="en-US")
+    page.set_content(HOST % (json.dumps(mcp_cards.card_html()).replace("</", "<\\/"), json.dumps(card), json.dumps(LINK),
                              json.dumps(init), json.dumps(tabs), json.dumps(mode), json.dumps(tools)))
     frame = page.frame_locator("#f")
     frame.locator("button.pri").first.click()
@@ -88,6 +88,23 @@ def test_with_no_tab_a_host_that_opens_links_gets_the_one_use_link_and_the_tab_i
     assert _calls(page) == ["dashboard_navigate", "dashboard_open", "ui/open-link", "dashboard_navigate"]
     assert [m for m in page.evaluate("window.seen") if m["method"] == "ui/open-link"][0]["params"] == {"url": LINK}
     assert "Opened Sellbird in a new tab." in frame.locator(".fb").inner_text()
+    page.close()
+
+
+def test_french_host_uses_translated_card_and_preserves_the_email_subject(browser):
+    from playwright.sync_api import expect
+
+    outbox = {"pending": [{"subject": "Today", "to_email": "person@example.test"}]}
+    english = mcp_cards.needs_you_card(outbox, [], {}, {}, {})
+    french = mcp_cards.needs_you_card(outbox, [], {}, {}, {}, language="fr")
+    page, frame = _click(
+        browser, {**CODEX, "hostContext": {"locale": "fr-MA"}}, tabs=0,
+        card={**english, "localizations": {"fr": french}},
+    )
+    expect(frame.locator("html")).to_have_attribute("lang", "fr")
+    expect(frame.get_by_role("button", name="Examiner", exact=True)).to_be_visible()
+    expect(frame.get_by_text("Today", exact=True)).to_be_visible()
+    expect(frame.locator(".fb")).to_have_text("Page ouverte dans votre onglet Sellbird.")
     page.close()
 
 
@@ -134,7 +151,7 @@ GO = {"url": "http://127.0.0.1:5555/api/navigate/card", "pass": "P" * 32}
 def _click_with_pass(browser, init, tools, answer):
     """The card carries a pass. `answer` is what the dashboard says to its
     direct post: {"delivered": ...}, or None when the app's sandbox blocks it."""
-    page = browser.new_page()
+    page = browser.new_page(locale="en-US")
     posts = []
 
     def handle(route):
@@ -184,7 +201,7 @@ def test_a_blocked_direct_post_falls_back_to_the_prompt(browser):
 
 
 def test_a_pass_for_somewhere_other_than_this_machines_dashboard_is_ignored(browser):
-    page = browser.new_page()
+    page = browser.new_page(locale="en-US")
     hits = []
     page.route("**/*", lambda r: (hits.append(r.request.url), r.continue_()) if "example" in r.request.url else r.continue_())
     bad = {**CARD, "go": {"url": "https://evil.example/api/navigate/card", "pass": "P" * 32}}

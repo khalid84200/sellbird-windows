@@ -30,6 +30,7 @@ from typing import Callable, Literal
 import httpx
 
 from sellbird import dashboard_instance
+from sellbird.native_language import native_language
 
 logger = logging.getLogger("sellbird.tray")
 
@@ -45,6 +46,28 @@ COLORS = {"running": "#2e9e5b", "paused": "#c9a227", "stopped": "#8a8f98"}
 NOT_RUNNING = "The dashboard isn't running."
 UNREACHABLE = "Couldn't reach the dashboard."
 SIGNED_OUT = "The dashboard didn't accept the saved token. Open it from the menu."
+
+_FR = {
+    "starting…": "démarrage…",
+    "not running": "inactif",
+    "signed out": "non connecté",
+    "stopped": "arrêté",
+    "running, sending paused": "en cours d’exécution, envois suspendus",
+    "running": "en cours d’exécution",
+    "Open dashboard": "Ouvrir le tableau de bord",
+    "Stop Sellbird": "Arrêter Sellbird",
+    "Start Sellbird": "Démarrer Sellbird",
+    "Resume sending": "Reprendre les envois",
+    "Pause sending": "Suspendre les envois",
+    "Start the dashboard": "Démarrer le tableau de bord",
+    "Start at login": "Démarrer à l’ouverture de session",
+    "Quit (Sellbird keeps running)": "Quitter (Sellbird continue de fonctionner)",
+    "Quit": "Quitter",
+    "Start at login didn't change.": "Impossible de modifier le démarrage à l’ouverture de session.",
+    NOT_RUNNING: "Le tableau de bord n’est pas en cours d’exécution.",
+    UNREACHABLE: "Le tableau de bord est inaccessible.",
+    SIGNED_OUT: "Le tableau de bord a refusé le jeton enregistré. Ouvrez-le depuis le menu.",
+}
 
 
 class TrayUnavailable(Exception):
@@ -241,7 +264,7 @@ class TrayController:
 
 # ── The menu ──
 
-def state_label(status: TrayStatus) -> str:
+def _state_label(status: TrayStatus) -> str:
     if status.dashboard == "starting":
         return "starting…"
     if status.dashboard != "running":
@@ -253,13 +276,22 @@ def state_label(status: TrayStatus) -> str:
     return "running, sending paused" if status.sending_paused else "running"
 
 
+def state_label(status: TrayStatus, language: str = "en") -> str:
+    label = _state_label(status)
+    return _FR[label] if language == "fr" else label
+
+
+def status_error(message: str, language: str = "en") -> str:
+    return _FR.get(message, message) if language == "fr" else message
+
+
 def icon_state(status: TrayStatus) -> str:
     if status.dashboard != "running" or status.loop != "running":
         return "stopped" if status.dashboard != "running" else "paused"
     return "paused" if status.sending_paused else "running"
 
 
-def menu_items(status: TrayStatus, autostart_on: bool) -> list[MenuRow]:
+def menu_items(status: TrayStatus, autostart_on: bool, language: str = "en") -> list[MenuRow]:
     up = status.dashboard == "running" and not status.error
     rows = [MenuRow(f"Sellbird: {state_label(status)}", None, False),
             MenuRow("Open dashboard", "open", status.dashboard == "running")]
@@ -275,6 +307,9 @@ def menu_items(status: TrayStatus, autostart_on: bool) -> list[MenuRow]:
         rows.append(MenuRow("Start the dashboard", "start_dashboard", True))
     rows.append(MenuRow("Start at login", "toggle_autostart", True, checked=autostart_on))
     rows.append(MenuRow("Quit (Sellbird keeps running)" if up else "Quit", "quit", True))
+    if language == "fr":
+        return [MenuRow(f"Sellbird : {state_label(status, language)}", None, False),
+                *(MenuRow(_FR[row.label], row.action, row.enabled, row.checked) for row in rows[1:])]
     return rows
 
 
@@ -450,6 +485,7 @@ class TrayApp:
         self._autostart = autostart if autostart is not None else (lambda: _autostart_on())
         self._spawn = spawn
         self._ui = ui if ui is not None else main_thread_scheduler()
+        self.language = native_language()
         self.status = TrayStatus("stopped", "unknown")
         self.autostart_on = False
         self.icon = None
@@ -485,7 +521,7 @@ class TrayApp:
 
     def menu_items(self) -> list:
         with self._lock:
-            rows = menu_items(self.status, self.autostart_on)
+            rows = menu_items(self.status, self.autostart_on, self.language)
         items = []
         for row in rows:
             action = None if row.action is None else self._handler(row.action)
@@ -509,7 +545,8 @@ class TrayApp:
             if action == "toggle_autostart":
                 message, ok = self._toggle_autostart()
                 if not ok:
-                    self._notify(message)
+                    fallback = _FR["Start at login didn't change."]
+                    self._notify(_FR.get(message, fallback) if self.language == "fr" else message)
             elif action == "open":
                 message = "" if self.controller.open_dashboard() else NOT_RUNNING
             elif action in _ACTIONS:

@@ -3,6 +3,8 @@ let companyDrill = false;      // true while viewing a single company's contacts
 let _companies = [], _prospects = [], _campaigns = [];
 let _signals = null;           // last /api/signals payload, for the cohort builder
 let _desk = { items: [], i: 0 };
+const dockLabels = new Map(Array.from(document.querySelectorAll('.navitem'), item =>
+  [item.dataset.place, item.getAttribute('aria-label')]));
 
 // ── Appearance ──
 //
@@ -52,6 +54,23 @@ function escHtml(s) {
   return String(s).replace(/[&<>"']/g, ch => (
     {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]
   ));
+}
+
+// Message subjects, bodies and other external text pass through unchanged.
+function verbatim(s) {
+  return s == null || s === '' ? '' : '<span data-no-i18n>' + escHtml(s) + '</span>';
+}
+
+function uiText(value) {
+  return window.sellbirdI18n ? window.sellbirdI18n.t(value) : value;
+}
+
+function dashboardLocale() {
+  return window.sellbirdI18n?.locale || 'en-US';
+}
+
+function todayDateLabel() {
+  return new Date().toLocaleDateString(dashboardLocale(), {weekday: 'long', month: 'long', day: 'numeric'});
 }
 
 // A value placed inside an onclick handler as a JS string: JSON-quote it,
@@ -160,9 +179,9 @@ function formatDate(d) {
     let t = String(d).trim().replace(' ', 'T');
     if (/^\d{4}-\d\d-\d\dT/.test(t) && !/[zZ]$|[+-]\d\d:?\d\d$/.test(t)) t += 'Z';  // stored UTC
     const dt = new Date(t);
-    if (isNaN(dt)) return escHtml(d);
-    return dt.toLocaleString('en-US', {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
-  } catch { return escHtml(d); }
+    if (isNaN(dt)) return String(d);
+    return dt.toLocaleString(dashboardLocale(), {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+  } catch { return String(d); }
 }
 
 // ── Small render helpers ──
@@ -200,7 +219,7 @@ function relTime(d) {
   if (mins >= 60 * 24 && mins < 60 * 48) return 'Yesterday';
   const opts = {month: 'short', day: 'numeric'};
   if (dt.getFullYear() !== new Date().getFullYear()) opts.year = 'numeric';
-  return dt.toLocaleDateString('en-US', opts);
+  return dt.toLocaleDateString(dashboardLocale(), opts);
 }
 
 function dayLabel(d) {
@@ -211,12 +230,19 @@ function dayLabel(d) {
   const diff = Math.round((today - that) / 86400000);
   if (diff === 0) return 'Today';
   if (diff === 1) return 'Yesterday';
-  return dt.toLocaleDateString('en-US', {weekday: 'long', month: 'short', day: 'numeric'});
+  return dt.toLocaleDateString(dashboardLocale(), {weekday: 'long', month: 'short', day: 'numeric'});
 }
 
 function timeOfDay(d) {
   const dt = parseTs(d);
-  return isNaN(dt) ? '' : dt.toLocaleTimeString('en-US', {hour: 'numeric', minute: '2-digit'});
+  return isNaN(dt) ? '' : dt.toLocaleTimeString(dashboardLocale(), {hour: 'numeric', minute: '2-digit'});
+}
+
+const dateLabels = {full: formatDate, short: inboxDate, day: dayLabel, time: timeOfDay};
+function dateHtml(value, format = 'full') {
+  if (!value) return '';
+  return '<time data-date-value="' + escHtml(value) + '" data-date-format="' + format + '">' +
+    escHtml(dateLabels[format](value)) + '</time>';
 }
 
 // Columns of a tiny bar chart; the last day is "today".
@@ -664,7 +690,7 @@ function showTab(id, opts) {
   // The tab's title follows the page (a stat page sets its own once it loads).
   const pageHead = document.querySelector('#' + id + ' .section-head h1');
   const pageName = pageHead ? pageHead.textContent.trim() : '';
-  document.title = id === 'today' || !pageName ? 'Sellbird' : pageName + ' · Sellbird';
+  document.title = id === 'today' || !pageName ? 'Sellbird' : uiText(pageName) + ' · Sellbird';
   if (!opts.fromHash) {
     const frag = '#' + (id === 'person' && _personId ? 'person/' + encodeURIComponent(_personId)
                         : id === 'stat' ? 'stat/' + _statKey : id);
@@ -893,7 +919,7 @@ async function loadLiveStatus() {
     (d.next ? '<div class="live-next">' + icon('arrow') + '<span><b>Next</b> · ' + escHtml(d.next) + '</span>' +
       (d.next_tab ? '<button class="btn btn-secondary btn-sm" onclick="goTab(' + jsq(d.next_tab) + ')">Go</button>' : '') +
       '</div>' : '') +
-    '<div class="live-flag">Updated ' + new Date().toLocaleTimeString() + '. Refreshes every 10 seconds.</div>';
+    '<div class="live-flag">Updated ' + new Date().toLocaleTimeString(dashboardLocale()) + '. Refreshes every 10 seconds.</div>';
 }
 
 // KPI cards. Totals come from /api/today; the 14-day bars from /api/trend.
@@ -995,8 +1021,7 @@ async function todayAnswer(data, needs) {
   const then = waiting
     ? ' ' + plural(waiting, 'email is', 'emails are') + ' waiting for your OK.'
     : needs ? ' ' + plural(needs, 'thing needs', 'things need') + ' you.' : ' Nothing needs you.';
-  const date = new Date().toLocaleDateString(undefined, {weekday: 'long', month: 'long', day: 'numeric'});
-  setAnswer('today', needs ? toneBadge('warn', needs + ' need you') : toneBadge('good', 'All clear'), first + then, date);
+  setAnswer('today', needs ? toneBadge('warn', needs + ' need you') : toneBadge('good', 'All clear'), first + then, todayDateLabel());
 }
 
 // What the agent did, mixed with what you did: every line from a record.
@@ -1021,7 +1046,7 @@ function navCount(id, n) {
   const item = el.closest('.navitem');
   if (item) {
     el.setAttribute('aria-hidden', 'true');
-    const name = (item.querySelector('.lbl') || {}).textContent || '';
+    const name = dockLabels.get(item.dataset.place) || '';
     item.setAttribute('aria-label', name + (n > 0 ? ', ' + n + ' waiting' : ''));
   }
 }
@@ -1572,9 +1597,9 @@ async function runCohort() {
       '<th>Company</th><th>Domain</th><th>Industry</th><th>Location</th>' +
       '</tr></thead><tbody>' +
       data.companies.map(c =>
-        '<tr><td>' + escHtml(c.name) + '</td><td class="muted">' + escHtml(c.domain) + '</td>' +
-        '<td class="muted">' + escHtml(c.industry) + '</td>' +
-        '<td class="muted">' + escHtml(c.location) + '</td></tr>'
+        '<tr><td data-no-i18n>' + escHtml(c.name) + '</td><td class="muted" data-no-i18n>' + escHtml(c.domain) + '</td>' +
+        '<td class="muted" data-no-i18n>' + escHtml(c.industry) + '</td>' +
+        '<td class="muted" data-no-i18n>' + escHtml(c.location) + '</td></tr>'
       ).join('') + '</tbody></table></div>';
 
     const first = data.offset + 1, last = data.offset + data.companies.length;
@@ -1833,7 +1858,7 @@ async function loadSellbirdStatus() {
   const meta = document.getElementById('control-meta');
   if (running && data.pid) {
     let info = 'PID ' + escHtml(String(data.pid));
-    if (data.started_at) info += ' &middot; started ' + formatDate(data.started_at);
+    if (data.started_at) info += ' &middot; <span>Started</span> ' + dateHtml(data.started_at);
     meta.innerHTML = info;
   } else {
     meta.innerHTML = 'Sellbird wakes every few minutes, does what needs doing, and sleeps.';
@@ -1932,10 +1957,10 @@ function quotaCardHtml(data) {
   for (const [key, w] of Object.entries(data.quota)) {
     const pct = Math.min(100, Math.max(0, w.utilization || 0));
     const color = pct >= 80 ? 'yellow' : 'green';
-    const resets = w.resets_at ? 'resets ' + formatDate(w.resets_at) : '';
+    const resets = w.resets_at ? '<span>Resets</span> ' + dateHtml(w.resets_at) : '';
     html += '<div class="progress-wrap">' +
       '<div class="progress-label">' +
-        '<span class="text">' + escHtml(labels[key] || key) + (resets ? ' &middot; ' + escHtml(resets) : '') + '</span>' +
+        '<span class="text">' + escHtml(labels[key] || key) + (resets ? ' &middot; ' + resets : '') + '</span>' +
         '<span class="pct">' + pct.toFixed(0) + '%</span>' +
       '</div>' +
       '<div class="progress-bar"><div class="progress-fill ' + color + '" style="width:' + pct + '%"></div></div>' +
@@ -2106,16 +2131,16 @@ async function loadOutbox() {
 
   list.innerHTML = '<div class="secs one">' +
     table('Approved and scheduled', data.approved, [
-      ['To', r => r.to_email], ['Step', r => r.step], ['Subject', r => r.subject],
-      ['Sends', r => r.status === 'sending' ? badge(r.status) : escHtml(formatDate(r.send_at)), true, true],
+      ['To', r => r.to_email], ['Step', r => r.step], ['Subject', r => verbatim(r.subject), false, true],
+      ['Sends', r => r.status === 'sending' ? badge(r.status) : dateHtml(r.send_at), true, true],
     ], go('See the calendar', "goTab('calendar')")) +
     table('Recently sent', data.sent, [
-      ['To', r => r.to_email], ['Step', r => r.step], ['Subject', r => r.subject],
-      ['Sent', r => formatDate(r.sent_at), true],
+      ['To', r => r.to_email], ['Step', r => r.step], ['Subject', r => verbatim(r.subject), false, true],
+      ['Sent', r => dateHtml(r.sent_at), true, true],
     ], go('Open the numbers', "openStat('sent')")) +
     table('Didn\'t send', data.failed, [
       ['To', r => r.to_email], ['Status', r => badge(r.status), false, true],
-      ['Reason', r => r.error, true], ['Updated', r => formatDate(r.updated_at), true],
+      ['Reason', r => r.error, true], ['Updated', r => dateHtml(r.updated_at), true, true],
     ], go('Check your inboxes', "goTab('inboxes')")) + '</div>';
 }
 
@@ -2206,7 +2231,7 @@ function sendingModeCard(m) {
       'to, or gives an address at, a site that isn’t yours, or quotes Sellbird’s own instructions: text from ' +
       'websites and replies can try to steer what it writes. The first reply after you undo an opt-out waits too.</p>' +
     '<p class="muted">Counted as yours: ' + domains + (m.booking_page ? '; your booking page ' + escHtml(m.booking_page) : '') +
-      '. Add others under <code>channels.email.link_domains</code> in <code>' + escHtml(m.file) + '</code>, or ' +
+      '. Add others under <code>channels.email.link_domains</code> in the file <code>' + escHtml(m.file) + '</code>, or ' +
       '<button type="button" class="linklike" onclick="copyPrompt(\'Add my other websites to channels.email.link_domains in Sellbird.\')">ask your agent</button>.</p>';
   if (auto) {
     html += '<div class="convo-actions"><span class="muted">Turning it off works at once: emails autopilot ' +
@@ -2309,8 +2334,8 @@ function renderDraft(it) {
     ? '<input id="desk-subject" class="desk-edit-subject" aria-label="Subject" value="' + escHtml(unsaved.subject) + '"' +
         fixedSubject + ' oninput="deskKeep()">' +
       '<textarea id="desk-body" class="desk-edit-body" aria-label="Email" rows="10" oninput="deskKeep()">' + escHtml(unsaved.body) + '</textarea>'
-    : '<div><div class="subject">' + escHtml(it.subject || '(no subject)') + '</div>' +
-      '<div class="body">' + escHtml(it.body) + '</div></div>';
+    : '<div><div class="subject">' + (it.subject ? verbatim(it.subject) : '(no subject)') + '</div>' +
+      '<div class="body" data-no-i18n>' + escHtml(it.body) + '</div></div>';
   const acts = editing
     ? '<button class="btn btn-primary btn-sm" onclick="deskSave(' + jsq(it.id) + ')">Save</button>' +
       '<button class="btn btn-sm" onclick="deskEdit(null)">Cancel</button>'
@@ -2323,18 +2348,19 @@ function renderDraft(it) {
     '<button type="button" class="draft-head" aria-expanded="' + open + '" aria-controls="dm-' + escHtml(it.id) + '" ' +
       'onclick="toggleDraft(' + jsq(it.id) + ')">' +
       '<span class="who" aria-hidden="true">' + initials(parts[0], parts[1]) + '</span>' +
-      '<span class="grow"><span class="t" style="display:block">' + escHtml(name) +
-        (c.company ? ' <span class="muted" style="font-weight:400">· ' + escHtml(c.company) + '</span>' : '') + '</span>' +
-        '<span class="s" style="display:block">' + escHtml(it.subject || '(no subject)') + '</span></span>' +
+      '<span class="grow"><span class="t" style="display:block">' + verbatim(name) +
+        (c.company ? ' <span class="muted" data-no-i18n style="font-weight:400">· ' + escHtml(c.company) + '</span>' : '') + '</span>' +
+        '<span class="s" style="display:block">' + (it.subject ? verbatim(it.subject) : '(no subject)') + '</span></span>' +
       kind + icon('chevron', 'chev') + '</button>' +
     '<div class="draft-body" id="dm-' + escHtml(it.id) + '"><div><div class="draft-mail">' +
       '<div class="agentnote">' + SPARK_SVG + '<div><b>Why ' + escHtml(first) + ':</b> ' +
-        (why.text ? escHtml(why.text) : 'no reason was recorded for this one, so check their site before you approve.') +
-        (why.role ? ' ' + escHtml(why.role) + '.' : '') + '</div></div>' +
+        (why.text ? verbatim(why.text) : 'no reason was recorded for this one, so check their site before you approve.') +
+        (why.role ? ' ' + verbatim(why.role) + '.' : '') + '</div></div>' +
       (held ? '<div class="banner wait">' + icon('alert') + '<div><b>Sellbird held this instead of sending it</b>' +
         '<p>' + escHtml(held) + '. Read it first: text from a website or an email can try to steer what Sellbird writes.</p></div></div>' : '') +
-      '<p class="draft-to">To ' + escHtml(it.to_email) + ' · sends ' + escHtml(formatDate(it.send_at)) + '</p>' +
-      draft + (added ? '<div class="desk-footer" title="Added when it sends">' + escHtml(added) + '</div>' : '') +
+      '<p class="draft-to"><span>To</span> ' + verbatim(it.to_email) +
+        (it.send_at ? ' · <span>Sends</span> ' + dateHtml(it.send_at) : '') + '</p>' +
+      draft + (added ? '<div class="desk-footer" title="Added when it sends">' + verbatim(added) + '</div>' : '') +
       '<div class="draft-acts">' + acts + '</div>' +
     '</div></div></div></div></div>';
 }
@@ -2559,13 +2585,13 @@ function renderCompaniesPage(page) {
       : escHtml(c.domain);
     html += '<tr class="rowlink">' +
       '<td><div class="cell-stack"><span class="cell-main"><a class="rowmain" href="#companies" onclick="showCompanyContacts(' + i +
-        ');return false">' + escHtml(c.name || c.domain || 'Unnamed') + '</a></span>' +
+        ');return false">' + (verbatim(c.name || c.domain) || 'Unnamed') + '</a></span>' +
         '<span class="cell-sub">' + domain + '</span></div></td>' +
       '<td title="' + escHtml((c.fit_reasons || []).join(' · ')) + '">' +
         (typeof c.fit === 'number' ? meterHtml(c.fit) : '') + '</td>' +
       '<td title="' + escHtml(c.register_why || '') + '">' + escHtml(c.register_status || '') + '</td>' +
-      '<td>' + (c.industry ? '<span class="tag">' + escHtml(c.industry) + '</span>' : '') + '</td>' +
-      '<td>' + escHtml(c.location) + '</td>' +
+      '<td>' + (c.industry ? '<span class="tag" data-no-i18n>' + escHtml(c.industry) + '</span>' : '') + '</td>' +
+      '<td data-no-i18n>' + escHtml(c.location) + '</td>' +
       '<td class="num">' + (c.contact_count || 0) + '</td>' +
       '<td class="muted">' + relTime(c.created_at) + '</td></tr>';
   });
@@ -2606,7 +2632,7 @@ function companyInfoCard(company, profile) {
   const form = by('CONTACT_FORM_URL')[0];
   const shown = new Set(['DECISION_MAKER_TITLE', 'CONTACT_FOUND', 'CONTACT_FORM_URL', 'HIRING_ROLE', 'FOUND_IN_SERP', 'TECH_STACK']);
   const other = Object.values(latest).filter(o => !shown.has(o.signal_code));
-  let html = '<div class="card" style="margin-bottom:16px"><div class="card-head"><h3>' + escHtml(c.name || c.domain) + '</h3>' +
+  let html = '<div class="card" style="margin-bottom:16px"><div class="card-head"><h3 data-no-i18n>' + escHtml(c.name || c.domain) + '</h3>' +
     '<span class="meta">' + (typeof company.fit === 'number' ? 'Fit ' + company.fit + ' / 100' : '') + '</span></div>' +
     '<table><tbody>' +
     row('Website', link(website, c.domain || website)) +
@@ -2647,8 +2673,8 @@ async function showCompanyContacts(index) {
     for (const p of data) {
       const phoneIcon = p.phone_verified ? ' <span class="muted">&#10003;</span>' : '';
       html += '<tr><td><div class="cell-row"><span class="avatar">' + initials(p.first_name, p.last_name) + '</span>' +
-          '<div class="cell-stack"><span class="cell-main">' + escHtml(p.first_name) + ' ' + escHtml(p.last_name) + '</span>' +
-          '<span class="cell-sub">' + escHtml(p.title) + '</span></div></div></td>' +
+          '<div class="cell-stack"><span class="cell-main" data-no-i18n>' + escHtml(p.first_name) + ' ' + escHtml(p.last_name) + '</span>' +
+          '<span class="cell-sub" data-no-i18n>' + escHtml(p.title) + '</span></div></div></td>' +
         '<td>' + escHtml(p.email) + emailTag(p) + '</td>' +
         '<td>' + escHtml(p.phone) + phoneIcon + '</td>' +
         '<td>' + (safeHref(p.linkedin_url) ? '<a href="' + safeHref(p.linkedin_url) + '" target="_blank" rel="noopener noreferrer">Profile</a>' : '') + '</td>' +
@@ -2660,7 +2686,7 @@ async function showCompanyContacts(index) {
 }
 
 async function submitFeedback(entityType, entityId, promptText) {
-  const comment = prompt(promptText || 'Add your feedback:');
+  const comment = prompt(uiText(promptText || 'Add your feedback:'));
   if (!comment) return;
   const data = await api('/api/feedback', {
     method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -2769,8 +2795,8 @@ async function setStage(i, stage) {
 async function markMeeting(i) {
   const p = _prospects[i];
   if (!p) return;
-  const when = prompt('A meeting is booked with ' + ([p.first_name, p.last_name].filter(Boolean).join(' ') || p.email) +
-    '. Their follow-ups stop.\n\nWhen is it? Optional, for example 2026-03-10 15:00', '');
+  const when = prompt(uiText('A meeting is booked with ' + ([p.first_name, p.last_name].filter(Boolean).join(' ') || p.email) +
+    '. Their follow-ups stop.\n\nWhen is it? Optional, for example 2026-03-10 15:00'), '');
   if (when === null) { loadProspects(); return; }
   let starts = '';
   if (when.trim()) {
@@ -2790,8 +2816,8 @@ async function markMeeting(i) {
 
 // One person as a row: who they are, where they stand, what you can do.
 function contactRow(p, i) {
-  const name = [p.first_name, p.last_name].filter(Boolean).map(escHtml).join(' ') || escHtml(p.email);
-  const role = [p.title, p.company].filter(Boolean).map(escHtml).join(', ');
+  const name = verbatim([p.first_name, p.last_name].filter(Boolean).join(' ') || p.email);
+  const role = verbatim([p.title, p.company].filter(Boolean).join(', '));
   const reach = [escHtml(p.email) + emailTag(p), p.phone ? escHtml(p.phone) +
     (p.phone_verified ? ' <span class="verified" title="Phone verified">&#10003;</span>' : '') : '']
     .filter(x => x.trim()).join(' · ');
@@ -3097,14 +3123,14 @@ async function loadCampaigns() {
       stepsHtml += '<div class="email-step"><span class="step-dot">' + escHtml(String(step.step || '?')) + '</span>' +
         '<div><div class="step-num">' + (s === 0 ? 'First email' : 'Follow-up') +
         (step.delay_days ? ' &middot; ' + escHtml(String(step.delay_days)) + ' days after the last' : '') + '</div>' +
-        '<div class="subject">' + escHtml(step.subject) + '</div>' +
-        '<div class="body">' + escHtml(step.body) + '</div>' +
+        '<div class="subject" data-no-i18n>' + escHtml(step.subject) + '</div>' +
+        '<div class="body" data-no-i18n>' + escHtml(step.body) + '</div>' +
         (sendBtns ? '<div class="step-actions">' + sendBtns + '</div>' : '') +
         '</div></div>';
     });
     const pc = (c.prospect_ids || []).length;
     html += '<div class="campaign-card"><div class="campaign-top">' +
-      '<div class="campaign-title"><h3>' + escHtml(c.name || 'Untitled Campaign') + '</h3>' +
+      '<div class="campaign-title"><h3>' + (verbatim(c.name) || 'Untitled Campaign') + '</h3>' +
         '<button class="btn btn-ghost btn-sm" onclick="fbCampaign(' + i + ')">Feedback</button></div>' +
       '<div class="meta">' + badge(c.status) + '<span>' + pc + ' prospect' + (pc !== 1 ? 's' : '') + '</span>' +
         '<span>' + (c.sequence || []).length + ' emails</span><span>Created ' + relTime(c.created_at) + '</span></div>' +
@@ -3177,26 +3203,26 @@ function convoCard(c) {
   const thread = items.map(it => {
     if (it.email) {
       return '<div class="thread-email"><div class="te-head">' + icon('campaigns') +
-        '<b>Email ' + escHtml(String(it.email.step)) + '</b><span>' + escHtml(it.email.subject) + '</span>' +
+        '<b>Email ' + escHtml(String(it.email.step)) + '</b><span data-no-i18n>' + escHtml(it.email.subject) + '</span>' +
         '<span class="te-when">' + relTime(it.email.sent_at) + '</span></div>' +
-        '<div class="te-body">' + escHtml(it.email.body) + '</div></div>';
+        '<div class="te-body" data-no-i18n>' + escHtml(it.email.body) + '</div></div>';
     }
     const m = it.msg, sent = m.sender !== 'prospect';  // 'harvey' (the old name) is ours too
     return '<div class="thread-msg ' + (sent ? 'sent' : 'received') + '"><div class="sender">' +
-      (sent ? 'Sellbird' : escHtml(first)) + ' &middot; ' + relTime(m.timestamp) + '</div>' +
-      escHtml(m.content) + '</div>';
+      (sent ? 'Sellbird' : c.first_name ? verbatim(first) : 'Them') + ' &middot; ' + relTime(m.timestamp) + '</div>' +
+      verbatim(m.content) + '</div>';
   }).join('');
   const draft = c.draft
     ? '<div class="thread-draft"><div class="sender">' + icon('pen') + 'Sellbird drafted a reply · waiting for you</div>' +
-      '<div class="td-body">' + escHtml(c.draft.body) + '</div>' +
+      '<div class="td-body" data-no-i18n>' + escHtml(c.draft.body) + '</div>' +
       '<button class="btn btn-primary btn-sm" onclick="goTab(\'outbox\')">Review in Outbox' + icon('arrow') + '</button></div>'
     : '';
-  const name = [c.first_name, c.last_name].filter(Boolean).join(' ') || c.company || 'Unknown';
+  const name = verbatim([c.first_name, c.last_name].filter(Boolean).join(' ') || c.company) || 'Unknown';
   const stage = own(STAGE_LABELS, c.stage) ? '<span class="tag">' + STAGE_LABELS[c.stage] + '</span>' : '';
   return '<div class="convo-card"><div class="convo-head' + (c.prospect_id ? ' rowlink' : '') + '">' +
     '<span class="avatar">' + initials(c.first_name, c.last_name) + '</span>' +
-    '<div><h3>' + personLink(c.prospect_id, escHtml(name)) + '</h3><div class="sub">' +
-      escHtml([c.company, c.prospect_email].filter(Boolean).join(' · ')) + ' · ' + relTime(c.updated_at) + '</div></div>' +
+    '<div><h3>' + personLink(c.prospect_id, name) + '</h3><div class="sub">' +
+      verbatim([c.company, c.prospect_email].filter(Boolean).join(' · ')) + ' · ' + relTime(c.updated_at) + '</div></div>' +
     // An escalation's intent badge says the same as its status: show one.
     '<div class="tags">' + (c.intent && !(c.status === 'needs_human' && c.intent === 'escalate') ? badge(c.intent) : '') +
       stage + badge(c.status) + '</div></div>' +
@@ -3283,7 +3309,7 @@ function inboxMeter(ib) {
 function inboxDate(iso) {
   if (!iso) return '';
   const d = new Date(iso.length === 10 ? iso + 'T00:00:00' : iso);
-  return isNaN(d) ? iso : d.toLocaleDateString(undefined, {month: 'short', day: 'numeric', year: 'numeric'});
+  return isNaN(d) ? iso : d.toLocaleDateString(dashboardLocale(), {month: 'short', day: 'numeric', year: 'numeric'});
 }
 
 async function loadInboxes() {
@@ -3382,7 +3408,7 @@ function openInbox(i) {
   body += '<div class="modal-stats">' +
     '<div class="inset"><div class="k">Cold today</div><div class="v">' + Number(ib.cold_sent_today) + ' / ' + Number(ib.cold_cap) + '</div></div>' +
     '<div class="inset"><div class="k">First emails waiting</div><div class="v">' + Number(ib.first_emails_waiting) + '</div></div>' +
-    '<div class="inset"><div class="k">Warming up since</div><div class="v">' + (ib.warmup_started_at ? escHtml(inboxDate(ib.warmup_started_at)) : '<span class="muted">Established</span>') + '</div></div>' +
+    '<div class="inset"><div class="k">Warming up since</div><div class="v">' + (ib.warmup_started_at ? dateHtml(ib.warmup_started_at, 'short') : '<span class="muted">Established</span>') + '</div></div>' +
     '</div>';
   body += '<div class="modal-section"><h4>Campaigns sending from it</h4>';
   if (!campaigns.length) body += '<p>No campaigns yet.</p>';
@@ -3428,7 +3454,7 @@ function openInbox(i) {
   const pauseBtn = ib.paused_reason
     ? '<button class="btn btn-primary" onclick="inboxAction(' + id + ',\'resume\')">Resume sending</button>'
     : '<button class="btn btn-secondary" onclick="inboxAction(' + id + ',\'pause\')"' + (ib.state === 'not_connected' ? ' disabled' : '') + '>Pause</button>';
-  inboxDialog(inboxDialogHead(escHtml(ib.address), inboxBadge(ib) + ' ' + escHtml(ib.name || '')) +
+  inboxDialog(inboxDialogHead(escHtml(ib.address), inboxBadge(ib) + ' ' + verbatim(ib.name)) +
     '<div class="modal-body">' + body + '</div>' +
     '<div class="modal-foot"><button class="btn btn-ghost" onclick="testInbox(' + id + ')">Check connection</button>' + pauseBtn + '</div>');
 }
@@ -3662,8 +3688,8 @@ async function loadActivity() {
   let day = '';
   for (const a of data) {
     const label = dayLabel(a.created_at);
-    if (label !== day) { day = label; html += '<div class="tl-day">' + escHtml(label) + '</div>'; }
-    html += '<div class="tl-item' + (a.agent === 'main' ? ' quiet' : '') + '"><span class="tl-time">' + timeOfDay(a.created_at) + '</span>' +
+    if (label !== day) { day = label; html += '<div class="tl-day">' + dateHtml(a.created_at, 'day') + '</div>'; }
+    html += '<div class="tl-item' + (a.agent === 'main' ? ' quiet' : '') + '"><span class="tl-time">' + dateHtml(a.created_at, 'time') + '</span>' +
       '<span class="tl-icon">' + icon(own(AGENT_ICONS, a.agent) || 'activity') + '</span>' +
       '<span class="tl-text">' + actionText(a) + '</span>' +
       '<span class="tl-agent">' + escHtml(a.agent) + '</span></div>';
@@ -3741,11 +3767,7 @@ async function loadCalendar() {
   if (!data) { el.innerHTML = offlineState(); return; }
   if (data.error) { el.innerHTML = emptyState(icon('alert'), 'Couldn\'t read the calendar', escHtml(data.error)); return; }
   _calData = data;
-  const keep = el.querySelector('.calgrid-scroll');
-  const scrollTop = keep ? keep.scrollTop : null;
-  el.innerHTML = calendarHtml(data);
-  const grid = el.querySelector('.calgrid-scroll');
-  if (grid) grid.scrollTop = scrollTop !== null ? scrollTop : Math.max(0, (calFirstHour(data) - calStartHour(data)) * CAL_HOUR - 8);
+  renderCalendarBody(el, data);
   if (!_calRO && typeof ResizeObserver !== 'undefined') {
     _calRO = new ResizeObserver(() => {
       const narrow = el.clientWidth < 640;
@@ -3764,6 +3786,13 @@ async function loadCalendar() {
     (waiting ? ' ' + plural(waiting, 'email waits', 'emails wait') + ' for your OK first.' : ''), 'Calendar');
 }
 let _calRO = null, _calNarrow = null, _calSeq = 0;
+
+function renderCalendarBody(el, data) {
+  const scrollTop = el.querySelector('.calgrid-scroll')?.scrollTop;
+  el.innerHTML = calendarHtml(data);
+  const grid = el.querySelector('.calgrid-scroll');
+  if (grid) grid.scrollTop = scrollTop ?? Math.max(0, (calFirstHour(data) - calStartHour(data)) * CAL_HOUR - 8);
+}
 
 function calInMonth(iso) {
   const a = _calAnchor || calToday();
@@ -3799,7 +3828,7 @@ function calEntries(data, iso) {
 function calWhen(h) {
   if (h === null || h === undefined) return '';
   const d = new Date(); d.setHours(Math.floor(h), Math.round((h % 1) * 60), 0, 0);
-  return d.toLocaleTimeString(undefined, {hour: 'numeric', minute: '2-digit'});
+  return d.toLocaleTimeString(dashboardLocale(), {hour: 'numeric', minute: '2-digit'});
 }
 function calEntryClick(e) {
   return e.person ? 'openPerson(' + jsq(e.person) + ')' : e.kind === 'reply' ? "goTab('conversations')" : "goTab('outbox')";
@@ -3811,10 +3840,9 @@ function calendarHtml(data) {
   const r = calRange();
   const a = _calAnchor || calToday();
   const end = new Date(r.start); end.setDate(end.getDate() + 6);
-  const md = d => d.toLocaleDateString(undefined, {month: 'short', day: 'numeric'});
   const title = _calView === 'week'
-    ? md(r.start) + ' to ' + (r.start.getMonth() === end.getMonth() ? String(end.getDate()) : md(end)) + ', ' + end.getFullYear()
-    : a.toLocaleDateString(undefined, {month: 'long', year: 'numeric'});
+    ? new Intl.DateTimeFormat(dashboardLocale(), {day: 'numeric', month: 'short', year: 'numeric'}).formatRange(r.start, end)
+    : a.toLocaleDateString(dashboardLocale(), {month: 'long', year: 'numeric'});
   const onToday = _calView === 'week' ? isoDay(r.start) === isoDay(calMonday(calToday()))
     : a.getFullYear() === calToday().getFullYear() && a.getMonth() === calToday().getMonth();
   const bar = '<div class="calbar"><h2 class="cal-title">' + escHtml(title) + '</h2>' +
@@ -3844,7 +3872,7 @@ function calWeekHtml(data) {
   const days = data.days || [];
   const head = '<div class="wk-head"><span></span>' + days.map(d => {
     const dt = new Date(d.date + 'T00:00:00');
-    return '<span class="wk-d' + (d.date === today ? ' today' : '') + '"><small>' + dt.toLocaleDateString(undefined, {weekday: 'short'}) +
+    return '<span class="wk-d' + (d.date === today ? ' today' : '') + '"><small>' + dt.toLocaleDateString(dashboardLocale(), {weekday: 'short'}) +
       '</small><b>' + dt.getDate() + '</b></span>';
   }).join('') + '</div>';
   // Above the hours: meetings with no time, and replies.
@@ -3853,7 +3881,7 @@ function calWeekHtml(data) {
     '<div class="wk-allcell">' + list.map(e => '<button type="button" class="chip ' + e.kind + '" onclick="' + calEntryClick(e) + '">' +
       escHtml(e.label) + '</button>').join('') + '</div>').join('') + '</div>' : '';
   let hours = '';
-  const hourName = h => { const d = new Date(); d.setHours(h, 0, 0, 0); return d.toLocaleTimeString(undefined, {hour: 'numeric'}); };
+  const hourName = h => { const d = new Date(); d.setHours(h, 0, 0, 0); return d.toLocaleTimeString(dashboardLocale(), {hour: 'numeric'}); };
   for (let h = h0; h < h1; h++) hours += '<div class="wk-hr" style="top:' + (h - h0) * CAL_HOUR + 'px"><span>' + hourName(h) + '</span></div>';
   const now = new Date();
   const nowH = now.getHours() + now.getMinutes() / 60;
@@ -3881,13 +3909,13 @@ function calMonthHtml(data) {
   const today = isoDay(calToday());
   const names = [];
   const mon = calMonday(calToday());
-  for (let i = 0; i < 7; i++) { const d = new Date(mon); d.setDate(d.getDate() + i); names.push(d.toLocaleDateString(undefined, {weekday: 'short'})); }
+  for (let i = 0; i < 7; i++) { const d = new Date(mon); d.setDate(d.getDate() + i); names.push(d.toLocaleDateString(dashboardLocale(), {weekday: 'short'})); }
   const cells = (data.days || []).map(d => {
     const list = calEntries(data, d.date);
     const show = list.slice(0, 2), more = list.length - show.length;
     const dt = new Date(d.date + 'T00:00:00');
     const out = !calInMonth(d.date);
-    const label = dt.toLocaleDateString(undefined, {weekday: 'long', month: 'long', day: 'numeric'}) +
+    const label = dt.toLocaleDateString(dashboardLocale(), {weekday: 'long', month: 'long', day: 'numeric'}) +
       (list.length ? ', ' + list.map(e => e.label + ' ' + e.sub.toLowerCase()).join(', ') : ', nothing');
     return '<button type="button" class="mcell' + (out ? ' out' : '') + (d.date === today ? ' today' : '') + (d.date === _calDay ? ' sel' : '') +
       '" data-day="' + d.date + '" aria-label="' + escHtml(label) + '" onclick="calOpenDay(\'' + d.date + '\')"><span class="mnum">' + dt.getDate() + '</span>' +
@@ -3902,7 +3930,7 @@ function calDayHtml(data, iso) {
   if (!iso) return '<p class="cal-hint">Pick a day to see what is on it.</p>';
   const list = calEntries(data, iso);
   const dt = new Date(iso + 'T00:00:00');
-  return '<div class="cal-dayhead">' + escHtml(dt.toLocaleDateString(undefined, {weekday: 'long', month: 'long', day: 'numeric'})) + '</div>' +
+  return '<div class="cal-dayhead">' + escHtml(dt.toLocaleDateString(dashboardLocale(), {weekday: 'long', month: 'long', day: 'numeric'})) + '</div>' +
     '<div class="w">' + (list.map(calRow).join('') || '<div class="row"><div class="grow"><p class="s">Nothing ' +
       (iso < isoDay(calToday()) ? 'went out' : 'is scheduled') + ' this day.</p></div></div>') + '</div>';
 }
@@ -3923,7 +3951,7 @@ function calAgendaHtml(data) {
     if (!list.length && d.date !== today) return '';
     const dt = new Date(d.date + 'T00:00:00');
     return '<div class="ag-day' + (d.date === today ? ' today' : '') + '"><div class="cal-dayhead">' +
-      escHtml(dt.toLocaleDateString(undefined, {weekday: 'short', month: 'short', day: 'numeric'})) + (d.date === today ? ' <span class="tag info">Today</span>' : '') +
+      escHtml(dt.toLocaleDateString(dashboardLocale(), {weekday: 'short', month: 'short', day: 'numeric'})) + (d.date === today ? ' <span class="tag info">Today</span>' : '') +
       '</div><div class="w">' + (list.map(calRow).join('') || '<div class="row"><div class="grow"><p class="s">Nothing today.</p></div></div>') + '</div></div>';
   }).join('');
   return '<div class="agenda">' + (blocks || '<p class="cal-hint">Nothing ' + (_calView === 'week' ? 'this week' : 'this month') + '.</p>') + '</div>';
@@ -3933,9 +3961,9 @@ function calMeetingsHtml(data) {
   const meetings = data.meetings || [];
   const rows = meetings.length
     ? meetings.map(m => '<div class="row rowlink"><span class="who" aria-hidden="true">' + initials(m.first_name, m.last_name) + '</span>' +
-        '<div class="grow"><p class="t">' + personLink(m.id, escHtml(meetName(m))) + '</p>' +
-        '<p class="s">' + escHtml([m.title, m.company].filter(Boolean).join(', ')) + '</p></div>' +
-        '<span class="time">' + (m.starts_at ? escHtml(formatDate(m.starts_at)) : 'Booked ' + relTime(m.updated_at)) + '</span>' +
+        '<div class="grow"><p class="t">' + personLink(m.id, verbatim(meetName(m))) + '</p>' +
+        '<p class="s" data-no-i18n>' + escHtml([m.title, m.company].filter(Boolean).join(', ')) + '</p></div>' +
+        '<span class="time">' + (m.starts_at ? dateHtml(m.starts_at) : 'Booked ' + relTime(m.updated_at)) + '</span>' +
         '<span class="tag good">' + (m.starts_at ? 'Meeting' : 'No time given') + '</span>' + icon('chevron', 'chev') + '</div>').join('')
     : '<div class="row"><div class="grow"><p class="t">No meetings booked yet</p>' +
       '<p class="s">When someone books, mark it on their page in People, or let your agent record it. Their follow-ups stop.</p></div></div>';
@@ -4020,7 +4048,7 @@ function numbersHtml(d) {
   const camps = d.campaigns || [];
   const controls = '<div class="numbar">' + rangeTabs('loadNumbers') +
     (camps.length ? '<label class="qselect"><span class="sr-only">Campaign</span><select onchange="setNumCampaign(this.value)">' +
-      '<option value="">All campaigns</option>' + camps.map(c => '<option value="' + escHtml(c.id) + '"' + (c.id === _numCampaign ? ' selected' : '') + '>' +
+      '<option value="">All campaigns</option>' + camps.map(c => '<option data-no-i18n value="' + escHtml(c.id) + '"' + (c.id === _numCampaign ? ' selected' : '') + '>' +
       escHtml(c.name) + '</option>').join('') + '</select></label>' : '') + '</div>';
   const tile = ([k, label]) => {
     const s = d.series[k];
@@ -4091,7 +4119,7 @@ function paintNumBreak() {
       '<span class="sortmark" aria-hidden="true">' + (on ? (_numSort.dir > 0 ? '&uarr;' : '&darr;') : '') + '</span></button></th>';
   }).join('');
   el.innerHTML = '<div class="table-scroll flat"><table class="nowrap"><thead><tr>' + head + '</tr></thead><tbody>' + sorted.map(r =>
-    '<tr' + (camp ? ' class="rowlink"' : '') + '><td>' + (camp ? '<a class="rowmain" href="#numbers" onclick="setNumCampaign(' + jsq(r.id) + ');return false">' + escHtml(r.name) + '</a>' : escHtml(r.name)) + '</td>' +
+    '<tr' + (camp ? ' class="rowlink"' : '') + '><td data-no-i18n>' + (camp ? '<a class="rowmain" href="#numbers" onclick="setNumCampaign(' + jsq(r.id) + ');return false">' + escHtml(r.name) + '</a>' : escHtml(r.name)) + '</td>' +
     (camp ? '<td class="num">' + num(r.people) + '</td>' : '') +
     '<td class="num">' + num(r.sent) + '</td><td class="num">' + num(r.replies) + '</td>' +
     '<td class="num">' + (r.sent ? (Math.round(1000 * r.replies / r.sent) / 10) + '%' : '<span class="muted">none sent</span>') + '</td></tr>').join('') +
@@ -4269,7 +4297,7 @@ const LEAD_VIA = {form_email: 'From a form email', agent: 'Added by your agent',
 const LEAD_SOURCE = {form: 'Form', call: 'Call', text: 'Text', mention: 'Mention', referral: 'Referral', other: 'Other'};
 
 function leadWho(l) {
-  return escHtml(l.name || [l.first_name, l.last_name].filter(Boolean).join(' ') || l.email || l.phone) || 'Nobody found';
+  return verbatim(l.name || [l.first_name, l.last_name].filter(Boolean).join(' ') || l.email || l.phone) || 'Nobody found';
 }
 
 // Where a lead's first answer stands: [words, tone].
@@ -4298,9 +4326,9 @@ function leadRow(l) {
       '<p class="s">' + escHtml(LEAD_SOURCE[l.source] || 'Other') + (l.form_name ? ' · ' + escHtml(l.form_name) : '') +
         ' · ' + (LEAD_VIA[l.via] || 'Added') + ' · ' + relTime(l.created_at) +
         (l.email && l.name ? ' · ' + escHtml(l.email) : '') + (l.phone ? ' · ' + escHtml(l.phone) : '') + '</p>' +
-      (l.message ? '<div class="tb lead-words">' + escHtml(l.message) + '</div>' : '') +
+      (l.message ? '<div class="tb lead-words" data-no-i18n>' + escHtml(l.message) + '</div>' : '') +
       (fields ? '<div class="lead-fields">' + fields + '</div>' : '') +
-      (l.note ? '<p class="s" style="color:var(--wait)">' + escHtml(l.note) + '</p>' : '') + '</div>' +
+      (l.note ? '<p class="s" data-no-i18n style="color:var(--wait)">' + escHtml(l.note) + '</p>' : '') + '</div>' +
     '<div class="row-acts">' +
       (l.answer_status === 'pending_review' ? '<button class="btn btn-primary btn-sm" onclick="goTab(\'outbox\')">Review answer</button>' : '') +
       (l.prospect_id ? '<button class="btn btn-secondary btn-sm" onclick="openPerson(' + jsq(l.prospect_id) + ')">Open person</button>' : '') +
@@ -4438,15 +4466,15 @@ let _mentionBox = '';      // 'reply' or 'note'
 function mentionRow(m) {
   const tag = m.status !== 'new' ? MENTION_DONE[m.status] : (own(MENTION_KIND, m.kind) || own(MENTION_HINT, m.hint));
   const open = _mentionOpen === m.id;
-  const title = escHtml(m.title || (m.body || '').slice(0, 90) || m.url);
+  const title = verbatim(m.title || (m.body || '').slice(0, 90) || m.url);
   return '<div class="row lead-row"><span class="who" aria-hidden="true">' + icon('signals') + '</span>' +
     '<div class="grow"><p class="t">' + title + (tag ? ' <span class="tag ' + tag[1] + '">' + tag[0] + '</span>' : '') + '</p>' +
       '<p class="s">' + escHtml(MENTION_SOURCE[m.source] || m.source) + (m.author ? ' · ' + escHtml(m.author) : '') +
         ' · watching "' + escHtml(m.term) + '" · found ' + relTime(m.found_at) + '</p>' +
-      (m.body ? '<div class="tb lead-words">' + escHtml(m.body.length > 420 ? m.body.slice(0, 420) + '...' : m.body) + '</div>' : '') +
+      (m.body ? '<div class="tb lead-words" data-no-i18n>' + escHtml(m.body.length > 420 ? m.body.slice(0, 420) + '...' : m.body) + '</div>' : '') +
       (m.reply && !(open && _mentionBox === 'reply') ? '<p class="s mention-label">Draft reply, for you to post from your own account' +
-        (m.reply_by === 'agent' ? ' · written by your agent' : '') + '</p><div class="tb draft lead-words">' + escHtml(m.reply) + '</div>' : '') +
-      (m.note && !(open && _mentionBox === 'note') ? '<p class="s"><b>Note</b> ' + escHtml(m.note) + '</p>' : '') +
+        (m.reply_by === 'agent' ? ' · written by your agent' : '') + '</p><div class="tb draft lead-words" data-no-i18n>' + escHtml(m.reply) + '</div>' : '') +
+      (m.note && !(open && _mentionBox === 'note') ? '<p class="s"><b>Note</b> ' + verbatim(m.note) + '</p>' : '') +
       (open ? '<div class="form-group mention-edit"><label class="form-label" for="mention-text">' +
           (_mentionBox === 'reply' ? 'Your reply. Sellbird does not post it: copy it and post it yourself.' : 'A note for yourself') + '</label>' +
         '<textarea class="form-input" id="mention-text" rows="4">' + escHtml(_mentionBox === 'reply' ? m.reply : m.note) + '</textarea></div>' : '') +
@@ -4629,7 +4657,7 @@ function socialPost(p, mode) {
         ' · ' + relTime(p.posted_at || p.approved_at || p.created_at) + ' · ' + p.body.length + (limit ? ' of ' + limit : '') + ' characters</p>' +
       (editing ? '<div class="form-group mention-edit"><label class="form-label" for="social-text">The post</label>' +
           '<textarea class="form-input" id="social-text" rows="6">' + escHtml(p.body) + '</textarea></div>'
-        : '<div class="tb ' + (mode === 'waiting' ? 'draft ' : '') + 'lead-words">' + escHtml(p.body) + '</div>') +
+        : '<div class="tb ' + (mode === 'waiting' ? 'draft ' : '') + 'lead-words" data-no-i18n>' + escHtml(p.body) + '</div>') +
       (p.media_note ? '<p class="s"><b>With it</b> ' + escHtml(p.media_note) + '</p>' : '') + '</div>' +
     (acts ? '<div class="row-acts">' + acts + '</div>' : '') + '</div>';
 }
@@ -4731,7 +4759,7 @@ async function loadTexts() {
     '<div class="row"><span class="who" aria-hidden="true">' + icon('message') + '</span>' +
     '<div class="grow"><p class="t">To ' + textWho(t) + '</p><p class="s">' + escHtml(t.phone) +
       (t.drafted_by === 'agent' ? ' · drafted by your agent' : '') + '</p>' +
-      '<div class="tb draft">' + escHtml(t.body) + '</div></div>' +
+      '<div class="tb draft" data-no-i18n>' + escHtml(t.body) + '</div></div>' +
     '<div class="row-acts"><button class="btn btn-primary btn-sm" onclick="textAct(' + jsq(t.id) + ',\'approve\')">Approve</button>' +
       '<button class="btn btn-secondary btn-sm" onclick="textAct(' + jsq(t.id) + ',\'reject\')">Reject</button>' + onlyYou() + '</div></div>').join('');
   const tone = {sent: 'good', received: 'acc', approved: 'wait', blocked: 'bad', failed: 'bad'};
@@ -4740,7 +4768,7 @@ async function loadTexts() {
   const rest = (d.texts || []).filter(t => t.status !== 'pending_review').map(t =>
     '<div class="row"><span class="time">' + relTime(t.sent_at || t.created_at) + '</span>' +
     '<div class="grow"><p class="t">' + (t.direction === 'in' ? 'From ' : 'To ') + textWho(t) + '</p>' +
-      '<p class="s">' + escHtml(t.body) + '</p>' +
+      '<p class="s" data-no-i18n>' + escHtml(t.body) + '</p>' +
       (t.error ? '<p class="s" style="color:var(--wait)">' + escHtml(t.error.charAt(0).toUpperCase() + t.error.slice(1)) + '.</p>' : '') + '</div>' +
     '<span class="tag ' + (tone[t.status] || '') + '">' + (word[t.status] || escHtml(t.status)) + '</span></div>').join('');
   el.innerHTML = textingBanner(d) + '<div class="secs">' +
@@ -5120,7 +5148,7 @@ async function loadAgentConnect() {
 
 async function connectAgent(agent, action, btn, otherFolder) {
   // Another Sellbird folder is in use there: moving it to this one is a real choice.
-  if (otherFolder && !confirm('This agent uses another Sellbird folder now. Point it at this one instead? The other folder stays as it is.')) return;
+  if (otherFolder && !confirm(uiText('This agent uses another Sellbird folder now. Point it at this one instead? The other folder stays as it is.'))) return;
   if (btn) btn.disabled = true;
   const res = await api('/api/agents/connect', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({agent, action})});
   if (res && res.success) {
@@ -5176,7 +5204,7 @@ async function loadPerson() {
 
 function personHtml(d) {
   const p = d.person;
-  const name = [p.first_name, p.last_name].filter(Boolean).join(' ') || p.email || 'Unnamed';
+  const name = verbatim([p.first_name, p.last_name].filter(Boolean).join(' ') || p.email) || 'Unnamed';
   const stage = stageOf(p);
   const r = (t, sub, tag, tone) => '<div class="row"><div class="grow"><p class="t">' + t + '</p>' + (sub ? '<p class="s">' + sub + '</p>' : '') + '</div>' +
     (tag ? '<span class="tag ' + (tone || '') + '">' + tag + '</span>' : '') + '</div>';
@@ -5191,20 +5219,20 @@ function personHtml(d) {
     if (it.email) {
       const e = it.email;
       return '<div class="thread-email"><div class="te-head">' + icon('campaigns') +
-        '<b>' + (e.kind === 'reply' ? 'Reply' : 'Email ' + escHtml(String(e.step))) + '</b><span>' + escHtml(e.subject) + '</span>' +
+        '<b>' + (e.kind === 'reply' ? 'Reply' : 'Email ' + escHtml(String(e.step))) + '</b><span data-no-i18n>' + escHtml(e.subject) + '</span>' +
         badge(e.status) + '<span class="te-when">' + relTime(it.ts) + '</span></div>' +
-        '<div class="te-body">' + escHtml(e.body) + '</div></div>';
+        '<div class="te-body" data-no-i18n>' + escHtml(e.body) + '</div></div>';
     }
     const m = it.msg, sent = m.sender !== 'prospect';
     return '<div class="thread-msg ' + (sent ? 'sent' : 'received') + '"><div class="sender">' +
-      (sent ? 'Sellbird' : escHtml(p.first_name || 'Them')) + ' &middot; ' + relTime(m.timestamp) + '</div>' + escHtml(m.content) + '</div>';
+      (sent ? 'Sellbird' : p.first_name ? verbatim(p.first_name) : 'Them') + ' &middot; ' + relTime(m.timestamp) + '</div>' + verbatim(m.content) + '</div>';
   }).join('');
 
   const texts = (d.texts || []).map(t => {
     const out = t.direction === 'out';
     return '<div class="thread-msg ' + (out ? 'sent' : 'received') + '"><div class="sender">' +
       (out ? 'You' : escHtml(p.first_name || 'Them')) + ' &middot; ' + relTime(t.sent_at || t.created_at) +
-      (out && t.status !== 'sent' ? ' &middot; ' + escHtml(String(t.status).replace(/_/g, ' ')) : '') + '</div>' + escHtml(t.body) + '</div>';
+      (out && t.status !== 'sent' ? ' &middot; ' + escHtml(String(t.status).replace(/_/g, ' ')) : '') + '</div>' + verbatim(t.body) + '</div>';
   }).join('');
 
   const latest = {};
@@ -5223,12 +5251,12 @@ function personHtml(d) {
     escHtml(ev.changed_by === 'sellbird' ? 'Sellbird' : ev.changed_by === 'agent' ? 'your agent' : 'you') +
     (ev.reason ? ' · ' + escHtml(ev.reason) : '') + '</p></div></div>').join('');
   const meetings = (d.meetings || []).map(m =>
-    r(m.starts_at ? formatDate(m.starts_at) : 'Time not given', escHtml(m.note || '') || 'Recorded ' + relTime(m.created_at), 'Meeting', 'acc')).join('');
+    r(m.starts_at ? dateHtml(m.starts_at) : 'Time not given', verbatim(m.note) || 'Recorded ' + relTime(m.created_at), 'Meeting', 'acc')).join('');
 
   const optedOut = p.status === 'opted_out';
   return '<div class="person-head"><span class="who big" aria-hidden="true">' + initials(p.first_name, p.last_name) + '</span>' +
-      '<div class="grow"><h1 tabindex="-1">' + escHtml(name) + '</h1>' +
-      '<p>' + escHtml([p.title, p.company].filter(Boolean).join(', ')) + '</p>' +
+      '<div class="grow"><h1 tabindex="-1">' + name + '</h1>' +
+      '<p data-no-i18n>' + escHtml([p.title, p.company].filter(Boolean).join(', ')) + '</p>' +
       '<p class="reach">' + [p.email ? escHtml(p.email) + emailTag(p) : '', p.phone ? escHtml(p.phone) : ''].filter(Boolean).join(' · ') + '</p></div>' +
       '<div class="tags"><span class="tag' + (STAGE_TONES[stage] ? ' ' + STAGE_TONES[stage] : '') + '">' + escHtml(stageNames()[stage]) + '</span>' +
       '<span class="tag">' + escHtml(sourceName(sourceOf(p))) + '</span>' + badge(p.status) + '</div></div>' +
@@ -5282,7 +5310,7 @@ async function personStage(stage) {
 }
 
 async function personMeeting() {
-  const when = prompt('A meeting is booked. Their follow-ups stop.\n\nWhen is it? Optional, for example 2026-03-10 15:00', '');
+  const when = prompt(uiText('A meeting is booked. Their follow-ups stop.\n\nWhen is it? Optional, for example 2026-03-10 15:00'), '');
   if (when === null) { loadPerson(); return; }
   let starts = '';
   if (when.trim()) {
@@ -5422,9 +5450,9 @@ function rangeTabs(fn) {
 function rangeWords(days) { return days ? 'the last ' + days + ' days' : 'all time'; }
 function tzParam() { return '&tz=' + -new Date().getTimezoneOffset(); }
 function shortDay(iso) {
-  return new Date(iso + 'T00:00:00').toLocaleDateString(undefined, {month: 'short', day: 'numeric'});
+  return new Date(iso + 'T00:00:00').toLocaleDateString(dashboardLocale(), {month: 'short', day: 'numeric'});
 }
-function num(n) { return Number(n || 0).toLocaleString(); }
+function num(n) { return Number(n || 0).toLocaleString(dashboardLocale()); }
 
 // Change against the period before, signed, with the earlier figure.
 function changeHtml(now, before, days) {
@@ -5602,7 +5630,7 @@ function personLink(id, label) {
   return '<a class="rowmain" href="#person/' + encodeURIComponent(id) + '" onclick="openPerson(' + jsq(id) + ');return false">' + label + '</a>';
 }
 function personName(r) {
-  return [r.first_name, r.last_name].filter(Boolean).map(escHtml).join(' ') || escHtml(r.email || r.to_email || '') || 'Unnamed';
+  return verbatim([r.first_name, r.last_name].filter(Boolean).join(' ') || r.email || r.to_email) || 'Unnamed';
 }
 
 // ── The stat pages: one number over time, and the records behind it ──
@@ -5641,7 +5669,7 @@ async function loadStat() {
     : pctReads(before, pct) ? (pct > 0 ? '+' : '') + pct + '%' : (pct > 0 ? 'Up from ' : pct < 0 ? 'Down from ' : 'Same as ') + num(before);
   setAnswer('stat', toneBadge(tone, badgeText),
     num(d.total) + ' ' + (d.total === 1 ? page.unit[0] : page.unit[1]) + ' in ' + rangeWords(days) + '.', page.title);
-  document.title = page.title + ' · Sellbird';
+  document.title = uiText(page.title) + ' · Sellbird';
   const items = d.items || [];
   el.innerHTML = '<div class="secs one"><section class="sec"><h2>' + escHtml(page.title) + ' over time</h2>' +
     '<div class="statbar"><div class="hero"><b>' + num(d.total) + '</b>' + changeHtml(d.total, before, days) + '</div>' +
@@ -5663,12 +5691,12 @@ function statRow(key, r) {
     sub = [r.title, r.company].filter(Boolean).map(escHtml).join(', ') || escHtml(r.email || '');
     if (r.email_status) tag = '<span class="tag' + (r.email_status === 'verified' ? ' good' : r.email_status === 'risky' ? ' wait' : '') + '">' + escHtml(r.email_status) + '</span>';
   } else if (key === 'sent') {
-    sub = escHtml(r.subject || '(no subject)') + (r.step > 1 ? ' · follow-up ' + escHtml(String(r.step - 1)) : '');
+    sub = (r.subject ? verbatim(r.subject) : '(no subject)') + (r.step > 1 ? ' · follow-up ' + escHtml(String(r.step - 1)) : '');
   } else if (key === 'replies') {
     sub = escHtml(r.company || r.email || '');
     tag = own(STAGE_LABELS, r.stage) ? '<span class="tag">' + escHtml(STAGE_LABELS[r.stage]) + '</span>' : '';
   } else {
-    sub = escHtml(r.company || '') + (r.starts_at ? ' · ' + escHtml(formatDate(r.starts_at)) : '');
+    sub = verbatim(r.company) + (r.starts_at ? ' · ' + dateHtml(r.starts_at) : '');
   }
   return '<div class="row' + (pid ? ' rowlink' : '') + '"><span class="who" aria-hidden="true">' + initials(r.first_name, r.last_name) + '</span>' +
     '<div class="grow"><p class="t">' + personLink(pid, name) + '</p>' + (sub ? '<p class="s">' + sub + '</p>' : '') + '</div>' +
@@ -5785,6 +5813,21 @@ async function listenForGoTo() {
 }
 
 // ── Init & live refresh ──
+
+document.addEventListener('sellbird-language-change', () => {
+  const heading = document.querySelector('#' + currentTab + ' .section-head h1');
+  if (heading && currentTab !== 'today') document.title = heading.textContent.trim() + ' · Sellbird';
+  const todayHeading = document.querySelector('#today .section-head.has-answer h1');
+  if (todayHeading) todayHeading.textContent = todayDateLabel();
+  for (const element of document.querySelectorAll('time[data-date-value]')) {
+    element.textContent = dateLabels[element.dataset.dateFormat](element.dataset.dateValue);
+  }
+  if (_calData && currentTab === 'calendar') renderCalendarBody(document.getElementById('calendar-body'), _calData);
+  for (const [id, spec] of Object.entries(_charts)) {
+    const chart = document.getElementById(id);
+    if (chart?.closest('.section.active')) drawChart(chart, spec);
+  }
+});
 
 document.body.classList.add('first-load');
 showTab(fromHash(), {fromHash: true, focus: false, initial: true});
@@ -6048,7 +6091,7 @@ async function previewOffer() {
   btn.disabled = false; btn.textContent = 'Preview an email';
   if (!r || !r.ok) { box.innerHTML = `<p class="desc">${ce((r && r.message) || 'The preview failed. Try again.')}</p>`; return; }
   box.innerHTML = `<div class="form-label">Sample for ${ce(r.to)} (not saved, not sent)</div>
-    <div class="offer-mail"><div class="offer-mail-subject">${ce(r.subject)}</div><pre>${ce(r.body)}</pre></div>`;
+    <div class="offer-mail"><div class="offer-mail-subject" data-no-i18n>${ce(r.subject)}</div><pre data-no-i18n>${ce(r.body)}</pre></div>`;
   box.scrollIntoView({block: 'nearest', behavior: 'smooth'});
 }
 

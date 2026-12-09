@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/khalid84200/sellbird-windows/releases/latest/download/Sellbird-Setup-0.5.1.exe"><img alt="Download Windows Installer" src="https://img.shields.io/badge/Download-Windows%20Installer%20(.exe)-2e9e5b?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/khalid84200/sellbird-windows/releases/latest"><img alt="Download Windows Installer" src="https://img.shields.io/badge/Download-Windows%20Installer%20(.exe)-2e9e5b?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -37,7 +37,7 @@ It runs locally on your Windows PC, and by default nothing goes out until you ap
 
 ## Windows Edition & Installer (EN / FR)
 
-- **Windows Installer (`Sellbird-Setup-0.5.1.exe`)**: Download the latest installer from [GitHub Releases](https://github.com/khalid84200/sellbird-windows/releases/latest) — no Python required, installs per-user or system-wide with Start Menu & Desktop shortcuts, available in **French & English**.
+- **Windows Installer (`Sellbird-Setup-0.5.2.exe`)**: Download the latest installer from [GitHub Releases](https://github.com/khalid84200/sellbird-windows/releases/latest) — no Python required, installs per-user or system-wide with Start Menu & Desktop shortcuts, available in **French & English**.
 - **French & English UI / Interface bilingue**: Built-in **FR / EN** switcher in the top bar (auto-detects French Windows systems).
 - **Native Windows Desktop App**: Runs Sellbird in a dedicated desktop window with system tray integration (`sellbird/desktop/win_app.py`).
 - **Antigravity / Gemini Brain Provider**: Supports Google Antigravity / Gemini alongside Claude and Codex (`sellbird/antigravity_provider.py`).
@@ -48,7 +48,7 @@ It runs locally on your Windows PC, and by default nothing goes out until you ap
 .\scripts\build_windows_installer.ps1
 ```
 
-Requires Python 3.11+ (`.venv` with PyInstaller) and [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install JRSoftware.InnoSetup`). Output is written to `installer\output\Sellbird-Setup-0.5.1.exe`.
+Requires Python 3.11+ (`.venv` with PyInstaller) and [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install JRSoftware.InnoSetup`). Output is written to `installer\output\Sellbird-Setup-0.5.2.exe`.
 
 **New releases, features and the roadmap go out first on X: [follow @sellbirdagent](https://x.com/sellbirdagent).**
 

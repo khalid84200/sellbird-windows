@@ -106,6 +106,7 @@ def launch_desktop(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> int:
             host=host,
             port=chosen_port,
             log_level="warning",
+            use_colors=False,
             proxy_headers=False,
             server_header=False,
             date_header=False,
