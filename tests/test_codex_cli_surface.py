@@ -19,7 +19,6 @@ No real credentials, no network, no inference. Two kinds of check:
 import base64
 import json
 import os
-import shutil
 import sys
 import threading
 import time
@@ -32,8 +31,7 @@ import pytest
 import sellbird.codex as hc
 
 pytestmark = pytest.mark.skipif(
-    os.environ.get("SELLBIRD_CODEX_CLI_TESTS") != "1" or not shutil.which("codex")
-    or sys.platform == "win32",
+    os.environ.get("SELLBIRD_CODEX_CLI_TESTS") != "1" or not hc.find_codex(),
     reason="set SELLBIRD_CODEX_CLI_TESTS=1 with the Codex CLI installed",
 )
 
@@ -68,7 +66,12 @@ def _jwt(claims: dict) -> str:
 def _fake_native_login(tmp_path):
     """A syntactically valid but fake ChatGPT login (never a real token)."""
     native = tmp_path / "native"
-    native.mkdir()
+    if sys.platform == "win32":
+        from sellbird.codex_windows import prepare_login_directory
+
+        prepare_login_directory(native)
+    else:
+        native.mkdir()
     claims = {**FAKE_ACCESS_TOKEN_CLAIMS, "exp": int(time.time()) + 86400}
     auth = native / "auth.json"
     auth.write_text(json.dumps({
@@ -78,7 +81,8 @@ def _fake_native_login(tmp_path):
                    "account_id": "acct-fake"},
         "last_refresh": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
     }))
-    auth.chmod(0o600)
+    if sys.platform != "win32":
+        auth.chmod(0o600)
     return native
 
 
@@ -128,6 +132,8 @@ def mock_codex(monkeypatch, tmp_path):
     # Brain constructs its own CodexClient: keep those clients on the fake
     # login too, never the operator's real CODEX_HOME or ~/.codex.
     monkeypatch.setenv("CODEX_HOME", str(native))
+    if sys.platform == "win32":
+        monkeypatch.setattr(hc, "native_codex_home", lambda: native)
 
     extra = {"toml": ""}
     lockdown = hc.build_private_config_toml

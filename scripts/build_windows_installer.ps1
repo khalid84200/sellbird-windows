@@ -9,7 +9,16 @@ Push-Location $RepoRoot
 try {
     if (-not $SkipPyInstaller -or -not (Test-Path "$RepoRoot\dist\Sellbird\Sellbird.exe")) {
         Write-Host "Building Sellbird.exe with PyInstaller..." -ForegroundColor Cyan
-        & .\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean sellbird.spec
+        & (Join-Path $PSScriptRoot "build_windows_exe.ps1")
+    } else {
+        $manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot "windows_codex_assets.json") -Raw | ConvertFrom-Json
+        foreach ($entry in $manifest.PSObject.Properties) {
+            $asset = Join-Path "$RepoRoot\dist\Sellbird\_internal\sellbird\vendor" $entry.Name
+            if (-not (Test-Path -LiteralPath $asset -PathType Leaf) -or
+                (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash -ine $entry.Value.sha256) {
+                throw "Bundled Codex asset missing or outdated: $($entry.Name). Rebuild without -SkipPyInstaller."
+            }
+        }
     }
 
     $isccCandidates = @(

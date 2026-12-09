@@ -5,10 +5,8 @@ Two kinds of test, kept apart on purpose:
 * Real behaviour on whatever OS runs the suite: long and non-ASCII prompts
   over stdio, paths with spaces and non-ASCII characters, launching a real
   executable from such a path, private file modes (POSIX).
-* Windows: the Codex provider is unsupported there (macOS and Linux only).
-  These tests flip ``sellbird.codex._PLATFORM`` to check that every public
-  Codex entry point refuses it before reading the login or starting any
-  process, and that Claude is unaffected. They run on every OS.
+* Platform gates: unsupported systems and unverified Windows binaries
+  fail before the provider reads credentials or launches a runtime.
 """
 
 import asyncio
@@ -27,7 +25,7 @@ from tests.test_codex import (  # noqa: F401  (pytest fixtures)
 )
 
 POSIX = os.name == "posix"
-posix_only = pytest.mark.skipif(not POSIX, reason="the Codex provider runs on macOS/Linux only")
+posix_only = pytest.mark.skipif(not POSIX, reason="uses the POSIX executable stand-in")
 
 
 # ── real behaviour on this OS ──
@@ -94,7 +92,8 @@ async def test_private_runtime_and_login_copy_modes(fake, native_home):
     assert fake.servers()[1]["auth_mode_bits"] == 0o600
 
 
-def test_environment_allowlist_is_case_insensitive_and_drops_secrets():
+def test_environment_allowlist_is_case_insensitive_and_drops_secrets(monkeypatch):
+    monkeypatch.setattr(hc, "_PLATFORM", "linux")
     env = hc.build_child_env("/p", "/p/h", base_env={
         "Path": "C:\\bin", "PATHEXT": ".COM;.EXE;.CMD", "SystemRoot": "C:\\Windows",
         "ComSpec": "cmd.exe", "OPENAI_API_KEY": "sk-x", "openai_base_url": "https://x",
@@ -107,12 +106,12 @@ def test_environment_allowlist_is_case_insensitive_and_drops_secrets():
     assert env["CODEX_HOME"] == "/p/h" and env["HOME"] == "/p"
 
 
-# ── Windows: unsupported for Codex, refused up front (runs on every OS) ──
+# ── Platform and binary gates (run on every OS) ──
 
 
 @pytest.fixture
-def on_windows(monkeypatch):
-    monkeypatch.setattr(hc, "_PLATFORM", "win32")
+def on_unsupported_platform(monkeypatch):
+    monkeypatch.setattr(hc, "_PLATFORM", "freebsd")
 
     def no_login_read(*a, **k):
         raise AssertionError("the native login must not be read on an unsupported platform")
@@ -122,8 +121,9 @@ def on_windows(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("surface", ["run", "read_rate_limits", "preflight"])
-async def test_windows_codex_is_refused_before_login_or_runtime(fake, native_home, on_windows,
-                                                                surface):
+async def test_unsupported_codex_is_refused_before_login_or_runtime(
+    fake, native_home, on_unsupported_platform, surface,
+):
     client = _client(native_home)
     call = {"run": lambda: client.run(PROMPT, timeout=30),
             "read_rate_limits": lambda: client.read_rate_limits(timeout=30),
@@ -131,19 +131,19 @@ async def test_windows_codex_is_refused_before_login_or_runtime(fake, native_hom
     with pytest.raises(hc.CodexError) as err:
         await call()
     assert err.value.kind == "setup" and not err.value.retryable
-    assert "macOS and Linux" in str(err.value) and "brain.provider: claude" in str(err.value)
+    assert "Windows, macOS and Linux only" in str(err.value)
     assert fake.entries() == []  # no CLI process of any kind
 
 
-def test_windows_setup_checks_refuse_codex(native_home, on_windows):
+def test_unsupported_setup_checks_refuse_codex(native_home, on_unsupported_platform):
     for check in (lambda: hc.check_native_auth(native_home), lambda: hc.check_cli_version("codex")):
         with pytest.raises(hc.CodexError) as err:
             check()
-        assert "macOS and Linux" in str(err.value)
+        assert "Windows, macOS and Linux only" in str(err.value)
 
 
 @pytest.mark.asyncio
-async def test_windows_quota_and_brain_pause_cleanly(on_windows, tmp_path):
+async def test_unsupported_quota_and_brain_pause_cleanly(on_unsupported_platform, tmp_path):
     import json as _json
 
     from sellbird.brain import BRAIN_STATUS_KEY, Brain
@@ -155,27 +155,67 @@ async def test_windows_quota_and_brain_pause_cleanly(on_windows, tmp_path):
     brain = Brain(state, BrainConfig(provider="codex", model="gpt-5.5"))
     assert await brain.quota.get_utilization() is None
     problem = await brain.preflight()
-    assert "macOS and Linux" in problem
+    assert "Windows, macOS and Linux only" in problem
     stored = _json.loads(await state.get_setting(BRAIN_STATUS_KEY))
     assert stored["status"] == "paused" and stored["kind"] == "setup"
     assert await brain.think("hi") == ""
 
 
-def test_windows_setup_offers_claude_instead(monkeypatch, on_windows, capsys):
+def test_unsupported_setup_accepts_claude(monkeypatch, on_unsupported_platform, capsys):
     import sellbird.setup as setup_mod
     from sellbird.config import BrainConfig
 
     answers = iter(["codex", "claude", ""])
     monkeypatch.setattr(setup_mod, "_ask", lambda *a, **k: next(answers))
     assert setup_mod._ask_brain_config() == BrainConfig()
-    assert "macOS and Linux" in capsys.readouterr().out
+    assert "Windows, macOS and Linux only" in capsys.readouterr().out
 
 
 @pytest.mark.asyncio
-async def test_claude_is_unaffected_on_windows(on_windows, monkeypatch, tmp_path):
+@pytest.mark.parametrize("present", [False, True], ids=["missing", "corrupt"])
+async def test_windows_requires_the_pinned_binary_before_login_or_any_process(monkeypatch, tmp_path, present):
+    monkeypatch.setattr(hc, "_PLATFORM", "win32")
+    candidate = tmp_path / "codex.exe"
+    if present:
+        candidate.write_bytes(b"not the pinned Windows Codex binary")
+    monkeypatch.setattr(hc, "find_codex", lambda: str(candidate) if present else None)
+
+    def do_not_call(*args, **kwargs):
+        raise AssertionError("an unverified runtime must not read a login or start a CLI process")
+
+    monkeypatch.setattr(hc, "_load_native_auth", do_not_call)
+    monkeypatch.setattr(hc.asyncio, "create_subprocess_exec", do_not_call)
+    client = hc.CodexClient(native_home=tmp_path / "test-login")
+    with pytest.raises(hc.CodexError) as error:
+        await client.preflight()
+    assert error.value.kind == "setup"
+    assert ("integrity check" if present else "Codex CLI not found") in str(error.value)
+
+
+def test_windows_runtime_replaces_profile_and_temporary_paths(monkeypatch, tmp_path):
+    monkeypatch.setattr(hc, "_PLATFORM", "win32")
+    root = str(tmp_path)
+    env = hc.build_child_env(root, str(tmp_path / "codex-home"), base_env={
+        "UserProfile": "original profile", "AppData": "original roaming profile",
+        "LOCALAPPDATA": "original local profile", "Temp": "original temp",
+        "CODEX_HOME": "original Codex profile", "OPENAI_API_KEY": "synthetic secret",
+    })
+    assert env["HOME"] == env["USERPROFILE"] == root
+    assert env["CODEX_HOME"] == str(tmp_path / "codex-home")
+    assert env["APPDATA"] == str(tmp_path / "AppData" / "Roaming")
+    assert env["LOCALAPPDATA"] == str(tmp_path / "AppData" / "Local")
+    assert env["TEMP"] == env["TMP"] == env["TMPDIR"] == str(tmp_path / "Temp")
+    assert all("original" not in value for value in env.values())
+    assert "OPENAI_API_KEY" not in env
+
+
+@pytest.mark.asyncio
+async def test_claude_is_unaffected_on_windows(monkeypatch, tmp_path):
     import sellbird.brain as brain_mod
     from sellbird.brain import Brain
     from sellbird.state import StateManager
+
+    monkeypatch.setattr(hc, "_PLATFORM", "win32")
 
     class Proc:
         returncode = 0

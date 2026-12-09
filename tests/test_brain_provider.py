@@ -482,12 +482,15 @@ def test_setup_writes_the_selection(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_codex_setup_does_not_require_claude(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
+
     import sellbird.setup as setup_mod
 
     monkeypatch.setattr(setup_mod, "_check_claude_cli", lambda: False)
     monkeypatch.setattr(setup_mod, "_check_codex_cli", lambda: True)
     monkeypatch.setattr("sellbird.codex.check_native_auth", lambda *a: Path("auth.json"))
     monkeypatch.setattr("sellbird.codex.check_cli_version", lambda *a: "0.159.3")
+    monkeypatch.setattr("sellbird.codex.CodexClient.preflight", AsyncMock())
     monkeypatch.setattr(setup_mod, "StateManager",
                         lambda: StateManager(str(tmp_path / "s.db")))
 

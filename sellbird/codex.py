@@ -46,6 +46,7 @@ Codex use or ``codex login`` renews it. Sellbird never writes the native login.
 
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -59,6 +60,7 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 logger = logging.getLogger("sellbird.codex")
@@ -72,19 +74,15 @@ MAX_PROTOCOL_LINE_BYTES = 8 * 1024 * 1024
 MAX_STDERR_TAIL_BYTES = 16 * 1024
 KILL_WAIT_SECONDS = 5.0
 MAX_STATUS_PAGES = 20
-# Platforms the Codex provider supports. Windows isn't one of them (yet):
-# every public entry point refuses it before reading the login or starting
-# anything. Module-level so tests can exercise the refusal on any OS.
+# Module-level so tests can exercise the platform boundary on any OS.
 _PLATFORM = sys.platform
 
 
 def require_supported_platform() -> None:
-    if _PLATFORM == "darwin" or _PLATFORM.startswith("linux"):
+    if _PLATFORM in ("darwin", "win32") or _PLATFORM.startswith("linux"):
         return
     raise CodexError(
-        "Sellbird's Codex provider supports macOS and Linux only; it isn't "
-        "supported on Windows yet. Use the Claude provider there "
-        "(brain.provider: claude in sellbird.yaml).",
+        "Sellbird's Codex provider supports Windows, macOS and Linux only.",
         kind="setup",
     )
 
@@ -93,6 +91,7 @@ def require_supported_platform() -> None:
 # before the login is exposed or a prompt is sent: a newer Codex could add a
 # tool Sellbird's lockdown doesn't know about.
 SUPPORTED_CODEX_VERSIONS = ("0.159.3",)
+WINDOWS_CODEX_SHA256 = "57e1bdab42c0559a74558ca17e85d5c7893caa5f1e582f67e9ddd6d97fa705a7"
 CODEX_INSTALL_HINT = f"npm install -g @openai/codex@{SUPPORTED_CODEX_VERSIONS[-1]}"
 # Keep the setup suggestion stable. Explicit newer models and catalog-based
 # auto-selection use the same private text-only catalog.
@@ -272,6 +271,10 @@ class CodexResult:
 
 def native_codex_home() -> Path:
     """The operator's Codex home (honors CODEX_HOME)."""
+    if _PLATFORM == "win32":
+        from sellbird.paths import PROJECT_ROOT
+
+        return PROJECT_ROOT / "data" / "codex-login"
     override = os.environ.get("CODEX_HOME", "").strip()
     if override:
         return Path(override).expanduser()
@@ -279,7 +282,68 @@ def native_codex_home() -> Path:
 
 
 def find_codex() -> str | None:
+    if _PLATFORM == "win32":
+        bundled = Path(__file__).resolve().parent / "vendor" / "codex.exe"
+        if bundled.is_file():
+            return str(bundled)
+        from sellbird.paths import PACKAGE_ROOT
+
+        development = PACKAGE_ROOT / "build" / "codex-windows" / "codex.exe"
+        return str(development) if development.is_file() else None
     return shutil.which("codex")
+
+
+def _private_root() -> str:
+    if _PLATFORM == "win32":
+        from sellbird.codex_windows import private_runtime_directory
+
+        return private_runtime_directory(RUNTIME_PREFIX)
+    return tempfile.mkdtemp(prefix=RUNTIME_PREFIX)
+
+
+@lru_cache(maxsize=4)
+def _windows_binary_digest(path: str, identity: tuple) -> str:
+    with open(path, "rb") as binary:
+        return hashlib.file_digest(binary, "sha256").hexdigest()
+
+
+def _require_windows_binary(path: str) -> None:
+    try:
+        file = Path(path).resolve(strict=True)
+        props = file.stat()
+        identity = props.st_dev, props.st_ino, props.st_size, props.st_mtime_ns, props.st_ctime_ns
+        valid = stat.S_ISREG(props.st_mode) and _windows_binary_digest(str(file), identity) == WINDOWS_CODEX_SHA256
+    except OSError:
+        valid = False
+    if not valid:
+        raise _setup_error("The bundled Windows Codex CLI did not pass its integrity check.")
+
+
+def launch_windows_login() -> None:
+    """Open interactive Codex login using Sellbird's dedicated local profile."""
+    if _PLATFORM != "win32":
+        raise _setup_error("Open a terminal and run 'codex login' with ChatGPT.")
+    from sellbird.codex_windows import prepare_login_directory
+
+    path = find_codex()
+    if not path:
+        raise _setup_error("The required Codex CLI is unavailable.")
+    home = native_codex_home()
+    try:
+        check_cli_version(path)
+        prepare_login_directory(home)
+        args = [path]
+        for key in ("cli_auth_credentials_store", "forced_login_method"):
+            args.extend(("-c", f"{key}={_toml_value(REQUIRED_SETTINGS[key])}"))
+        args.extend(("-c", f'chatgpt_base_url="{DEFAULT_CHATGPT_BASE_URL}"',
+                     "-c", f'model_provider="{OPENAI_PROVIDER}"', "login"))
+        subprocess.Popen(
+            args,
+            cwd=home, env=build_child_env(str(home), str(home)),
+            creationflags=subprocess.CREATE_NEW_CONSOLE,
+        )
+    except OSError:
+        raise _setup_error("Could not open the Codex sign-in window.") from None
 
 
 def check_native_auth(home: Path | None = None) -> Path:
@@ -297,7 +361,19 @@ def _load_native_auth(home: Path | None = None) -> tuple[Path, dict]:
     home = home or native_codex_home()
     auth_file = home / "auth.json"
     try:
-        st = auth_file.stat()
+        if _PLATFORM == "win32":
+            from sellbird.codex_windows import read_private_auth
+
+            raw = read_private_auth(auth_file)
+        else:
+            st = auth_file.stat()
+            if not stat.S_ISREG(st.st_mode):
+                raise _setup_error(f"{auth_file} is not a regular file.")
+            if st.st_uid != os.getuid():
+                raise _setup_error(f"{auth_file} is not owned by the user running Sellbird.")
+            if st.st_mode & 0o077:
+                raise _setup_error(f"{auth_file} is readable by other users. Run: chmod 600 {auth_file}")
+            raw = auth_file.read_text(encoding="utf-8")
     except FileNotFoundError:
         raise _setup_error(
             f"No Codex login found at {auth_file}. Run 'codex login' and sign "
@@ -305,19 +381,11 @@ def _load_native_auth(home: Path | None = None) -> tuple[Path, dict]:
             "only (cli_auth_credentials_store = \"file\", the default when no "
             "OS keyring is configured)."
         )
-    except OSError as e:
-        raise _setup_error(f"Cannot access {auth_file}: {e.strerror or e}")
-    if not stat.S_ISREG(st.st_mode):
-        raise _setup_error(f"{auth_file} is not a regular file.")
-    if st.st_uid != os.getuid():
-        raise _setup_error(f"{auth_file} is not owned by the user running Sellbird.")
-    if st.st_mode & 0o077:
-        raise _setup_error(
-            f"{auth_file} is readable by other users. Run: chmod 600 {auth_file}"
-        )
+    except OSError:
+        raise _setup_error(f"The Codex login file at {auth_file} could not be read as a private file.") from None
     try:
-        data = json.loads(auth_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(raw)
+    except ValueError:
         raise _setup_error(f"{auth_file} is not readable Codex login data. Run 'codex login'.")
     mode = data.get("auth_mode") if isinstance(data, dict) else None
     tokens = data.get("tokens") if isinstance(data, dict) else None
@@ -416,14 +484,16 @@ def check_cli_version(codex_path: str | None = None, timeout: float = 30.0) -> s
     path = codex_path or find_codex()
     if not path:
         raise _setup_error(f"Codex CLI not found. Install it: {CODEX_INSTALL_HINT}")
-    root = tempfile.mkdtemp(prefix=RUNTIME_PREFIX)
+    if _PLATFORM == "win32":
+        _require_windows_binary(path)
+    root = _private_root()
     try:
         home = os.path.join(root, "codex-home")
         os.mkdir(home, 0o700)
         out = subprocess.run(
             [path, "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, cwd=root, env=build_child_env(root, home),
-            timeout=timeout,
+            timeout=timeout, creationflags=subprocess.CREATE_NO_WINDOW if _PLATFORM == "win32" else 0,
         ).stdout
     except (OSError, subprocess.SubprocessError) as e:
         raise _setup_error(f"Could not run the Codex CLI ({type(e).__name__}).")
@@ -524,6 +594,21 @@ def build_child_env(private_root: str, codex_home: str, base_env=None) -> dict:
             env[key] = value
     env["HOME"] = private_root
     env["CODEX_HOME"] = codex_home
+    if _PLATFORM == "win32":
+        private_paths = {
+            "USERPROFILE": private_root,
+            "APPDATA": os.path.join(private_root, "AppData", "Roaming"),
+            "LOCALAPPDATA": os.path.join(private_root, "AppData", "Local"),
+            "TEMP": os.path.join(private_root, "Temp"),
+            "TMP": os.path.join(private_root, "Temp"),
+            "TMPDIR": os.path.join(private_root, "Temp"),
+        }
+        for key in list(env):
+            if key.upper() in private_paths:
+                del env[key]
+        for value in set(private_paths.values()):
+            os.makedirs(value, exist_ok=True)
+        env.update(private_paths)
     return env
 
 
@@ -965,12 +1050,13 @@ class _AppServer:
         """Create the private home and workspace. No login is placed here
         until the runtime's route has been attested (install_auth)."""
         try:
-            self.root = tempfile.mkdtemp(prefix=RUNTIME_PREFIX)
+            self.root = _private_root()
             self.codex_home = os.path.join(self.root, "codex-home")
             self.workspace = os.path.join(self.root, "workspace")
             os.mkdir(self.codex_home, 0o700)
             os.mkdir(self.workspace, 0o700)
-            os.chmod(self.root, 0o700)
+            if _PLATFORM != "win32":
+                os.chmod(self.root, 0o700)
             with open(os.path.join(self.codex_home, "config.toml"), "w", encoding="utf-8") as f:
                 f.write(build_private_config_toml())
         except OSError as e:
@@ -1005,13 +1091,33 @@ class _AppServer:
 
     def _child_kwargs(self) -> dict:
         # Own process group, so the whole tree can be killed.
-        return {"cwd": self.workspace, "env": build_child_env(self.root, self.codex_home),
-                "start_new_session": True}
+        kwargs = {"cwd": self.workspace, "env": build_child_env(self.root, self.codex_home)}
+        if _PLATFORM == "win32":
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        else:
+            kwargs["start_new_session"] = True
+        return kwargs
 
     async def _spawn(self, *args, **kwargs):
         try:
-            return await asyncio.create_subprocess_exec(
+            proc = await asyncio.create_subprocess_exec(
                 self.codex_path, *args, **kwargs, **self._child_kwargs())
+            if _PLATFORM == "win32":
+                from sellbird.codex_windows import WindowsCodexJob
+
+                try:
+                    proc.sellbird_job = WindowsCodexJob(proc.pid)
+                except OSError:
+                    if args == ("--version",) and proc.returncode is not None:
+                        return proc  # The exact binary already finished its credential-free version check.
+                    if proc.returncode is None:
+                        try:
+                            proc.kill()
+                        except ProcessLookupError:
+                            pass
+                        await _wait_exit(proc)
+                    raise _isolation_error("could not contain the Windows Codex process")
+            return proc
         except OSError as e:
             raise _setup_error(
                 f"Could not start the Codex CLI ({type(e).__name__}). "
@@ -1031,7 +1137,7 @@ class _AppServer:
         except asyncio.TimeoutError:
             raise _timeout_error() from None
         finally:
-            if proc.returncode is None:
+            if proc.returncode is None or getattr(proc, "sellbird_job", None):
                 await _kill_tree(proc)
                 await _wait_exit(proc)
         return proc.returncode, out
@@ -1088,7 +1194,7 @@ class _AppServer:
         proc, self.proc = self.proc, None
         task, self._stderr_task = self._stderr_task, None
         try:
-            if proc is not None and proc.returncode is None:
+            if proc is not None and (proc.returncode is None or getattr(proc, "sellbird_job", None)):
                 await _kill_tree(proc)
                 await _wait_exit(proc)
         finally:
@@ -1186,6 +1292,15 @@ class _AppServer:
 async def _kill_tree(proc):
     """Kill the child and everything it started: the npm ``codex`` wrapper
     runs the native binary as a grandchild that holds the pipes."""
+    job = getattr(proc, "sellbird_job", None)
+    if job:
+        proc.sellbird_job = None
+        job.close()
+        return
+    if _PLATFORM == "win32":
+        if proc.returncode is None:
+            proc.kill()
+        return
     try:
         os.killpg(proc.pid, signal.SIGKILL)
         return
@@ -1237,6 +1352,8 @@ class CodexClient:
                 f"Codex CLI not found. Install it ({CODEX_INSTALL_HINT}), "
                 "run 'codex login' with ChatGPT, then restart Sellbird."
             )
+        if _PLATFORM == "win32":
+            _require_windows_binary(path)
         return path
 
     def _serialize(self) -> asyncio.Lock:

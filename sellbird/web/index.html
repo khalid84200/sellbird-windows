@@ -79,6 +79,7 @@
   </button>
   <button type="button" class="agentchip not-connected" id="agent-chip" onclick="goTab('agent')" aria-label="Your agent. Open its settings"><span class="dot-live" aria-hidden="true"></span><span class="lbl">Your agent</span></button>
   <div class="brand-tools">
+    <button type="button" class="tool-btn" id="windows-update-notice" hidden onclick="goFix('controls', 'windows-update-title')" title="Windows update available" aria-label="Windows update available"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg></button>
     <button type="button" class="tool-btn lang-btn" id="lang-toggle" onclick="window.sellbirdI18n && window.sellbirdI18n.toggle()" title="Changer la langue (FR / EN)" aria-label="Changer la langue">FR</button>
     <button type="button" class="tool-btn" onclick="loadCurrentTab()" title="Refresh this page" aria-label="Refresh this page"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
   </div>
@@ -491,6 +492,51 @@
   <div class="subhead">Sending</div>
   <div id="sending-mode-card"></div>
 
+  <section id="brain-settings" aria-labelledby="brain-heading" hidden>
+    <div class="subhead" id="brain-heading">AI engine <span class="hint"><span>Selected engine:</span> <b id="selected-brain"></b></span></div>
+    <div class="card">
+      <div class="settings-row" id="codex-settings" tabindex="-1">
+        <div>
+          <h3>Codex / ChatGPT</h3>
+          <p id="codex-instructions" class="desc" hidden>Use your ChatGPT account, test the connection, then select Codex as the engine.</p>
+          <p id="codex-unavailable" class="desc" hidden>Sellbird cannot use its Codex engine on this platform.</p>
+          <p class="desc"><span>Required Codex CLI version:</span> <code id="codex-version-required"></code></p>
+        </div>
+        <div class="fields">
+          <div class="btn-group" id="codex-actions" hidden>
+            <button type="button" class="btn btn-secondary btn-sm" id="codex-login" onclick="updateBrainSetting('login')">Sign in with ChatGPT</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="codex-test" onclick="updateBrainSetting('test')">Test Codex connection</button>
+            <button type="button" class="btn btn-primary btn-sm" id="codex-use" onclick="updateBrainSetting('codex')" disabled>Use Codex</button>
+          </div>
+          <div id="codex-result" role="status" aria-atomic="true"></div>
+        </div>
+      </div>
+
+      <div class="settings-row" id="gemini-settings" tabindex="-1">
+        <div>
+          <h3>Antigravity / Gemini <span id="gemini-status" class="email-tag"></span></h3>
+          <p class="desc">Sellbird uses a Gemini API key to prepare campaigns. Create a key in <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>.</p>
+        </div>
+        <form class="fields" id="gemini-form" onsubmit="saveGemini(event)">
+          <div class="form-group">
+            <label class="form-label" for="gemini-key">Gemini API key</label>
+            <input type="password" class="form-input" id="gemini-key" placeholder="Enter your Gemini API key" autocomplete="off" spellcheck="false" maxlength="4096">
+          </div>
+          <div class="btn-group">
+            <button type="submit" class="btn btn-primary btn-sm" id="gemini-save">Save Gemini key</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="gemini-test" onclick="testGemini()">Test Gemini connection</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="gemini-use" onclick="updateBrainSetting('antigravity')" hidden>Use Gemini</button>
+          </div>
+          <div id="gemini-result" role="status" aria-atomic="true"></div>
+        </form>
+      </div>
+    </div>
+    <div id="brain-restart" class="hint" hidden>
+      <span>Restart the Sellbird engine to apply the new selection.</span>
+      <button class="btn btn-secondary btn-sm" type="button" onclick="goTab('controls')">Open the engine controls</button>
+    </div>
+  </section>
+
   <div class="subhead">Email provider <span class="hint">Active: <b id="active-provider">…</b>. Available values for <code>channels.email.provider</code> (<code>sellbird.yaml</code>): gmail, microsoft, smtp or instantly.</span></div>
   <div class="card">
     <div class="settings-row">
@@ -637,6 +683,14 @@
 <!-- Controls -->
 <div id="controls" class="section">
   <div class="section-head"><div><h1 tabindex="-1">Engine</h1><p>Start and stop Sellbird's heartbeat loop, and watch what it is doing.</p></div></div>
+  <section class="card" id="windows-update" aria-labelledby="windows-update-title" style="margin-bottom:var(--sp-4)" hidden>
+    <h2 id="windows-update-title" tabindex="-1">Windows update</h2>
+    <p class="desc" id="windows-update-current-row" hidden>Installed version <strong id="windows-update-current"></strong></p>
+    <p class="desc" id="windows-update-available-row" hidden>Available version <strong id="windows-update-available"></strong></p>
+    <p class="desc" id="windows-update-help" hidden>Stop the engine if it is running. Sellbird will install the update silently and reopen when it finishes.</p>
+    <button type="button" class="btn btn-primary btn-sm" id="windows-update-install" onclick="installWindowsUpdate()" hidden>Install update</button>
+    <p class="desc" id="windows-update-result" role="status"></p>
+  </section>
   <div class="control-panel">
     <div class="card">
       <h2>Agent</h2>

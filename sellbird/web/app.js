@@ -785,7 +785,7 @@ function loadCurrentTab() {
     case 'usage': loadUsage(); break;
     case 'settings': loadSettings(); loadSendingModeCard(); break;
     case 'company': loadCompany(); break;
-    case 'controls': loadSellbirdStatus(); loadLogs(); break;
+    case 'controls': loadSellbirdStatus(); loadLogs(); loadWindowsUpdate(); break;
   }
 }
 
@@ -834,6 +834,7 @@ async function loadToday() {
       '</div>';
     // A decision (review, approve, confirm, resume) keeps its button; a row
     // that only opens a screen is the link itself.
+    if (it.field) return '<div class="row">' + head + fixBtn(it.action, it.tab, it.field, 'btn-primary') + '</div>';
     if (!isDecision(it.action)) return linkRow(it.tab, head, it.action);
     return '<div class="row">' + head +
       '<button class="btn btn-sm rowbtn ' + (tone === 'good' ? 'btn-secondary' : 'btn-primary') +
@@ -1671,6 +1672,11 @@ function pageCohort(dir) {
 
 // ── Settings ──
 
+const BRAIN_NAMES = {antigravity: 'Antigravity / Gemini', codex: 'Codex / ChatGPT', claude: 'Claude Code'};
+let brainSettings = {};
+let codexVerified = false;
+let brainRequestPending = false;
+
 async function loadSettings() {
   fillRecommended('verify-recommended', ['verify', 'verify_catchall']);
   const data = await api('/api/settings');
@@ -1680,6 +1686,19 @@ async function loadSettings() {
   const prov = data.provider || 'instantly';
   const provEl = document.getElementById('active-provider');
   if (provEl) provEl.textContent = prov;
+
+  brainSettings = {
+    provider: data.brain_provider,
+    geminiConfigured: !!data.gemini_configured,
+    codexSupported: !!data.codex_supported,
+    codexLoginAvailable: !!data.codex_login_available,
+  };
+  document.getElementById('brain-settings').hidden = false;
+  const version = document.getElementById('codex-version-required');
+  version.textContent = data.codex_version_required || '';
+  version.parentElement.hidden = !version.textContent;
+  setGeminiConfigured(data.gemini_configured);
+  renderBrainSelection();
 
   // Secret fields never echo a value — show a "saved" placeholder instead.
   const savedPh = (id, isSet, base) => {
@@ -1803,6 +1822,133 @@ function saveInstantly() {
   saveEnv({INSTANTLY_API_KEY: key}, 'Instantly API key saved.');
 }
 
+function setGeminiConfigured(configured) {
+  const status = document.getElementById('gemini-status');
+  status.className = 'email-tag ' + (configured ? 'guess' : 'risky');
+  status.textContent = configured ? 'Key configured' : 'Key needed';
+  document.getElementById('gemini-key').placeholder = configured
+    ? 'Saved. Enter a new value to change it.'
+    : 'Enter your Gemini API key';
+}
+
+function renderBrainSelection() {
+  const {provider, geminiConfigured, codexSupported, codexLoginAvailable} = brainSettings;
+  document.getElementById('selected-brain').textContent = own(BRAIN_NAMES, provider) || 'Not set up';
+  document.getElementById('codex-instructions').hidden = !codexSupported;
+  document.getElementById('codex-unavailable').hidden = !!codexSupported;
+  document.getElementById('codex-actions').hidden = !codexSupported;
+  const login = document.getElementById('codex-login');
+  login.hidden = !codexLoginAvailable;
+  login.disabled = brainRequestPending;
+  document.getElementById('codex-test').disabled = brainRequestPending || !codexSupported;
+  const useCodex = document.getElementById('codex-use');
+  useCodex.hidden = provider === 'codex';
+  useCodex.disabled = brainRequestPending || !codexSupported || !codexVerified;
+  const useGemini = document.getElementById('gemini-use');
+  useGemini.hidden = provider === 'antigravity';
+  useGemini.disabled = brainRequestPending || !geminiConfigured;
+}
+
+async function updateBrainSetting(action) {
+  if (brainRequestPending) return;
+  const requests = {
+    login: {route: 'login-codex', progress: 'Opening Codex sign-in…'},
+    test: {route: 'test-codex', progress: 'Testing Codex connection…'},
+    codex: {route: 'brain', progress: 'Saving the selected engine…', provider: 'codex'},
+    antigravity: {route: 'brain', progress: 'Saving the selected engine…', provider: 'antigravity'},
+  };
+  const request = own(requests, action);
+  if (!request) return;
+  const status = document.getElementById(action === 'antigravity' ? 'gemini-result' : 'codex-result');
+  const report = (tone, message) => {
+    status.className = 'test-result ' + tone;
+    status.textContent = message;
+  };
+  brainRequestPending = true;
+  if (action === 'test' || action === 'login') codexVerified = false;
+  renderBrainSelection();
+  report('pending', request.progress);
+  try {
+    const response = await api('/api/settings/' + request.route, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(request.provider ? {provider: request.provider} : {}),
+    });
+    if (!response || !response.success) {
+      if (action === 'codex') codexVerified = false;
+      report('error', failMsg(response, 'Could not change or verify the AI engine.'));
+      return;
+    }
+
+    if (action === 'test') codexVerified = true;
+    if (request.provider) {
+      brainSettings.provider = request.provider;
+      document.getElementById('brain-restart').hidden = false;
+    }
+    const success = {
+      login: 'Complete the ChatGPT sign-in in the window that opened, then test Codex.',
+      test: 'Codex connection verified.',
+      codex: 'Codex is ready to use. Restart Sellbird to apply the change.',
+      antigravity: 'Gemini is ready to use. Restart Sellbird to apply the change.',
+    };
+    report('success', response.message || success[action]);
+  } finally {
+    brainRequestPending = false;
+    renderBrainSelection();
+  }
+}
+
+async function submitGemini(save) {
+  const input = document.getElementById('gemini-key');
+  if (input.disabled) return;
+  const key = input.value.trim();
+  const result = document.getElementById('gemini-result');
+  const report = (status, message) => {
+    result.className = 'test-result ' + status;
+    result.textContent = message;
+  };
+  if (save && !key) {
+    report('error', 'Enter a new key first. The saved one is kept.');
+    input.focus();
+    return;
+  }
+
+  const controls = document.getElementById('gemini-form').elements;
+  for (const control of controls) control.disabled = true;
+  report('pending', save ? 'Saving Gemini key…' : 'Testing…');
+  try {
+    const data = await api(save ? '/api/settings/env' : '/api/settings/test-gemini', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(save ? {GEMINI_API_KEY: key} : key ? {api_key: key} : {})
+    });
+    if (!data) {
+      report('error', 'Could not reach the dashboard server.');
+    } else if (!data.success) {
+      report('error', save ? 'Could not save the Gemini key.' : failMsg(data, 'Could not test the Gemini connection.'));
+    } else if (save) {
+      input.value = '';
+      brainSettings.geminiConfigured = true;
+      setGeminiConfigured(true);
+      renderBrainSelection();
+      report('success', 'Gemini key saved. Test the connection to verify it.');
+    } else {
+      report('success', key ? 'Gemini connection verified. Save the key to use it.' : 'Gemini connection verified.');
+    }
+  } finally {
+    for (const control of controls) control.disabled = false;
+    renderBrainSelection();
+  }
+}
+
+function saveGemini(event) {
+  event.preventDefault();
+  return submitGemini(true);
+}
+
+function testGemini() {
+  return submitGemini(false);
+}
+
 function saveLinkedIn() {
   const payload = {LINKEDIN_EMAIL: document.getElementById('linkedin-email').value.trim()};
   const pass = document.getElementById('linkedin-password').value;
@@ -1833,6 +1979,92 @@ async function testInstantly() {
 }
 
 // ── Controls ──
+
+let windowsUpdateState = null;
+let windowsUpdateChecking = false;
+let windowsUpdateFollowup;
+let windowsUpdateAction = '';
+let windowsUpdateResult = null;
+
+function windowsUpdateCandidate(data) {
+  const update = data?.available;
+  return data?.supported === true && typeof update?.version === 'string' &&
+    /^[a-f\d]{64}$/i.test(update.sha256) ? update : null;
+}
+
+function renderWindowsUpdate() {
+  const data = windowsUpdateState;
+  const supported = data?.supported === true;
+  const version = windowsUpdateCandidate(data)?.version;
+  const current = supported && data.current;
+  const installing = data?.installing || !!windowsUpdateAction;
+  document.getElementById('windows-update-notice').hidden = !version || installing;
+  document.getElementById('windows-update').hidden = !supported;
+  document.getElementById('windows-update-current-row').hidden = !current;
+  document.getElementById('windows-update-current').textContent = current || '';
+  document.getElementById('windows-update-available-row').hidden = !version;
+  document.getElementById('windows-update-available').textContent = version || '';
+  document.getElementById('windows-update-help').hidden = !version || installing;
+  const button = document.getElementById('windows-update-install');
+  button.hidden = !version;
+  button.disabled = installing || !!data?.checking;
+  const status = document.getElementById('windows-update-result');
+  const message = windowsUpdateResult?.message || data?.message ||
+    (installing ? 'Preparing the update…' : data?.checking ? 'Checking for updates…' :
+      !version ? 'No update available.' : '');
+  status.className = windowsUpdateResult ? 'test-result ' + windowsUpdateResult.tone : 'desc';
+  status.textContent = message;
+}
+
+async function loadWindowsUpdate() {
+  if (_locked || windowsUpdateChecking || windowsUpdateState?.supported === false ||
+      windowsUpdateAction === 'requesting') return;
+  clearTimeout(windowsUpdateFollowup);
+  const actionAtCheck = windowsUpdateAction;
+  windowsUpdateChecking = true;
+  const data = await api('/api/windows-update');
+  windowsUpdateChecking = false;
+  if (!data || windowsUpdateAction === 'requesting') return;
+  windowsUpdateState = data;
+  if (actionAtCheck === windowsUpdateAction) {
+    if (actionAtCheck === 'unconfirmed') windowsUpdateAction = '';
+    if (actionAtCheck === 'accepted' && !data.installing && data.message) {
+      windowsUpdateAction = '';
+      windowsUpdateResult = null;
+    }
+  }
+  renderWindowsUpdate();
+  if (data.checking || data.installing || windowsUpdateAction === 'accepted') {
+    windowsUpdateFollowup = setTimeout(() => { if (!document.hidden) loadWindowsUpdate(); }, 5000);
+  }
+}
+
+async function installWindowsUpdate() {
+  const data = windowsUpdateState;
+  const candidate = windowsUpdateCandidate(data);
+  if (!candidate || data.checking || data.installing || windowsUpdateAction) return;
+  const {version, sha256} = candidate;
+  windowsUpdateAction = 'requesting';
+  windowsUpdateResult = {tone: 'pending', message: 'Preparing the update…'};
+  renderWindowsUpdate();
+  const response = await api('/api/windows-update/install', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({version, sha256}),
+  });
+  if (response?.success) {
+    windowsUpdateAction = 'accepted';
+    windowsUpdateResult = {tone: 'success', message: response.message ||
+      'The Windows installer is starting. Sellbird will reopen after the update.'};
+  } else if (response) {
+    windowsUpdateAction = '';
+    windowsUpdateResult = {tone: 'error', message: failMsg(response, 'Could not start the update.')};
+  } else {
+    windowsUpdateAction = 'unconfirmed';
+    windowsUpdateResult = {tone: 'pending', message: 'Could not confirm the update. If Sellbird closes, wait for it to reopen.'};
+  }
+  renderWindowsUpdate();
+  loadWindowsUpdate();
+}
 
 async function loadSellbirdStatus() {
   const data = await api('/api/sellbird/status');
@@ -5834,6 +6066,8 @@ showTab(fromHash(), {fromHash: true, focus: false, initial: true});
 setTimeout(() => document.body.classList.remove('first-load'), 700);
 loadSellbirdStatus();
 loadAgentReport();
+loadWindowsUpdate();
+setInterval(() => { if (!document.hidden) loadWindowsUpdate(); }, 60000);
 listenForGoTo();
 // The agent chip and the answer lines: what the agent did, kept fresh.
 setInterval(() => { if (!document.hidden && !_locked) loadAgentReport(); }, 30000);

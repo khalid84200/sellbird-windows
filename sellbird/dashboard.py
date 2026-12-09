@@ -250,6 +250,7 @@ def _check_sellbird_pid() -> int | None:
 _SETUP_FIX = {
     "venv": {"fix": "help", "fix_label": "How to install"},
     "env_file": {"fix": "settings", "fix_label": "Open Sending and keys"},
+    "gemini_key": {"fix": "settings", "field": "gemini-key", "fix_label": "Configure Gemini"},
     "email_provider": {"fix": "settings", "fix_label": "Connect your email"},
     "verifier": {"fix": "settings", "field": "reoon-key", "fix_label": "Add a key"},
     "config": {"fix": "company", "field": "co-p-name", "fix_label": "Open Your company"},
@@ -285,6 +286,20 @@ async def get_setup_status():
         "required": True,
         "help": "Your email and address-checking keys stay on this computer. Add them in Sending and keys.",
     })
+
+    if _active_provider() == "antigravity":
+        from sellbird.antigravity_provider import GEMINI_CONNECTION_MESSAGES, resolve_api_key
+
+        brain = await _brain_status()
+        blocked = brain.get("kind") if brain.get("status") == "paused" else None
+        configured = bool(resolve_api_key(ENV_FILE))
+        needs_attention = blocked in ("auth", "missing", "model", "setup")
+        checks.append({
+            "id": "gemini_key", "label": "Connect Gemini",
+            "done": configured and not needs_attention, "required": True,
+            "help": (GEMINI_CONNECTION_MESSAGES[blocked] if configured and needs_attention
+                     else "Add a Gemini API key and test the connection."),
+        })
 
     # 3. Email provider configured (matches channels.email.provider)
     provider = _current_provider()
@@ -620,6 +635,9 @@ def _current_provider() -> str:
 @app.get("/api/settings")
 async def get_settings():
     """Get current settings — presence flags only for secrets, never raw values."""
+    from sellbird.antigravity_provider import resolve_api_key
+    from sellbird import codex
+
     env_vars = _read_env_file()
     all_keys = [
         "INSTANTLY_API_KEY", "LINKEDIN_EMAIL", "LINKEDIN_PASSWORD",
@@ -642,6 +660,11 @@ async def get_settings():
 
     return {
         "provider": _current_provider(),
+        "brain_provider": _active_provider(),
+        "gemini_configured": bool(resolve_api_key(ENV_FILE)),
+        "codex_supported": sys.platform in ("win32", "darwin") or sys.platform.startswith("linux"),
+        "codex_login_available": sys.platform == "win32" and bool(codex.find_codex()),
+        "codex_version_required": codex.SUPPORTED_CODEX_VERSIONS[-1],
         # Non-secret values echo back so fields repopulate; secrets are
         # presence-only so keys never leave the box.
         "instantly_api_key_set": is_set("INSTANTLY_API_KEY"),
@@ -674,6 +697,8 @@ async def get_settings():
 @app.post("/api/settings/env")
 async def save_env_settings(request: Request):
     """Save environment variables to .env file."""
+    from sellbird.antigravity_provider import valid_gemini_api_key
+
     try:
         data = await request.json()
     except Exception:
@@ -682,6 +707,16 @@ async def save_env_settings(request: Request):
         return JSONResponse({"success": False, "message": "Invalid request body."}, status_code=400)
     async with _env_lock:
         updates = {}
+        gemini_key = data.get("GEMINI_API_KEY")
+        if gemini_key is not None:
+            if not isinstance(gemini_key, str) or (
+                gemini_key.strip() and not valid_gemini_api_key(gemini_key.strip())
+            ):
+                return JSONResponse(
+                    {"success": False, "message": "Enter a valid Gemini API key."}, status_code=400,
+                )
+            if gemini_key.strip():
+                updates["GEMINI_API_KEY"] = gemini_key.strip()
         for key in ["INSTANTLY_API_KEY", "LINKEDIN_EMAIL", "LINKEDIN_PASSWORD",
                      "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN",
                      "GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET",
@@ -962,6 +997,172 @@ async def test_instantly(request: Request):
         return {"success": False, "message": f"Connection failed: {str(e)}"}
 
 
+@app.post("/api/settings/test-gemini")
+async def test_gemini(request: Request):
+    """Test a candidate or the configured key without storing the candidate."""
+    from sellbird.antigravity_provider import (
+        GEMINI_CONNECTION_MESSAGES, AntigravityClient, AntigravityError,
+        resolve_api_key, valid_gemini_api_key,
+    )
+
+    try:
+        data = await request.json()
+    except ValueError:
+        data = None
+    key = data.get("api_key", "") if isinstance(data, dict) else None
+    if not isinstance(key, str) or (key.strip() and not valid_gemini_api_key(key.strip())):
+        return JSONResponse(
+            {"success": False, "message": "Enter a valid Gemini API key."}, status_code=400,
+        )
+    key = key.strip() or resolve_api_key(ENV_FILE)
+    if not key:
+        return {"success": False, "kind": "missing", "message": GEMINI_CONNECTION_MESSAGES["missing"]}
+    brain = _active_brain()
+    model = brain.model if brain and brain.provider == "antigravity" else ""
+    try:
+        await AntigravityClient(model=model).test_connection(api_key=key)
+    except AntigravityError as error:
+        kind = error.kind if error.kind in GEMINI_CONNECTION_MESSAGES else "transient"
+        return {"success": False, "kind": kind, "message": GEMINI_CONNECTION_MESSAGES[kind]}
+    return {"success": True, "message": "Gemini connection verified."}
+
+
+_CODEX_SETUP_ERRORS = {
+    "auth": "Codex could not verify the ChatGPT login.",
+    "isolation": "Codex could not verify runtime isolation.",
+    "unavailable": "The required Codex CLI is unavailable.",
+    "platform": "Codex setup is unavailable on this platform.",
+}
+
+
+async def _check_codex_connection() -> dict:
+    from sellbird import codex
+
+    if not (sys.platform in ("win32", "darwin") or sys.platform.startswith("linux")):
+        return {"success": False, "kind": "platform", "message": _CODEX_SETUP_ERRORS["platform"]}
+    if not codex.find_codex():
+        return {"success": False, "kind": "unavailable", "message": _CODEX_SETUP_ERRORS["unavailable"]}
+    brain = _active_brain()
+    model = brain.model if brain and brain.provider == "codex" else ""
+    try:
+        await codex.CodexClient(model=model).preflight()
+    except codex.CodexError as error:
+        kind = error.kind
+        if kind == "setup" and ("login" in str(error).lower() or "auth.json" in str(error)):
+            kind = "auth"
+        return {"success": False, "kind": kind,
+                "message": _CODEX_SETUP_ERRORS.get(kind, "Codex could not complete its checks.")}
+    return {"success": True, "message": "Codex connection verified."}
+
+
+@app.post("/api/settings/login-codex")
+async def login_codex():
+    require_self_hosted("local_ai_loop")
+    from sellbird import codex
+
+    if sys.platform != "win32":
+        return {"success": False, "kind": "platform", "message": _CODEX_SETUP_ERRORS["platform"]}
+    if not codex.find_codex():
+        return {"success": False, "kind": "unavailable", "message": _CODEX_SETUP_ERRORS["unavailable"]}
+    try:
+        await asyncio.to_thread(codex.launch_windows_login)
+    except codex.CodexError:
+        return {"success": False, "kind": "setup", "message": "Codex could not open the sign-in window."}
+    return {"success": True, "message": "Complete the ChatGPT sign-in in the window that opened, then test Codex."}
+
+
+@app.post("/api/settings/test-codex")
+async def test_codex():
+    require_self_hosted("local_ai_loop")
+    return await _check_codex_connection()
+
+
+def _save_brain_provider(provider: str) -> None:
+    from sellbird.config import BrainConfig
+
+    path = _resolve_config_file()
+    if path.is_symlink():
+        raise OSError("The settings file is a symbolic link.")
+    doc = yaml.safe_load(read_user_text(path)) if path.exists() else {}
+    if doc is None:
+        doc = {}
+    if not isinstance(doc, dict):
+        raise ValueError("The settings must be a mapping.")
+    if doc.get("brain") is None:
+        doc["brain"] = {}
+    brain = doc["brain"]
+    current = BrainConfig(**brain)
+    if current.provider != provider:
+        brain["provider"] = provider
+        brain.pop("model", None)
+    fd, temporary = tempfile.mkstemp(prefix=".sellbird-", suffix=".yaml", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as output:
+            if os.name != "nt" and path.exists():
+                os.fchmod(output.fileno(), stat.S_IMODE(path.stat().st_mode))
+            yaml.safe_dump(doc, output, sort_keys=False, allow_unicode=True)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+@app.post("/api/settings/brain")
+async def choose_brain(request: Request):
+    require_self_hosted("local_ai_loop")
+    from sellbird.antigravity_provider import resolve_api_key
+
+    try:
+        data = await request.json()
+    except ValueError:
+        data = None
+    provider = data.get("provider") if isinstance(data, dict) else None
+    if provider not in ("codex", "antigravity"):
+        return JSONResponse({"success": False, "message": "Choose Codex or Gemini."}, status_code=400)
+    if provider == "codex":
+        checked = await _check_codex_connection()
+        if not checked["success"]:
+            return checked
+        message = "Codex is ready to use. Restart Sellbird to apply the change."
+    else:
+        if not resolve_api_key(ENV_FILE):
+            return {"success": False, "kind": "missing",
+                    "message": "Gemini needs an API key before it can be enabled."}
+        message = "Gemini is ready to use. Restart Sellbird to apply the change."
+    try:
+        _save_brain_provider(provider)
+    except (OSError, TypeError, ValueError, yaml.YAMLError):
+        return {"success": False, "message": "Could not save your AI engine settings."}
+    return {"success": True, "message": message}
+
+
+@app.get("/api/windows-update")
+async def windows_update_status(request: Request):
+    """Look for a newer release without downloading its installer."""
+    updater = getattr(request.app.state, "windows_update", None)
+    if updater is None or getattr(request.state, "principal", None) != "user":
+        return {"supported": False}
+    return await updater.check()
+
+
+@app.post("/api/windows-update/install")
+async def install_windows_update(request: Request):
+    """Only the owner can accept the exact version displayed by the dashboard."""
+    from sellbird.windows_update import UNSUPPORTED
+
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    updater = getattr(request.app.state, "windows_update", None)
+    if updater is None:
+        return _refuse(UNSUPPORTED, 409)
+    data = await _json_body(request)
+    return await updater.install(
+        data.get("version"), data.get("sha256"),
+        engine_running=lambda: _check_sellbird_pid() is not None,
+    )
+
+
 # ── Companies ──
 
 
@@ -1118,7 +1319,11 @@ async def get_sellbird_status():
 async def start_sellbird():
     """Start Sellbird's heartbeat loop as a subprocess."""
     global _sellbird_process, _sellbird_started_at
+    updater = getattr(app.state, "windows_update", None)
+    if updater is not None and updater.installing:
+        from sellbird.windows_update import INSTALLING
 
+        return {"success": False, "message": INSTALLING}
     if _check_sellbird_pid():
         return {"success": False, "message": "Sellbird is already running."}
     from sellbird.main import _needs_setup
@@ -4166,14 +4371,22 @@ async def get_today():
         brain = await _brain_status()
         if brain.get("status") == "paused":
             who = {"codex": "Codex", "antigravity": "Antigravity"}.get(brain.get("provider"), "Sellbird's model")
-            items.append({
+            item = {
                 "key": "brain-paused", "tone": "bad",
                 "title": f"{who} is paused, so Sellbird is waiting",
                 "detail": (str(brain.get("reason") or "It can't be used right now.")[:300] +
                            " Replies and queued emails are untouched; Sellbird resumes "
                            "once it's fixed. sellbird status --check says what's wrong."),
                 "action": "Open the log", "tab": "controls",
-            })
+            }
+            if brain.get("provider") == "antigravity" and brain.get("kind") in ("auth", "missing", "model"):
+                from sellbird.antigravity_provider import GEMINI_CONNECTION_MESSAGES
+
+                item.update(
+                    detail=GEMINI_CONNECTION_MESSAGES[brain["kind"]],
+                    action="Configure Gemini", tab="settings", field="gemini-key",
+                )
+            items.append(item)
 
         from sellbird.agents.writer import EMAIL_RULES_PROBLEM_KEY
         rules_problem = await state.get_setting(EMAIL_RULES_PROBLEM_KEY)
