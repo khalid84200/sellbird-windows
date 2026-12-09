@@ -40,7 +40,7 @@ _NON_RETRYABLE_PATTERNS = (
 )
 
 
-PROVIDER_LABELS = {"claude": "Claude", "codex": "Codex"}
+PROVIDER_LABELS = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity"}
 
 # Settings key holding the brain's last health transition, for `sellbird
 # status` and the dashboard: {"provider", "status": "ok"|"paused", "reason",
@@ -113,11 +113,12 @@ class Brain:
         self.provider = self.config.provider
         self.model = self.config.model
         self.codex = None
+        self.antigravity = None
         # Whether the last think_json got no reply at all (an outage, logout,
         # rate limit or timeout), as opposed to a reply that wasn't valid
         # JSON. Callers that count model failures must not count outages.
         self.last_reply_empty = False
-        # Codex health (unused for Claude, whose behaviour is unchanged).
+        # Codex/Antigravity health (unused for Claude, whose behaviour is unchanged).
         self.unavailable = ""
         self._unavailable_at = 0.0
         self._unavailable_fingerprint = None
@@ -130,6 +131,10 @@ class Brain:
                 model=self.model, reasoning_effort=self.config.reasoning_effort
             )
             self.quota = CodexQuotaClient(self.codex)
+        elif self.provider == "antigravity":
+            from sellbird.antigravity_provider import AntigravityClient, AntigravityQuotaClient
+            self.antigravity = AntigravityClient(model=self.model)
+            self.quota = AntigravityQuotaClient()
         else:
             # Lazy import avoids a cycle (quota -> usage -> state).
             from sellbird.integrations.quota import QuotaClient
@@ -166,6 +171,8 @@ class Brain:
         PROVIDER_RECHECK_SECONDS, so a persistent problem doesn't start
         runtimes every heartbeat.
         """
+        if self.provider == "antigravity":
+            return await self._antigravity_preflight()
         if self.provider != "codex":
             return await self._claude_preflight()
         from sellbird.codex import CodexError
@@ -222,9 +229,25 @@ class Brain:
             await self._mark_available()
         return ""
 
+    async def _antigravity_preflight(self) -> str:
+        """Antigravity: verify the Python SDK and runtime binary are available."""
+        from sellbird.antigravity_provider import AntigravityError
+
+        await self._expire_usage_pause()
+        try:
+            await self.antigravity.preflight()
+        except AntigravityError as e:
+            await self._mark_unavailable(e)
+            return self.unavailable
+        if self.unavailable:
+            await self._mark_available()
+        return ""
+
     def _fingerprint(self):
         if self.provider == "codex":
             return self.codex.fingerprint()
+        if self.provider == "antigravity":
+            return self.antigravity.fingerprint()
         from sellbird.claude_runtime import fingerprint
         return fingerprint()
 
@@ -296,6 +319,11 @@ class Brain:
                                                timeout=timeout, agent=agent, task=task)
         if self.provider == "codex":
             return await self._think_codex(
+                prompt, session_id=session_id, timeout=timeout,
+                max_retries=max_retries, agent=agent, task=task,
+            )
+        if self.provider == "antigravity":
+            return await self._think_antigravity(
                 prompt, session_id=session_id, timeout=timeout,
                 max_retries=max_retries, agent=agent, task=task,
             )
@@ -528,6 +556,85 @@ class Brain:
             num_turns=1,
             source="codex_app_server",
             provider="codex",
+            **result.usage,
+        )
+
+    async def _think_antigravity(
+        self,
+        prompt: str,
+        session_id: str | None,
+        timeout: float,
+        max_retries: int,
+        agent: str,
+        task: str,
+    ) -> str:
+        """One isolated Antigravity turn per attempt (see sellbird/antigravity_provider.py)."""
+        from sellbird.antigravity_provider import AntigravityError
+
+        await self._expire_usage_pause()
+        paused = self.paused_reason
+        if paused:
+            logger.debug(f"Antigravity call skipped: {paused}")
+            return ""
+        logger.debug(f"Brain call via Antigravity (label={session_id})")
+        last_error = ""
+        for attempt in range(max_retries + 1):
+            if attempt > 0:
+                delay = RETRY_BASE_DELAY * (2 ** (attempt - 1))
+                logger.info(
+                    f"Retrying Antigravity call in {delay:.0f}s "
+                    f"(attempt {attempt + 1}/{max_retries + 1})..."
+                )
+                await asyncio.sleep(delay)
+            try:
+                result = await self.antigravity.run(prompt, timeout=timeout)
+            except AntigravityError as e:
+                last_error = str(e)
+                if e.retryable:
+                    logger.warning(f"Antigravity call failed: {e}")
+                    continue
+                logger.error(f"Antigravity call failed: {e}")
+                if e.kind in ("setup", "auth"):
+                    await self._mark_unavailable(e)
+                elif e.kind == "usage_limit":
+                    await self._start_usage_pause()
+                return ""
+            except Exception as e:
+                logger.error(f"Antigravity call failed unexpectedly ({type(e).__name__}): {e}")
+                return ""
+
+            if self.unavailable:
+                await self._mark_available()
+            try:
+                await self.state.increment_usage(provider="antigravity")
+            except Exception as e:
+                logger.warning(f"Failed to record usage counter: {e}")
+            try:
+                await self._record_antigravity_usage(
+                    result, agent=agent, task=task, label=session_id or ""
+                )
+            except Exception as e:
+                logger.warning(f"Failed to record usage event: {e}")
+            return result.text
+
+        logger.error(
+            f"Antigravity call failed after {max_retries + 1} attempts. "
+            f"Last error: {last_error[:200]}"
+        )
+        return ""
+
+    async def _record_antigravity_usage(self, result, agent: str, task: str, label: str):
+        if not agent and label.startswith("sellbird-"):
+            agent = label[len("sellbird-"):].split("-")[0]
+        await self.state.record_usage_event(
+            agent=agent,
+            task=task or label,
+            session_id=result.session_id,
+            model=result.model,
+            duration_ms=result.duration_ms,
+            num_turns=1,
+            source="antigravity_sdk",
+            provider="antigravity",
             **result.usage,
         )
 

@@ -109,6 +109,11 @@ usage:
     end: "07:00"
     timezone: "America/New_York"
 
+# Brain provider: antigravity (default for Windows), claude, or codex.
+brain:
+  provider: antigravity
+  model: ""
+
 # Optional: check each new recipient with Precleared (precleared.dev) before
 # the first cold email: may cold marketing email go to this address under the
 # rules of the recipient's country (UK PECR, US CAN-SPAM, Canada's CASL,

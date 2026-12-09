@@ -5,6 +5,7 @@ import getpass
 import logging
 import os
 import shutil
+import sys
 from pathlib import Path
 
 import yaml
@@ -174,8 +175,17 @@ def _check_codex_cli() -> bool:
     return shutil.which("codex") is not None
 
 
+def _check_antigravity_sdk() -> bool:
+    """Check if the Antigravity Python SDK is installed."""
+    try:
+        import google.antigravity  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
 async def _test_claude(brain: Brain) -> bool:
-    """Test that the configured brain answers (Claude or Codex)."""
+    """Test that the configured brain answers (Claude, Codex, or Antigravity)."""
     response = await brain.think(
         "Respond with exactly: SELLBIRD_READY",
         session_id="sellbird-setup-test",
@@ -184,12 +194,17 @@ async def _test_claude(brain: Brain) -> bool:
 
 
 def _ask_brain_config() -> BrainConfig:
-    """Ask which subscription Sellbird thinks with. Claude is the default."""
+    """Ask which subscription Sellbird thinks with."""
     _print_sellbird("I think with an AI subscription you already pay for:")
-    print("    claude — your Claude plan, via Claude Code (default)")
-    print("    codex  — your ChatGPT plan, via the Codex CLI")
+    print("    antigravity — Google Antigravity SDK (recommended on Windows)")
+    print("    claude      — your Claude plan, via Claude Code")
+    print("    codex       — your ChatGPT plan, via the Codex CLI")
+    default_provider = "antigravity" if sys.platform == "win32" else "claude"
     while True:
-        provider = _ask("Which one? (claude/codex)", default="claude").lower()
+        provider = _ask(
+            "Which one? (antigravity/claude/codex)",
+            default=default_provider,
+        ).lower()
         if provider == "codex":
             from sellbird.codex import CodexError, require_supported_platform
             try:
@@ -197,9 +212,9 @@ def _ask_brain_config() -> BrainConfig:
             except CodexError as e:
                 print(f"    ({e})")
                 continue
-        if provider in ("claude", "codex"):
+        if provider in ("antigravity", "claude", "codex"):
             break
-        print("    (type claude or codex)")
+        print("    (type antigravity, claude, or codex)")
     if provider == "codex":
         from sellbird.codex import SUGGESTED_MODEL
         print(f"    {SUGGESTED_MODEL} is the Codex model Sellbird has verified as text-only")
@@ -294,12 +309,38 @@ class SetupWizard:
         await self._print_summary()
 
     async def _check_prerequisites(self):
-        """Pick the brain provider and verify its CLI is installed and working."""
+        """Pick the brain provider and verify its CLI/SDK is installed and working."""
         self.brain_config = _ask_brain_config()
         if self.brain_config.provider == "codex":
             await self._check_codex()
+        elif self.brain_config.provider == "antigravity":
+            await self._check_antigravity()
         else:
             await self._check_claude()
+
+    async def _check_antigravity(self):
+        print("\n  Checking Antigravity SDK...", end=" ")
+        if _check_antigravity_sdk():
+            print("✓ Found")
+        else:
+            print("✗ Not found")
+            _print_sellbird("Install the Antigravity Python SDK:")
+            print("         pip install google-antigravity")
+            raise SystemExit(1)
+
+        print("  Testing Antigravity brain...", end=" ", flush=True)
+        state = StateManager()
+        await state.init_db()
+        brain = Brain(state, self.brain_config)
+        if await _test_claude(brain):
+            print("✓ Working")
+        else:
+            print("✗ Failed")
+            _print_sellbird("Antigravity SDK is installed but did not respond.")
+            _print_sellbird("Make sure you're signed in to Google Antigravity.")
+            if not _ask_yes_no("Continue anyway?", default=False):
+                raise SystemExit(1)
+        self._check_python_packages()
 
     async def _check_claude(self):
         # Check Claude CLI
@@ -926,10 +967,17 @@ class SetupWizard:
 """)
 
         # Show what's configured
+        provider_label = {
+            "codex": "Codex CLI (ChatGPT plan)",
+            "antigravity": "Antigravity SDK",
+        }.get(self.brain_config.provider, "Claude Code CLI")
+        provider_ok = (
+            _check_codex_cli() if self.brain_config.provider == "codex"
+            else _check_antigravity_sdk() if self.brain_config.provider == "antigravity"
+            else _check_claude_cli()
+        )
         checks = {
-            ("Codex CLI (ChatGPT plan)" if self.brain_config.provider == "codex"
-             else "Claude Code CLI"): (_check_codex_cli() if self.brain_config.provider == "codex"
-                                      else _check_claude_cli()),
+            provider_label: provider_ok,
             "Instantly API": bool(self.env_vars.get("INSTANTLY_API_KEY")),
             "LinkedIn": bool(self.env_vars.get("LINKEDIN_EMAIL")),
             "Cloudflare Crawl": bool(self.env_vars.get("CLOUDFLARE_ACCOUNT_ID")),

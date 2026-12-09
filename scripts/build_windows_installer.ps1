@@ -1,0 +1,39 @@
+# Build Sellbird Windows Installer (.exe) using PyInstaller + Inno Setup
+param(
+    [switch]$SkipPyInstaller
+)
+
+$ErrorActionPreference = "Stop"
+$RepoRoot = Split-Path -Parent $PSScriptRoot
+Push-Location $RepoRoot
+try {
+    if (-not $SkipPyInstaller -or -not (Test-Path "$RepoRoot\dist\Sellbird\Sellbird.exe")) {
+        Write-Host "Building Sellbird.exe with PyInstaller..." -ForegroundColor Cyan
+        & .\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean sellbird.spec
+    }
+
+    $isccCandidates = @(
+        "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+        "C:\Program Files\Inno Setup 6\ISCC.exe",
+        "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+    )
+    $iscc = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $iscc) {
+        $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+        if ($cmd) { $iscc = $cmd.Source }
+    }
+    if (-not $iscc) {
+        throw "Inno Setup 6 (ISCC.exe) not found. Install it with: winget install JRSoftware.InnoSetup"
+    }
+
+    Write-Host "Compiling Windows installer with Inno Setup..." -ForegroundColor Cyan
+    & $iscc "$RepoRoot\installer\sellbird.iss"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Inno Setup compilation failed with exit code $LASTEXITCODE"
+    }
+
+    Write-Host ""
+    Write-Host "Installer ready in: $RepoRoot\installer\output\" -ForegroundColor Green
+} finally {
+    Pop-Location
+}

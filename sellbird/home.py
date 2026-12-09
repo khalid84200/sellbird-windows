@@ -20,6 +20,10 @@ SEED_GLOBS = ("prompts/*.md", "skills/*.md", "sellbird.yaml", ".env.example")
 
 def bundled_defaults() -> Path | None:
     """Where the shipped default files are, or None when there are none."""
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        frozen_shared = Path(sys._MEIPASS) / "share" / paths.APP_DIR
+        if frozen_shared.is_dir():
+            return frozen_shared
     # The checkout is the source even when SELLBIRD_HOME moves the home.
     if paths.is_checkout(paths.PACKAGE_ROOT):
         return paths.PACKAGE_ROOT

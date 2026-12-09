@@ -91,9 +91,12 @@ def remember_port(data_dir: Path, port: int) -> None:
 # ── Starting the dashboard ──
 
 def dashboard_command(port: int, platform: str = sys.platform) -> list[str]:
-    """`python -P -m sellbird dashboard --port N`. On Windows, pythonw.exe so no
-    console window opens. -P keeps the folder the tray started in off
-    sys.path, so a Sellbird checkout there can't be run instead."""
+    """`python -P -m sellbird dashboard --port N` (or `<exe> dashboard --port N`
+    when frozen with PyInstaller). On Windows, pythonw.exe so no console window
+    opens. -P keeps the folder the tray started in off sys.path, so a Sellbird
+    checkout there can't be run instead."""
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "dashboard", "--port", str(port)]
     python = sys.executable
     if platform == "win32":
         pythonw = Path(python).with_name("pythonw.exe")

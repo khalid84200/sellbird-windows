@@ -1140,7 +1140,7 @@ async def start_sellbird():
         log_handle = open(LOG_FILE, "a", encoding="utf-8")
         try:
             _sellbird_process = subprocess.Popen(
-                [sys.executable, "-m", "sellbird", "run"],
+                ([sys.executable, "run"] if getattr(sys, "frozen", False) else [sys.executable, "-m", "sellbird", "run"]),
                 cwd=str(PROJECT_ROOT),
                 stdin=subprocess.DEVNULL,
                 stdout=log_handle,
@@ -2133,7 +2133,7 @@ def _agent_name() -> str:
     from sellbird.config import load_config
     try:
         cfg = load_config(str(_resolve_config_file()))
-        return {"claude": "Claude", "codex": "Codex"}.get(cfg.brain.provider, "Your agent")
+        return {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity"}.get(cfg.brain.provider, "Your agent")
     except Exception:
         return "Your agent"
 
@@ -4165,7 +4165,7 @@ async def get_today():
         # Ordered by how much it blocks Sellbird from doing anything at all.
         brain = await _brain_status()
         if brain.get("status") == "paused":
-            who = "Codex" if brain.get("provider") == "codex" else "Sellbird's model"
+            who = {"codex": "Codex", "antigravity": "Antigravity"}.get(brain.get("provider"), "Sellbird's model")
             items.append({
                 "key": "brain-paused", "tone": "bad",
                 "title": f"{who} is paused, so Sellbird is waiting",
