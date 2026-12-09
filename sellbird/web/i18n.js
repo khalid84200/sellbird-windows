@@ -1,8 +1,7 @@
 /* Sellbird Windows Edition — lightweight FR / EN i18n runtime.
  *
- * Translates static and dynamically rendered UI strings without mutating
- * upstream app.js logic, and preserves original English text so switching
- * between FR and EN is instant and lossless.
+ * Localizes the dashboard chrome. Templates mark generated and user content
+ * with data-no-i18n so the display remains faithful to the source.
  */
 (function () {
   'use strict';
@@ -16,10 +15,13 @@
     'Your agent': 'Votre agent',
     'Your agent. Open its settings': 'Votre agent. Ouvrir ses paramètres',
     'Refresh this page': 'Actualiser cette page',
+    'Started': 'Démarré',
+    'Resets': 'Réinitialisation',
+    'Sends': 'Envoi prévu',
     'Sellbird, Today': "Sellbird, Aujourd'hui",
     'Today': "Aujourd'hui",
     'Outbound': 'Prospection',
-    'Inbound': 'Entrant',
+    'Inbound': 'Prospects entrants',
     'People': 'Contacts',
     'Calendar': 'Calendrier',
     'Numbers': 'Chiffres',
@@ -80,9 +82,9 @@
     'Every line comes from a record: what your agent did through Sellbird, and what you decided.': 'Chaque ligne correspond à un enregistrement : ce que votre agent a fait via Sellbird et ce que vous avez décidé.',
     'What goes out and when, and who agreed to meet.': 'Ce qui part, quand, et qui a accepté un rendez-vous.',
     'People found, emails sent and replies, week by week and by campaign.': 'Contacts trouvés, e-mails envoyés et réponses, semaine par semaine et par campagne.',
-    'Texts wait here for your approval, then go out through your own Twilio number. Only to people who said yes, never in quiet hours.': 'Les SMS attendent ici votre validation avant d’être envoyés via votre numéro Twilio. Uniquement aux personnes ayant donné leur accord, jamais pendant les heures calmes.',
+    'Texts wait here for your approval, then go out through your own Twilio number. Only to people who said yes, never in quiet hours.': 'Les SMS attendent votre validation avant d’être envoyés depuis votre numéro Twilio. Seules les personnes ayant donné leur accord en reçoivent, en dehors des plages horaires sans envoi.',
     'Every part of the suite, what it does and whether it is set up. Set any of it up here, or ask your agent.': 'Chaque module de la suite, son rôle et son état de configuration. Configurez-le ici ou demandez à votre agent.',
-    'People who came to you: a form they filled in, or a lead you or your agent added. Each gets a first answer that waits for your approval.': 'Personnes venues vers vous : formulaire rempli ou prospect ajouté par vous ou votre agent. Chacun reçoit une première réponse en attente de votre validation.',
+    'People who came to you: a form they filled in, or a lead you or your agent added. Each gets a first answer that waits for your approval.': 'Contacts issus d’un formulaire ou ajoutés par vous ou votre agent. Sellbird prépare une première réponse à valider pour chaque prospect.',
     'Where people wrote about you, a competitor, or the thing you sell. Make one a lead, copy a reply to post yourself, or skip it. Sellbird never posts.': 'Endroits où l’on parle de vous, d’un concurrent ou de votre secteur. Transformez en prospect, copiez une réponse à publier vous-même ou ignorez. Sellbird ne publie jamais.',
     'What is watched': 'Termes surveillés',
     'The names and questions Sellbird searches for, and where it looks. It checks in a few times a day. It never posts and signs in to no social account.': 'Les noms et questions recherchés par Sellbird et les sources surveillées. Vérification plusieurs fois par jour, sans jamais publier ni se connecter à un compte social.',
@@ -98,11 +100,11 @@
     'Every reply, new lead, booking and stage change can be sent, signed, to a tool you choose: Zapier, n8n, your CRM, your own code.': 'Chaque réponse, nouveau prospect, rendez-vous ou changement d’étape peut être envoyé (signé) vers Zapier, n8n, votre CRM ou votre propre serveur.',
     'Send a test event': 'Envoyer un test',
     'Everything Sellbird works from and sends through. Change it here, or ask your coding agent.': 'Tout ce que Sellbird utilise pour travailler et envoyer. Modifiez-le ici ou demandez à votre agent.',
-    "Everything Sellbird writes from: what you sell, who you sell to, the offer every first email ends with, and who it's from. Edit any of it here, or talk it through with your coding agent.": 'Tout ce sur quoi Sellbird s’appuie pour écrire : votre offre, votre cible, votre proposition de valeur et l’expéditeur. Modifiez ici ou discutez-en avec votre agent.',
+    "Everything Sellbird writes from: what you sell, who you sell to, the offer every first email ends with, and who it's from. Edit any of it here, or talk it through with your coding agent.": 'Sellbird s’appuie sur votre produit ou service, votre clientèle cible, l’offre proposée à la fin de chaque premier e-mail et l’identité de l’expéditeur. Modifiez ces éléments ici ou parlez-en à votre agent.',
     'Loading...': 'Chargement…',
     'Loading…': 'Chargement…',
     'Ask your agent to suggest signals': 'Demander à votre agent de suggérer des signaux',
-    'Cohort builder': 'Constructeur de cohorte',
+    'Cohort builder': 'Créer une liste de prospects',
     'Source': 'Source',
     'Start free.': 'Commencez gratuitement.',
     'Run': 'Exécuter',
@@ -124,7 +126,7 @@
     'Export register': 'Exporter le registre',
     'Everyone Sellbird has found, how sure it is of their address, and where each one stands.': 'Toutes les personnes trouvées par Sellbird, la fiabilité de leur adresse et leur statut.',
     'Looking for': 'Critères recherchés',
-    'Export deliverable': 'Exporter les valides',
+    'Export deliverable': 'Exporter les adresses vérifiées ou à risque',
     'Export all': 'Tout exporter',
     'Email sequences Sellbird has written, and how far each one has got.': 'Séquences d’e-mails rédigées par Sellbird et leur avancement.',
     'Emails waiting for you. Read one, decide, move on.': 'E-mails en attente de votre validation. Lisez, décidez, passez au suivant.',
@@ -132,7 +134,7 @@
     'Every reply to your outreach, and how Sellbird handled it. Drafted answers wait for you in the Outbox.': 'Toutes les réponses à votre prospection et la façon dont Sellbird les a traitées. Les brouillons de réponse attendent dans la boîte d’envoi.',
     'The email addresses Sellbird sends from. Each one sends a limited number of cold emails a day, so more inboxes means more emails out. Replies stay on the inbox that started the thread.': 'Les adresses e-mail utilisées par Sellbird pour envoyer. Chaque boîte a une limite quotidienne ; plus de boîtes = plus d’envois. Les réponses restent sur la boîte d’origine.',
     "A running log of every action Sellbird's agents have taken.": 'Journal en continu de toutes les actions effectuées par les agents Sellbird.',
-    "Model usage on your subscription (Claude or Codex): calls and tokens by provider, agent and task. Subscription plans aren't billed per token, so there are no dollar costs here.": 'Utilisation du modèle IA (Antigravity, Claude ou Codex) : appels et jetons par fournisseur, agent et tâche.',
+    "Model usage on your subscription (Claude or Codex): calls and tokens by provider, agent and task. Subscription plans aren't billed per token, so there are no dollar costs here.": 'Appels et jetons par fournisseur de modèles, agent et tâche. Les abonnements ne sont pas facturés au jeton, donc aucun coût en dollars ne s’affiche ici.',
 
     // Settings
     'Sending': 'Envoi',
@@ -250,7 +252,7 @@
     'Lost': 'Perdu',
     'Interested': 'Intéressé',
     'Not interested': 'Non intéressé',
-    'Bounced': 'Rebond',
+    'Bounced': 'Échec de livraison',
     'Queued': 'En file',
     'Opted out': 'Désinscrit',
     'Unsubscribed': 'Désabonné',
@@ -273,6 +275,8 @@
   };
 
   const REGEX_FR = [
+    [/^(Today|Outbound|Inbound|Set up), (\d+) waiting$/, (_, label, count) =>
+      exact[label] + ', ' + count + ' en attente'],
     [/^Connected to (.+)$/, 'Connecté à $1'],
     [/^Sign in with (.+)$/, 'Se connecter avec $1'],
     [/^(\d+) emails? sent$/, (_, n) => n + (Number(n) > 1 ? ' e-mails envoyés' : ' e-mail envoyé')],
@@ -284,11 +288,20 @@
     [/^(\d+) compan(?:y|ies)$/, (_, n) => n + (Number(n) > 1 ? ' entreprises' : ' entreprise')],
     [/^(\d+) campaigns?$/, (_, n) => n + (Number(n) > 1 ? ' campagnes' : ' campagne')],
     [/^(\d+) drafts?$/, (_, n) => n + (Number(n) > 1 ? ' brouillons' : ' brouillon')],
-    [/^No meetings (.+)$/, 'Aucun rendez-vous $1'],
+    [/^(\d+)m ago$/, 'il y a $1 min'],
+    [/^(\d+)h ago$/, 'il y a $1 h'],
+    [/^in (\d+)m$/, 'dans $1 min'],
+    [/^in (\d+)h$/, 'dans $1 h'],
   ];
 
-  const origText = new WeakMap();
-  const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'CODE', 'PRE', 'TEXTAREA', 'SVG', 'PATH', 'USE']);
+
+  const catalogs = [window.sellbirdFrCore, window.sellbirdFrSections, window.sellbirdFrApi].filter(Boolean);
+  const exact = Object.assign(Object.create(null), FR, ...catalogs.map(catalog => catalog.exact));
+  const patterns = [...catalogs.flatMap(catalog => catalog.patterns || []), ...REGEX_FR];
+  const textState = new WeakMap();
+  const attributeState = new WeakMap();
+  const ATTRS = ['placeholder', 'title', 'aria-label', 'alt'];
+  const RAW_TEXT = '[data-no-i18n], code, script, style, textarea, svg defs';
 
   function detectDefaultLang() {
     try {
@@ -300,7 +313,6 @@
   }
 
   let currentLang = detectDefaultLang();
-  let applying = false;
 
   function translateString(raw) {
     if (!raw || typeof raw !== 'string') return raw;
@@ -308,95 +320,78 @@
     const trail = raw.match(/\s*$/)[0];
     const core = raw.trim();
     if (!core) return raw;
-    if (Object.prototype.hasOwnProperty.call(FR, core)) {
-      return lead + FR[core] + trail;
+    if (Object.prototype.hasOwnProperty.call(exact, core)) {
+      return lead + exact[core] + trail;
     }
-    for (let i = 0; i < REGEX_FR.length; i++) {
-      const [re, repl] = REGEX_FR[i];
-      if (re.test(core)) {
-        return lead + core.replace(re, repl) + trail;
-      }
+    const normalized = core.replace(/\s+/g, ' ');
+    if (Object.prototype.hasOwnProperty.call(exact, normalized)) {
+      return lead + exact[normalized] + trail;
+    }
+    for (const [re, replacement] of patterns) {
+      if (re.test(core)) return lead + core.replace(re, replacement) + trail;
     }
     return raw;
   }
 
-  function translateTextNode(node) {
-    const parent = node.parentElement;
-    if (!parent || SKIP_TAGS.has(parent.tagName)) return;
-    if (parent.closest && parent.closest('[data-no-i18n], code, pre')) return;
-
-    const val = node.nodeValue;
-    if (!val || !val.trim()) return;
-
-    if (!origText.has(node)) {
-      origText.set(node, val);
-    } else if (currentLang === 'fr') {
-      // If app.js overwrote the text node with a new English string, capture it.
-      const prevOrig = origText.get(node);
-      if (val !== translateString(prevOrig) && val !== prevOrig) {
-        origText.set(node, val);
-      }
-    }
-
-    const source = origText.get(node);
-    const target = currentLang === 'fr' ? translateString(source) : source;
-    if (node.nodeValue !== target) {
-      node.nodeValue = target;
-    }
+  function translateValue(input, state) {
+    // Only an application write changes the source. Observer notifications
+    // from a translation write see the rendered value recorded here.
+    if (input !== state.rendered) state.source = input;
+    state.rendered = currentLang === 'fr' ? translateString(state.source) : state.source;
+    return state.rendered;
   }
 
-  const ATTRS = ['placeholder', 'title', 'aria-label'];
+  function translateTextNode(node) {
+    const parent = node.parentElement;
+    if (!parent || parent.closest(RAW_TEXT) ||
+        parent.closest('pre:not([data-i18n-text])') || !node.nodeValue.trim()) return;
+    let state = textState.get(node);
+    if (!state) {
+      state = {};
+      textState.set(node, state);
+    }
+    const target = translateValue(node.nodeValue, state);
+    if (node.nodeValue !== target) node.nodeValue = target;
+  }
 
   function translateElementAttrs(el) {
-    if (!el || el.nodeType !== 1 || SKIP_TAGS.has(el.tagName)) return;
-    if (el.id === 'lang-toggle') return;
-    for (let i = 0; i < ATTRS.length; i++) {
-      const attr = ATTRS[i];
-      if (!el.hasAttribute(attr)) continue;
-      const storeAttr = 'data-i18n-en-' + attr;
-      const cur = el.getAttribute(attr);
-      if (!el.hasAttribute(storeAttr)) {
-        el.setAttribute(storeAttr, cur);
-      } else if (currentLang === 'fr') {
-        const prevOrig = el.getAttribute(storeAttr);
-        if (cur !== translateString(prevOrig) && cur !== prevOrig) {
-          el.setAttribute(storeAttr, cur);
-        }
+    if (el.id === 'lang-toggle' || el.closest('[data-no-i18n], script, style, svg defs')) return;
+    let states = attributeState.get(el);
+    for (const attr of ATTRS) {
+      const current = el.getAttribute(attr);
+      if (current === null) {
+        if (states) delete states[attr];
+        continue;
       }
-      const source = el.getAttribute(storeAttr);
-      const target = currentLang === 'fr' ? translateString(source) : source;
-      if (cur !== target) {
-        el.setAttribute(attr, target);
+      if (!states) {
+        states = Object.create(null);
+        attributeState.set(el, states);
       }
+      const target = translateValue(current, states[attr] ||= {});
+      if (current !== target) el.setAttribute(attr, target);
     }
   }
 
   function applyTree(root) {
     if (!root) return;
-    applying = true;
-    try {
-      if (root.nodeType === 3) {
-        translateTextNode(root);
-        return;
-      }
-      if (root.nodeType === 1) {
-        translateElementAttrs(root);
-      }
-      const walker = document.createTreeWalker(
-        root,
-        NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-        null
-      );
-      let node;
-      while ((node = walker.nextNode())) {
-        if (node.nodeType === 3) {
-          translateTextNode(node);
-        } else if (node.nodeType === 1) {
-          translateElementAttrs(node);
-        }
-      }
-    } finally {
-      applying = false;
+    if (root.nodeType === 3) {
+      translateTextNode(root);
+      return;
+    }
+    if (root.nodeType === 1) {
+      if (root.closest('[data-no-i18n]')) return;
+      translateElementAttrs(root);
+    }
+    const walker = document.createTreeWalker(
+      root,
+      NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+      {acceptNode: node => node.nodeType === 1 && node.hasAttribute('data-no-i18n')
+        ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT}
+    );
+    let node;
+    while ((node = walker.nextNode())) {
+      if (node.nodeType === 3) translateTextNode(node);
+      else translateElementAttrs(node);
     }
   }
 
@@ -412,50 +407,50 @@
   }
 
   function setLang(lang) {
-    if (lang !== 'fr' && lang !== 'en') return;
+    if ((lang !== 'fr' && lang !== 'en') || lang === currentLang) return;
     currentLang = lang;
     try {
       localStorage.setItem(STORAGE_KEY, lang);
     } catch (_) {}
     updateToggleButton();
     applyTree(document.body);
-  }
-
-  function toggle() {
-    setLang(currentLang === 'fr' ? 'en' : 'fr');
+    document.dispatchEvent(new Event('sellbird-language-change'));
   }
 
   function init() {
     updateToggleButton();
     applyTree(document.body);
 
-    const observer = new MutationObserver(function (mutations) {
-      if (applying) return;
-      for (let i = 0; i < mutations.length; i++) {
-        const m = mutations[i];
-        if (m.type === 'characterData') {
-          applying = true;
-          try { translateTextNode(m.target); } finally { applying = false; }
-        } else if (m.type === 'childList') {
-          for (let j = 0; j < m.addedNodes.length; j++) {
-            applyTree(m.addedNodes[j]);
-          }
+    const observer = new MutationObserver(mutations => {
+      for (const mutation of mutations) {
+        if (mutation.type === 'characterData') {
+          translateTextNode(mutation.target);
+        } else if (mutation.type === 'attributes') {
+          translateElementAttrs(mutation.target);
+        } else {
+          for (const node of mutation.addedNodes) applyTree(node);
         }
       }
     });
-
     observer.observe(document.body, {
       childList: true,
       subtree: true,
       characterData: true,
+      attributes: true,
+      attributeFilter: ATTRS,
     });
   }
 
   window.sellbirdI18n = {
     get lang() { return currentLang; },
+    get locale() {
+      const locale = navigator.language || '';
+      if (currentLang === 'fr') return /^fr(?:-|$)/i.test(locale) ? locale : 'fr-FR';
+      return /^en(?:-|$)/i.test(locale) ? locale : 'en-US';
+    },
     setLang: setLang,
-    toggle: toggle,
-    t: function (s) { return currentLang === 'fr' ? translateString(s) : s; },
+    toggle: () => setLang(currentLang === 'fr' ? 'en' : 'fr'),
+    t: value => currentLang === 'fr' ? translateString(value) : value,
   };
 
   if (document.readyState === 'loading') {

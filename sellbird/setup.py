@@ -15,6 +15,8 @@ from pydantic import ValidationError
 from sellbird.brain import Brain
 from sellbird.config import COUNTRY_ALIASES, BrainConfig, normalize_prospect_country
 from sellbird.integrations.precleared import GET_KEY_URL, SENDER_COUNTRIES, create_free_key
+from sellbird.native_language import native_language
+from sellbird.setup_language import SETUP_FR
 from sellbird.state import StateManager
 
 logger = logging.getLogger("sellbird.setup")
@@ -26,16 +28,27 @@ ENV_EXAMPLE = PROJECT_ROOT / ".env.example"
 CONFIG_FILE = PROJECT_ROOT / "sellbird.yaml"
 
 
+def _tr(english: str, french: str | None = None) -> str:
+    if native_language() == "fr":
+        return french if french is not None else SETUP_FR.get(english, english)
+    return english
+
+
+def _print(message: str, **kwargs):
+    print(_tr(message), **kwargs)
+
+
 def _print_sellbird(message: str):
     """Print a message as Sellbird."""
-    print(f"\n  Sellbird: {message}")
+    if text := _tr(message):
+        print(_tr("\n  Sellbird: ", "\n  Sellbird : ") + text)
 
 
 def _print_step(step: int, total: int, title: str):
     """Print a step header."""
-    print(f"\n{'─'*60}")
-    print(f"  Step {step}/{total}: {title}")
-    print(f"{'─'*60}")
+    _print(f"\n{'─'*60}")
+    _print(f"  {_tr('Step', 'Étape')} {step}/{total}{_tr(': ', ' : ')}{_tr(title)}")
+    _print(f"{'─'*60}")
 
 
 def _ask(prompt: str, default: str = "", required: bool = True, secret: bool = False) -> str:
@@ -44,31 +57,31 @@ def _ask(prompt: str, default: str = "", required: bool = True, secret: bool = F
     reader = getpass.getpass if secret else input
     while True:
         try:
-            answer = reader(f"\n  → {prompt}{suffix}: ").strip()
+            answer = reader(f"\n  → {_tr(prompt)}{suffix}{_tr(': ', ' : ')}").strip()
         except (EOFError, KeyboardInterrupt):
-            print("\n\n  Setup cancelled.")
+            _print("\n\n  Setup cancelled.")
             raise SystemExit(1)
 
         if not answer and default:
             return default
         if not answer and required:
-            print("    (required — please enter a value)")
+            _print("    (required — please enter a value)")
             continue
         return answer
 
 
 def _ask_yes_no(prompt: str, default: bool = True) -> bool:
     """Ask a yes/no question."""
-    suffix = " [Y/n]" if default else " [y/N]"
+    suffix = _tr(" [Y/n]", " [O/n]") if default else _tr(" [y/N]", " [o/N]")
     try:
-        answer = input(f"\n  → {prompt}{suffix}: ").strip().lower()
+        answer = input(f"\n  → {_tr(prompt)}{suffix}{_tr(': ', ' : ')}").strip().lower()
     except (EOFError, KeyboardInterrupt):
-        print("\n\n  Setup cancelled.")
+        _print("\n\n  Setup cancelled.")
         raise SystemExit(1)
 
     if not answer:
         return default
-    return answer in ("y", "yes")
+    return answer in ("y", "yes") or (native_language() == "fr" and answer in ("o", "oui"))
 
 
 def _read_env_file() -> dict[str, str]:
@@ -196,9 +209,9 @@ async def _test_claude(brain: Brain) -> bool:
 def _ask_brain_config() -> BrainConfig:
     """Ask which subscription Sellbird thinks with."""
     _print_sellbird("I think with an AI subscription you already pay for:")
-    print("    antigravity — Google Antigravity SDK (recommended on Windows)")
-    print("    claude      — your Claude plan, via Claude Code")
-    print("    codex       — your ChatGPT plan, via the Codex CLI")
+    _print("    antigravity — Google Antigravity SDK (recommended on Windows)")
+    _print("    claude      — your Claude plan, via Claude Code")
+    _print("    codex       — your ChatGPT plan, via the Codex CLI")
     default_provider = "antigravity" if sys.platform == "win32" else "claude"
     while True:
         provider = _ask(
@@ -210,15 +223,16 @@ def _ask_brain_config() -> BrainConfig:
             try:
                 require_supported_platform()
             except CodexError as e:
-                print(f"    ({e})")
+                _print(f"    ({e})")
                 continue
         if provider in ("antigravity", "claude", "codex"):
             break
-        print("    (type antigravity, claude, or codex)")
+        _print("    (type antigravity, claude, or codex)")
     if provider == "codex":
         from sellbird.codex import SUGGESTED_MODEL
-        print(f"    {SUGGESTED_MODEL} is the Codex model Sellbird has verified as text-only")
-        print("    (no code-execution tools). Press Enter to use it, or type another.")
+        _print(_tr(f"    {SUGGESTED_MODEL} is the Codex model Sellbird has verified as text-only",
+                   f"    Sellbird a vérifié que le modèle Codex {SUGGESTED_MODEL} fonctionne en mode texte"))
+        _print("    (no code-execution tools). Press Enter to use it, or type another.")
     while True:
         if provider == "codex":
             model = _ask("Model", default=SUGGESTED_MODEL, required=False)
@@ -227,7 +241,7 @@ def _ask_brain_config() -> BrainConfig:
         try:
             return BrainConfig(provider=provider, model=model)
         except ValidationError:
-            print("    (that doesn't look like a model name — try again or leave blank)")
+            _print("    (that doesn't look like a model name — try again or leave blank)")
 
 
 async def _test_instantly(api_key: str) -> bool:
@@ -259,13 +273,18 @@ class SetupWizard:
 
     async def run(self):
         """Run the full interactive setup."""
-        print(f"""
+        _print(_tr("""
 ╔══════════════════════════════════════════════════════════╗
 ║                                                          ║
 ║   Sellbird Setup Wizard                                  ║
 ║   Let's get you closing deals.                           ║
 ║                                                          ║
-╚══════════════════════════════════════════════════════════╝""")
+╚══════════════════════════════════════════════════════════╝""", """
+╔══════════════════════════════════════════════════════════╗
+║                                                          ║
+║   Assistant de configuration de Sellbird                ║
+║                                                          ║
+╚══════════════════════════════════════════════════════════╝"""))
 
         _print_sellbird("Hey. I'm Sellbird. Let's get me set up so I can start")
         _print_sellbird("closing deals for you. I'll walk you through everything.")
@@ -319,23 +338,23 @@ class SetupWizard:
             await self._check_claude()
 
     async def _check_antigravity(self):
-        print("\n  Checking Antigravity SDK...", end=" ")
+        _print("\n  Checking Antigravity SDK...", end=" ")
         if _check_antigravity_sdk():
-            print("✓ Found")
+            _print("✓ Found")
         else:
-            print("✗ Not found")
+            _print("✗ Not found")
             _print_sellbird("Install the Antigravity Python SDK:")
-            print("         pip install google-antigravity")
+            _print("         pip install google-antigravity")
             raise SystemExit(1)
 
-        print("  Testing Antigravity brain...", end=" ", flush=True)
+        _print("  Testing Antigravity brain...", end=" ", flush=True)
         state = StateManager()
         await state.init_db()
         brain = Brain(state, self.brain_config)
         if await _test_claude(brain):
-            print("✓ Working")
+            _print("✓ Working")
         else:
-            print("✗ Failed")
+            _print("✗ Failed")
             _print_sellbird("Antigravity SDK is installed but did not respond.")
             _print_sellbird("Make sure you're signed in to Google Antigravity.")
             if not _ask_yes_no("Continue anyway?", default=False):
@@ -344,29 +363,29 @@ class SetupWizard:
 
     async def _check_claude(self):
         # Check Claude CLI
-        print("\n  Checking Claude Code CLI...", end=" ")
+        _print("\n  Checking Claude Code CLI...", end=" ")
         if _check_claude_cli():
-            print("✓ Found")
+            _print("✓ Found")
         else:
-            print("✗ Not found")
+            _print("✗ Not found")
             _print_sellbird("I need Claude Code CLI to think. Install it from:")
-            print("         https://claude.ai/download")
-            print("\n         After installing, run 'claude login' to authenticate,")
-            print("         then re-run this setup.")
+            _print("         https://claude.ai/download")
+            _print("\n         After installing, run 'claude login' to authenticate,")
+            _print("         then re-run this setup.")
             raise SystemExit(1)
 
         # Test headless mode
-        print("  Testing Claude headless mode...", end=" ", flush=True)
+        _print("  Testing Claude headless mode...", end=" ", flush=True)
         state = StateManager()
         await state.init_db()
         brain = Brain(state, self.brain_config)
         if await _test_claude(brain):
-            print("✓ Working")
+            _print("✓ Working")
         else:
-            print("✗ Failed")
+            _print("✗ Failed")
             _print_sellbird("Claude CLI is installed but headless mode isn't working.")
             _print_sellbird("Make sure you're logged in: run 'claude login'")
-            print("\n         Also verify your Max subscription is active.")
+            _print("\n         Also verify your Max subscription is active.")
             if not _ask_yes_no("Continue anyway?", default=False):
                 raise SystemExit(1)
         self._check_python_packages()
@@ -376,44 +395,44 @@ class SetupWizard:
             CODEX_INSTALL_HINT, CodexError, check_cli_version, check_native_auth,
         )
 
-        print("\n  Checking Codex CLI...", end=" ")
+        _print("\n  Checking Codex CLI...", end=" ")
         if _check_codex_cli():
-            print("✓ Found")
+            _print("✓ Found")
         else:
-            print("✗ Not found")
+            _print("✗ Not found")
             _print_sellbird("I need the Codex CLI to think with your ChatGPT plan:")
-            print(f"         {CODEX_INSTALL_HINT}")
-            print("\n         Then run 'codex login', choose 'Sign in with ChatGPT',")
-            print("         and re-run this setup.")
+            _print(f"         {CODEX_INSTALL_HINT}")
+            _print("\n         Then run 'codex login', choose 'Sign in with ChatGPT',")
+            _print("         and re-run this setup.")
             raise SystemExit(1)
 
-        print("  Checking Codex CLI version...", end=" ")
+        _print("  Checking Codex CLI version...", end=" ")
         try:
-            print(f"✓ {check_cli_version()}")
+            _print(f"✓ {check_cli_version()}")
         except CodexError as e:
-            print("✗ Not supported")
+            _print("✗ Not supported")
             _print_sellbird(str(e))
             raise SystemExit(1)
 
-        print("  Checking Codex ChatGPT login...", end=" ")
+        _print("  Checking Codex ChatGPT login...", end=" ")
         try:
             check_native_auth()
-            print("✓ Found")
+            _print("✓ Found")
         except CodexError as e:
-            print("✗ Not ready")
+            _print("✗ Not ready")
             _print_sellbird(str(e))
             raise SystemExit(1)
 
         # A real (subscription, not API-billed) call through the same
         # isolated runtime Sellbird uses for every prompt.
-        print("  Testing Codex (isolated, no tools)...", end=" ", flush=True)
+        _print("  Testing Codex (isolated, no tools)...", end=" ", flush=True)
         state = StateManager()
         await state.init_db()
         brain = Brain(state, self.brain_config)
         if await _test_claude(brain):
-            print("✓ Working")
+            _print("✓ Working")
         else:
-            print("✗ Failed")
+            _print("✗ Failed")
             _print_sellbird("Codex is installed but the test call failed. The log")
             _print_sellbird("above says why (login, plan limits, or isolation).")
             if not _ask_yes_no("Continue anyway?", default=False):
@@ -422,7 +441,7 @@ class SetupWizard:
 
     def _check_python_packages(self):
         # Check Python packages
-        print("  Checking Python dependencies...", end=" ")
+        _print("  Checking Python dependencies...", end=" ")
         missing = []
         for pkg in ["httpx", "aiosqlite", "yaml", "pydantic", "bs4"]:
             try:
@@ -430,10 +449,10 @@ class SetupWizard:
             except ImportError:
                 missing.append(pkg)
         if not missing:
-            print("✓ All installed")
+            _print("✓ All installed")
         else:
-            print(f"✗ Missing: {', '.join(missing)}")
-            print("\n  Run: pip install -r requirements.txt")
+            _print(_tr("✗ Missing: ", "✗ Manquantes : ") + ", ".join(missing))
+            _print("\n  Run: pip install -r requirements.txt")
             if not _ask_yes_no("Continue anyway?", default=False):
                 raise SystemExit(1)
 
@@ -451,12 +470,12 @@ class SetupWizard:
             self.env_vars["INSTANTLY_API_KEY"] = api_key
 
             # Test the key
-            print("\n  Testing API key...", end=" ", flush=True)
+            _print("\n  Testing API key...", end=" ", flush=True)
             if await _test_instantly(api_key):
-                print("✓ Connected")
+                _print("✓ Connected")
                 _print_sellbird("Perfect. I can send campaigns through Instantly now.")
             else:
-                print("✗ Failed")
+                _print("✗ Failed")
                 _print_sellbird("Couldn't connect. The key might be wrong, or you might")
                 _print_sellbird("need the Growth plan for API access. I'll save it anyway —")
                 _print_sellbird("you can fix it later in .env.")
@@ -471,10 +490,10 @@ class SetupWizard:
         _print_sellbird("I can search LinkedIn to find prospects matching your ICP.")
         _print_sellbird("I'll log into your LinkedIn account using a browser, with")
         _print_sellbird("conservative rate limits and human-like pacing.")
-        print("\n  ⚠  Heads up: automating LinkedIn violates their Terms of Service.")
-        print("     Accounts doing this can be restricted or banned. Only use an")
-        print("     account you're comfortable putting at risk, and keep the")
-        print("     default rate limits. This is entirely optional.")
+        _print("\n  ⚠  Heads up: automating LinkedIn violates their Terms of Service.")
+        _print("     Accounts doing this can be restricted or banned. Only use an")
+        _print("     account you're comfortable putting at risk, and keep the")
+        _print("     default rate limits. This is entirely optional.")
 
         use_linkedin = _ask_yes_no("Set up LinkedIn prospecting anyway?", default=False)
 
@@ -527,7 +546,8 @@ class SetupWizard:
         if method in ("url", "u", "website"):
             url = _ask("Your product's website URL (e.g. https://yourcompany.com)")
 
-            _print_sellbird(f"Give me a minute — I'm going to crawl {url}")
+            _print_sellbird(_tr(f"Give me a minute — I'm going to crawl {url}",
+                                f"Sellbird va explorer {url}"))
             _print_sellbird("and learn everything I can about your product.\n")
 
             from sellbird.trainer import Trainer
@@ -550,10 +570,10 @@ class SetupWizard:
         description = _ask("One-line description (what does it do, who is it for?)")
         pricing = _ask("Pricing info", default="Contact for pricing")
 
-        print("\n  Enter 3-5 key benefits (one per line, empty line to finish):")
+        _print("\n  Enter 3-5 key benefits (one per line, empty line to finish):")
         benefits = []
         while True:
-            b = _ask(f"  Benefit {len(benefits) + 1}", required=False)
+            b = _ask(f"  {_tr('Benefit', 'Avantage')} {len(benefits) + 1}", required=False)
             if not b:
                 break
             benefits.append(b)
@@ -587,10 +607,10 @@ class SetupWizard:
             required=False,
         )
 
-        print("\n  What's the goal when someone shows interest?")
-        print("    1. Book a call")
-        print("    2. Start a free trial")
-        print("    3. Just get a reply / start a conversation")
+        _print("\n  What's the goal when someone shows interest?")
+        _print("    1. Book a call")
+        _print("    2. Start a free trial")
+        _print("    3. Just get a reply / start a conversation")
         goal_choice = _ask("Goal (1/2/3)", default="1")
         goal_map = {"1": "book_call", "2": "start_trial", "3": "get_reply"}
         goal = goal_map.get(goal_choice, "book_call")
@@ -606,9 +626,9 @@ class SetupWizard:
                 booking_url = _ask("Booking URL")
                 booking_method = "calendar_link"
             else:
-                print("\n  How should Sellbird suggest meeting times?")
-                print("    1. Suggest specific times ('How about Thursday at 2pm?')")
-                print("    2. Ask for their preference ('What does your calendar look like?')")
+                _print("\n  How should Sellbird suggest meeting times?")
+                _print("    1. Suggest specific times ('How about Thursday at 2pm?')")
+                _print("    2. Ask for their preference ('What does your calendar look like?')")
                 method_choice = _ask("Method (1/2)", default="1")
                 booking_method = "suggest_times" if method_choice == "1" else "ask_preference"
 
@@ -683,7 +703,7 @@ class SetupWizard:
         _print_sellbird("Last thing — a few settings for how I operate.\n")
 
         # Usage limit
-        print("  I track my own Claude usage so I don't eat your whole daily quota.")
+        _print("  I track my own Claude usage so I don't eat your whole daily quota.")
         usage_pct = _ask(
             "Max % of daily Claude usage I can consume",
             default="80",
@@ -691,11 +711,11 @@ class SetupWizard:
         try:
             usage_pct = min(100.0, max(1.0, float(usage_pct)))
         except ValueError:
-            print("    (didn't catch that — using 80)")
+            _print("    (didn't catch that — using 80)")
             usage_pct = 80.0
 
         # Heartbeat interval
-        print("\n  I wake up on a schedule to check for work.")
+        _print("\n  I wake up on a schedule to check for work.")
         interval = _ask(
             "How often should I check for work (minutes)?",
             default="15",
@@ -703,11 +723,11 @@ class SetupWizard:
         try:
             interval = max(1, int(interval))
         except ValueError:
-            print("    (didn't catch that — using 15)")
+            _print("    (didn't catch that — using 15)")
             interval = 15
 
         # Quiet hours
-        print("\n  I won't send emails or do outreach during quiet hours.")
+        _print("\n  I won't send emails or do outreach during quiet hours.")
         quiet_start = _ask("Quiet hours start (24h format)", default="22:00")
         quiet_end = _ask("Quiet hours end (24h format)", default="07:00")
         timezone = _ask("Your timezone", default="America/New_York")
@@ -720,11 +740,11 @@ class SetupWizard:
         try:
             daily_sends = max(1, int(daily_sends))
         except ValueError:
-            print("    (didn't catch that — using 50)")
+            _print("    (didn't catch that — using 50)")
             daily_sends = 50
         if daily_sends > 200:
-            print("\n  ⚠  200+ sends/day from a fresh domain will torch your")
-            print("     deliverability. Warm up gradually (see docs/deliverability.md).")
+            _print("\n  ⚠  200+ sends/day from a fresh domain will torch your")
+            _print("     deliverability. Warm up gradually (see docs/deliverability.md).")
 
         # Update config
         if self.config:
@@ -769,20 +789,22 @@ class SetupWizard:
             _print_sellbird("Recommended for a UK sender like you: under PECR, whether a cold")
             _print_sellbird("email is allowed turns on who the recipient is (a company or a")
             _print_sellbird("sole trader), and Precleared looks each one up on Companies House.")
-        print("\n  Anything that isn't a clear yes waits in the Outbox with the reason.")
-        print("  It checks mail sent through Gmail, Microsoft 365 or SMTP, not Instantly.")
-        print("  Precleared receives each new recipient's address, your country, how")
-        print("  the address was found, your product description and the recipient's")
-        print("  country when the company's location makes it certain, else your")
-        print("  prospects' country if you set one. It also gets the company's and")
-        print("  person's names, to find a UK company on the register; it doesn't")
-        print("  store the person's name.")
+        _print("\n  Anything that isn't a clear yes waits in the Outbox with the reason.")
+        _print("  It checks mail sent through Gmail, Microsoft 365 or SMTP, not Instantly.")
+        _print("  Precleared receives each new recipient's address, your country, how")
+        _print("  the address was found, your product description and the recipient's")
+        _print("  country when the company's location makes it certain, else your")
+        _print("  prospects' country if you set one. It also gets the company's and")
+        _print("  person's names, to find a UK company on the register; it doesn't")
+        _print("  store the person's name.")
 
         if not _ask_yes_no("Turn on the cold-email check?", default=was_on):
             # Only touch the config to switch off a check that was on.
             self.precleared = {"enabled": False} if was_on else None
             _print_sellbird("No problem. You can turn it on later under")
-            _print_sellbird(f"compliance.precleared in {_config_file().name}.")
+            config_name = _config_file().name
+            _print_sellbird(_tr(f"compliance.precleared in {config_name}.",
+                                f"la section compliance.precleared de {config_name}."))
             return
 
         saved_country = _sender_country(current.get("sender_country"))
@@ -791,8 +813,9 @@ class SetupWizard:
         codes = ", ".join(SENDER_COUNTRIES)
         while True:
             country = _sender_country(_ask(
-                "Where is your business based? (two-letter code, e.g. GB or US"
-                + (")" if default_country else "; blank to skip)"),
+                _tr("Where is your business based? (two-letter code, e.g. GB or US",
+                    "Où votre entreprise est-elle établie ? (code à deux lettres, par ex. GB ou US")
+                + (")" if default_country else _tr("; blank to skip)", ", laissez vide pour ignorer)")),
                 default=default_country,
                 required=False,
             ), strict=False)
@@ -801,18 +824,22 @@ class SetupWizard:
             if not country:
                 self.precleared = {"enabled": False} if was_on else None
                 _print_sellbird("Precleared takes a sender based in one of these countries:")
-                _print_sellbird(f"{codes}. I'll leave the check off for now.")
+                _print_sellbird(_tr(f"{codes}. I'll leave the check off for now.",
+                                    f"{codes}. La vérification reste désactivée."))
                 return
-            print(f"    (type one of {codes}, or leave it blank to skip)")
+            _print(_tr(f"    (type one of {codes}, or leave it blank to skip)",
+                       f"    (saisissez l’un de ces codes : {codes}, ou laissez vide pour ignorer)"))
 
         try:
             saved_prospects = normalize_prospect_country(current.get("prospect_country"))
         except ValueError:
             saved_prospects = ""
-        hint = "type none if not" if saved_prospects else "blank if not"
+        hint = (_tr("type none if not", "saisissez none si plusieurs pays sont visés") if saved_prospects
+                else _tr("blank if not", "laissez vide si plusieurs pays sont visés"))
         while True:
             answer = _ask(
-                f"Your prospects' country, if they're all in one (e.g. US; {hint})",
+                _tr(f"Your prospects' country, if they're all in one (e.g. US; {hint})",
+                    f"Pays de vos prospects s’ils sont tous dans le même pays (par ex. US, {hint})"),
                 default=saved_prospects,
                 required=False,
             )
@@ -828,7 +855,7 @@ class SetupWizard:
                 prospects = normalize_prospect_country(answer)
                 break
             except ValueError as e:
-                print(f"    ({e})")
+                _print(f"    ({e})")
 
         self.precleared = {
             "enabled": True,
@@ -874,8 +901,8 @@ class SetupWizard:
         "" to fall back to pasting one. The key is never printed."""
         if not _ask_yes_no("Get a free Precleared key now? It only needs your email address"):
             return ""
-        print("\n  Precleared receives the address to make the key")
-        print("  (privacy: https://precleared.dev/privacy).")
+        _print("\n  Precleared receives the address to make the key")
+        _print("  (privacy: https://precleared.dev/privacy).")
         country = (self.precleared or {}).get("sender_country", "")
         while True:
             email = _ask("Email address for the key (Enter to skip)", required=False)
@@ -884,9 +911,10 @@ class SetupWizard:
             result = create_free_key(email, country=country)
             if result.key:
                 return result.key
-            _print_sellbird(f"Couldn't get a key: {result.error}.")
+            _print_sellbird(_tr(f"Couldn't get a key: {result.error}.", f"Impossible d’obtenir une clé : {result.error}."))
             if not result.bad_email:
-                _print_sellbird(f"You can paste one from {GET_KEY_URL} instead.")
+                _print_sellbird(_tr(f"You can paste one from {GET_KEY_URL} instead.",
+                                    f"Vous pouvez obtenir une clé sur {GET_KEY_URL}, puis la coller ici."))
                 return ""
 
     def _write_env(self):
@@ -953,18 +981,25 @@ class SetupWizard:
                     f.write(text)
                 self.config_saved = True
             except Exception as e:
-                _print_sellbird(f"Couldn't save your settings to {config_file.name} ({e}).")
+                _print_sellbird(_tr(f"Couldn't save your settings to {config_file.name} ({e}).",
+                                    f"Impossible d’enregistrer vos paramètres dans {config_file.name} ({e})."))
                 _print_sellbird("Nothing in it was changed. Fix the file and re-run setup.")
 
     async def _print_summary(self):
         """Print final summary and next steps."""
-        print(f"""
+        _print(_tr("""
 ╔══════════════════════════════════════════════════════════╗
 ║                                                          ║
 ║   Setup Complete!                                        ║
 ║                                                          ║
 ╚══════════════════════════════════════════════════════════╝
-""")
+""", """
+╔══════════════════════════════════════════════════════════╗
+║                                                          ║
+║   Configuration terminée                                ║
+║                                                          ║
+╚══════════════════════════════════════════════════════════╝
+"""))
 
         # Show what's configured
         provider_label = {
@@ -988,12 +1023,13 @@ class SetupWizard:
 
         for name, ok in checks.items():
             status = "✓" if ok else "–"
-            print(f"  {status} {name}")
+            _print(f"  {status} {_tr(name)}")
 
-        print(f"""
+        config_name = _config_file().name
+        _print(_tr(f"""
   Files created:
     - .env (your credentials)
-    - {_config_file().name} (your configuration)
+    - {config_name} (your configuration)
 
   To start Sellbird:
     sellbird run          (or: python -m sellbird)
@@ -1014,7 +1050,29 @@ class SetupWizard:
     3. Make sure your Instantly campaigns include an unsubscribe
        option and your physical mailing address (CAN-SPAM).
     See docs/deliverability.md.
-""")
+""", f"""
+  Fichiers créés
+    - .env (identifiants)
+    - {config_name} (configuration)
+
+  Pour démarrer Sellbird
+    sellbird run          (ou python -m sellbird)
+
+  Pour analyser un autre produit
+    sellbird train https://nouveauproduit.com
+
+  Pour relancer cet assistant
+    sellbird setup
+
+  Actualités, nouvelles versions et feuille de route
+    https://x.com/sellbirdagent
+
+  Avant d’envoyer vos premiers e-mails
+    1. Utilisez un domaine dédié à l’envoi avec SPF, DKIM et DMARC configurés.
+    2. Augmentez progressivement les envois sur deux à quatre semaines (Instantly propose un outil de préchauffage).
+    3. Vérifiez que les campagnes Instantly comprennent une option de désinscription et votre adresse postale (CAN-SPAM).
+    Consultez docs/deliverability.md.
+"""))
         _offer_connect()
         _print_sellbird("I'm ready. Run 'sellbird run' and I'll start closing.")
         _print_sellbird("Make the first move.\n")
@@ -1023,11 +1081,22 @@ class SetupWizard:
 def _offer_connect() -> None:
     """Last step: offer to put Sellbird into the agents on this machine."""
     from sellbird import connect
+
+    def ask_in_french(question: str) -> str:
+        prefix = "Add Sellbird to "
+        target = question.removeprefix(prefix).removesuffix("? [y/N] ")
+        if target == "these":
+            target = "ces agents"
+        prompt = f"Ajouter Sellbird à {target} ? [o/N] " if question.startswith(prefix) else question
+        answer = input(prompt)
+        return "yes" if answer.strip().lower() in ("o", "oui") else answer
+
     try:
-        connect.offer(out=lambda line: print(f"  {line}" if line else ""))
+        options = {"ask": ask_in_french} if native_language() == "fr" else {}
+        connect.offer(out=lambda line: _print(f"  {_tr(line)}" if line else ""), **options)
     except Exception as e:  # never let this end the wizard badly
-        print(f"  Connecting your agent didn't work ({type(e).__name__}). "
-              "Run sellbird connect to try again.")
+        _print(_tr(f"  Connecting your agent didn't work ({type(e).__name__}). Run sellbird connect to try again.",
+                   f"  La connexion à votre agent a échoué ({type(e).__name__}). Lancez sellbird connect pour réessayer."))
 
 
 async def run_setup():

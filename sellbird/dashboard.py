@@ -4775,6 +4775,7 @@ def start_dashboard(host: str = "127.0.0.1", port: int = 5555):
     dashboard_instance.write(DB_PATH.parent, host=bind, port=port, instance=INSTANCE_ID)
     try:
         uvicorn.run(app, host=bind, port=port, log_level="warning",
+                    use_colors=False if sys.stdout is None else None,
                     proxy_headers=False, server_header=False, date_header=False)
     finally:
         dashboard_instance.remove(DB_PATH.parent, instance=INSTANCE_ID)

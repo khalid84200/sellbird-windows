@@ -142,6 +142,19 @@ button:disabled { opacity: .55; cursor: default; }
   var nextId = 0, pending = {}, firstRender = true;
   var card = document.getElementById('card');
   var NS = 'http://www.w3.org/2000/svg';
+  var locale = 'en', lastData = null;
+
+  function tr(english, french) { return locale === 'fr' ? french : english; }
+
+  function updateLocale(ctx) {
+    var browserLocale = typeof navigator !== 'undefined' && navigator.language;
+    var language = String((ctx && ctx.locale) || browserLocale || 'en').toLowerCase().split(/[-_]/)[0];
+    language = language === 'fr' ? 'fr' : 'en';
+    if (locale === language) return;
+    locale = language;
+    document.documentElement.setAttribute('lang', locale);
+    if (lastData) render(lastData);
+  }
 
   function send(msg) { window.parent.postMessage(msg, '*'); }
   // A request to the host. It answers {result}, {error}, or nothing in time:
@@ -199,11 +212,20 @@ button:disabled { opacity: .55; cursor: default; }
                                                'stroke-linejoin': 'round', 'stroke-linecap': 'round'}],
                                  ['circle', {cx: last[0], cy: last[1], r: '2.2', fill: 'currentColor'}]]);
   }
-  function num(n) { return Number(n || 0).toLocaleString(); }
+  function num(n) { return Number(n || 0).toLocaleString(locale); }
   // The change against the period before, as the dashboard says it: a
   // percent only on a base of 10 or more; otherwise "up from 3".
   function change(now, before, days) {
     if (before === null || before === undefined || !days) return null;
+    if (locale === 'fr') {
+      var period = days === 1 ? 'le jour précédent' : 'les ' + num(days) + ' jours précédents';
+      if (!before && !now) return ['Aucun résultat ' + period + ' non plus', ''];
+      if (!before) return ['En hausse par rapport à ' + period, 'up'];
+      var percent = Math.round(100 * (now - before) / before);
+      var direction = percent > 0 ? 'up' : percent < 0 ? 'down' : '';
+      if (before < 10 || Math.abs(percent) > 200) return [num(before) + ' ' + period, direction];
+      return [(percent > 0 ? '+' : percent < 0 ? '−' : '') + num(Math.abs(percent)) + ' % par rapport à ' + period, direction];
+    }
     if (!before && !now) return ['None in the ' + days + ' days before either', ''];
     if (!before) return ['Up from none in the ' + days + ' days before', 'up'];
     var pct = Math.round(100 * (now - before) / before), dir = pct > 0 ? 'up' : pct < 0 ? 'down' : '';
@@ -305,8 +327,8 @@ button:disabled { opacity: .55; cursor: default; }
     function finish(how) {
       if (button) button.disabled = false;
       var old = where.querySelector('.fb'); if (old) old.remove();
-      if (how === 'tab') status(where, 'Opened in your Sellbird tab.');
-      else if (how === 'opened') status(where, 'Opened Sellbird in a new tab.');
+      if (how === 'tab') status(where, tr('Opened in your Sellbird tab.', 'Page ouverte dans votre onglet Sellbird.'));
+      else if (how === 'opened') status(where, tr('Opened Sellbird in a new tab.', 'Sellbird est ouvert dans un nouvel onglet.'));
       else if (!reached) unpassed(where, page);
       else fallback(where);
       resized();
@@ -319,7 +341,10 @@ button:disabled { opacity: .55; cursor: default; }
     where.appendChild(box);
   }
   function copy(text, input, label) {
-    function done(ok) { label.textContent = ok ? 'Copied' : 'Select it and copy'; if (!ok && input) input.select(); }
+    function done(ok) {
+      label.textContent = ok ? tr('Copied', 'Copié') : tr('Select it and copy', 'Sélectionnez puis copiez');
+      if (!ok && input) input.select();
+    }
     try {
       navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(legacyCopy(input)); });
     } catch (e) { done(legacyCopy(input)); }
@@ -330,14 +355,18 @@ button:disabled { opacity: .55; cursor: default; }
   }
   // No Sellbird tab is open, and the host didn't open one: one quiet line.
   function fallback(where) {
-    quiet(where, 'Open Sellbird in your side panel first, then click again.', 'Open Sellbird in your browser pane.');
+    quiet(where, tr('Open Sellbird in your side panel first, then click again.',
+                    'Ouvrez Sellbird dans votre volet latéral, puis cliquez à nouveau.'),
+                 tr('Open Sellbird in your browser pane.', 'Ouvrez Sellbird dans le volet du navigateur.'));
   }
   // The host never passed the click to Sellbird, so no tab could hear it.
   // Asking the agent works: its own call to dashboard_navigate goes through.
   function unpassed(where, page) {
-    var app = host.name || 'This app';
-    quiet(where, app + ' doesn’t pass card clicks to Sellbird yet. Ask your agent instead.',
-          'Show ' + (page || 'today') + ' in my Sellbird tab.');
+    var app = host.name || tr('This app', 'Cette application');
+    var target = page || 'today';
+    quiet(where, app + tr(' doesn’t pass card clicks to Sellbird yet. Ask your agent instead.',
+                          ' ne transmet pas encore les clics à Sellbird. Demandez à votre agent d’afficher la page.'),
+                 tr('Show ' + target + ' in my Sellbird tab.', 'Affiche la page ' + target + ' dans mon onglet Sellbird.'));
   }
   function quiet(where, text, prompt) {
     var box = el('div', 'fb quiet');
@@ -345,8 +374,9 @@ button:disabled { opacity: .55; cursor: default; }
     var line = el('div', 'fbrow');
     line.appendChild(el('p', 's', text));
     var pin = el('input', 'fbin sr'); pin.readOnly = true; pin.value = prompt; pin.tabIndex = -1;
-    var pb = el('button', '', 'Copy prompt'); pb.type = 'button';
-    pb.title = 'Copies \u201c' + prompt + '\u201d to paste to your agent';
+    var pb = el('button', '', tr('Copy prompt', 'Copier la demande')); pb.type = 'button';
+    pb.title = tr('Copies \u201c' + prompt + '\u201d to paste to your agent',
+                  'Copie « ' + prompt + ' » pour l’envoyer à votre agent');
     pb.addEventListener('click', function () { copy(prompt, pin, pb); });
     line.appendChild(pin); line.appendChild(pb); box.appendChild(line);
     where.appendChild(box);
@@ -373,16 +403,17 @@ button:disabled { opacity: .55; cursor: default; }
   }
   function row(item) {
     var r = el('div', 'row');
+    var needs = tr('Needs you', 'Action requise');
     if (item.attention) {
       var ic = el('span', 'ic' + (item.tone === 'bad' ? ' bad' : ''));
       ic.appendChild(flag(item.tone === 'bad'));
-      ic.appendChild(el('span', 'sr', item.tag || 'Needs you'));
+      ic.appendChild(el('span', 'sr', item.tag || needs));
       r.appendChild(ic);
     }
     var g = el('div', 'grow');
     g.appendChild(el('p', 't', item.title));
     if (item.detail) g.appendChild(el('p', 's', item.detail));
-    if (item.tag && !(item.attention && item.tag === 'Needs you')) {
+    if (item.tag && !(item.attention && item.tag === needs)) {
       var tags = el('div', 'tags');
       tags.appendChild(el('span', 'tag ' + (item.tone || ''), item.tag));
       g.appendChild(tags);
@@ -390,15 +421,15 @@ button:disabled { opacity: .55; cursor: default; }
     r.appendChild(g);
     if (item.page) {
       var acts = el('div', 'acts');
-      var b = el('button', item.primary ? 'pri' : '', item.action || 'Review');
+      var b = el('button', item.primary ? 'pri' : '', item.action || tr('Review', 'Examiner'));
       b.type = 'button';
       b.addEventListener('click', function () { open(item.page, b, r); });
       acts.appendChild(b);
       if (item.decision) {
         var you = el('span', 'you');
-        you.title = 'Your agent can’t do this; only you can';
+        you.title = tr('Your agent can’t do this; only you can', 'Vous seul pouvez effectuer cette action');
         you.appendChild(lock());
-        you.appendChild(document.createTextNode('Only you'));
+        you.appendChild(document.createTextNode(tr('Only you', 'À vous de décider')));
         acts.appendChild(you);
       }
       r.appendChild(acts);
@@ -409,6 +440,8 @@ button:disabled { opacity: .55; cursor: default; }
   function render(data) {
     go = (data && data.go && /^http:\/\/(127\.0\.0\.1|localhost):\d+\/api\/navigate\/card$/.test(data.go.url || '')) ? data.go : null;
     if (!data || typeof data !== 'object') return;
+    lastData = data;
+    data = (data.localizations || {})[locale] || data;
     card.textContent = '';
     if (firstRender) { card.classList.add('in'); firstRender = false; }
     var hd = el('div', 'hd');
@@ -417,13 +450,13 @@ button:disabled { opacity: .55; cursor: default; }
     if (data.count) hd.appendChild(el('span', 'count', data.count));
     if (data.only_you) {   // every row here is a decision only the person makes
       var you = el('span', 'you hd-you');
-      you.title = 'Your agent can\u2019t approve any of this; only you can';
+      you.title = tr('Your agent can\u2019t approve any of this; only you can', 'Vous seul pouvez approuver ces éléments');
       you.appendChild(lock());
-      you.appendChild(document.createTextNode('Only you'));
+      you.appendChild(document.createTextNode(tr('Only you', 'À vous de décider')));
       hd.appendChild(you);
     }
     hd.appendChild(el('span', 'date', data.when ||
-      new Date().toLocaleDateString(undefined, {weekday: 'short', month: 'short', day: 'numeric'})));
+      new Date().toLocaleDateString(locale, {weekday: 'short', month: 'short', day: 'numeric'})));
     card.appendChild(hd);
     var text = data.answer || data.subtitle || '';
     if (text) {
@@ -442,8 +475,9 @@ button:disabled { opacity: .55; cursor: default; }
     if (!(data.items || []).length && data.empty) rows.appendChild(el('p', 'empty', data.empty));
     if (rows.childNodes.length) card.appendChild(rows);
     var ft = el('div', 'ft');
-    ft.appendChild(el('span', 'note', data.note || 'Nothing sends until you approve it in the dashboard.'));
-    var all = el('button', '', data.open_label || 'Open the dashboard');
+    ft.appendChild(el('span', 'note', data.note || tr('Nothing sends until you approve it in the dashboard.',
+                                                   'Les envois nécessitent votre approbation dans le tableau de bord.')));
+    var all = el('button', '', data.open_label || tr('Open the dashboard', 'Ouvrir le tableau de bord'));
     all.type = 'button';
     all.addEventListener('click', function () { open(data.page || '', all, ft); });
     ft.appendChild(all);
@@ -461,10 +495,14 @@ button:disabled { opacity: .55; cursor: default; }
       return;
     }
     if (m.method === 'ui/notifications/tool-result') render((m.params || {}).structuredContent);
-    else if (m.method === 'ui/notifications/host-context-changed') theme(m.params);
+    else if (m.method === 'ui/notifications/host-context-changed') {
+      theme(m.params);
+      if (m.params && m.params.locale) updateLocale(m.params);
+    }
   });
 
   theme(null);
+  updateLocale(null);
   rpc('ui/initialize', {
     protocolVersion: '2026-01-26',
     appInfo: {name: 'sellbird-card', version: '2'}, clientInfo: {name: 'sellbird-card', version: '2'},
@@ -473,6 +511,7 @@ button:disabled { opacity: .55; cursor: default; }
     res = result(res);
     learnHost(res);
     theme(res && res.hostContext);
+    updateLocale(res && res.hostContext);
     notify('ui/notifications/initialized');
   });
   // A host that renders the page without the protocol (or a preview) can
