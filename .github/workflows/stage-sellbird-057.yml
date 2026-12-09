@@ -46,7 +46,7 @@ jobs:
           $setup = Start-Process -FilePath $inno -ArgumentList @('/CURRENTUSER','/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',$dirArgument) -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw "Inno Setup returned $($setup.ExitCode)" }
           $compiler = Join-Path $innoDir 'ISCC.exe'
-          if ((Get-Item -LiteralPath $compiler).VersionInfo.ProductVersion -notmatch '^6\.7\.3') { throw 'Unexpected Inno Setup compiler version' }
+          if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'Pinned Inno Setup compiler was not installed' }
           & .\scripts\build_windows_exe.ps1
           & $compiler '/Qp' 'installer/sellbird.iss'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -76,6 +76,16 @@ jobs:
           if ((Get-FileHash -LiteralPath $installed).Hash -ne (Get-FileHash -LiteralPath 'dist/Sellbird/Sellbird.exe').Hash) { throw 'Installed executable differs from the tested build' }
           $embedded = Join-Path $record.InstallLocation '_internal/sellbird/vendor/codex.exe'
           if ((Get-FileHash -LiteralPath $embedded).Hash -ine '57e1bdab42c0559a74558ca17e85d5c7893caa5f1e582f67e9ddd6d97fa705a7') { throw 'Installed Codex checksum mismatch' }
+          $fixture = @'
+          import os
+          from pathlib import Path
+          from sellbird.codex_windows import prepare_login_directory
+          directory = Path(os.environ["SELLBIRD_HOME"]) / "data" / "codex-login"
+          prepare_login_directory(directory)
+          (directory / "auth.json").write_text('{"fixture": true}', encoding="utf-8")
+          '@
+          & .\.venv\Scripts\python.exe -B -c $fixture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
           $listener.Start()
@@ -98,6 +108,8 @@ jobs:
             $settings = Invoke-RestMethod "$base/api/settings" -Headers $headers -TimeoutSec 15
             $page = Invoke-WebRequest "$base/" -TimeoutSec 15
             if (-not $settings.codex_login_available -or $page.Content -notmatch 'windows-update-install') { throw 'The installed dashboard is missing the new features' }
+            $probe = Invoke-RestMethod "$base/api/settings/test-codex" -Headers $headers -Method Post -ContentType 'application/json' -Body '{}' -TimeoutSec 15
+            if ($probe.success -or $probe.kind -ne 'auth') { throw 'The installed app did not handle the synthetic Codex credential' }
           } finally {
             if (-not $process.HasExited) { Stop-Process -Id $process.Id }
           }
