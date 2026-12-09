@@ -185,20 +185,13 @@ def _check_claude_cli() -> bool:
 
 def _check_codex_cli() -> bool:
     """Check if Codex CLI is installed and accessible."""
-    return shutil.which("codex") is not None
+    from sellbird.codex import find_codex
 
-
-def _check_antigravity_sdk() -> bool:
-    """Check if the Antigravity Python SDK is installed."""
-    try:
-        import google.antigravity  # noqa: F401
-        return True
-    except ImportError:
-        return False
+    return find_codex() is not None
 
 
 async def _test_claude(brain: Brain) -> bool:
-    """Test that the configured brain answers (Claude, Codex, or Antigravity)."""
+    """Test that the configured Claude or Codex CLI answers."""
     response = await brain.think(
         "Respond with exactly: SELLBIRD_READY",
         session_id="sellbird-setup-test",
@@ -207,9 +200,9 @@ async def _test_claude(brain: Brain) -> bool:
 
 
 def _ask_brain_config() -> BrainConfig:
-    """Ask which subscription Sellbird thinks with."""
-    _print_sellbird("I think with an AI subscription you already pay for:")
-    _print("    antigravity — Google Antigravity SDK (recommended on Windows)")
+    """Ask which AI provider Sellbird should use."""
+    _print_sellbird("Choose the AI provider Sellbird will use:")
+    _print("    antigravity — Gemini API via Google AI Studio (recommended on Windows)")
     _print("    claude      — your Claude plan, via Claude Code")
     _print("    codex       — your ChatGPT plan, via the Codex CLI")
     default_provider = "antigravity" if sys.platform == "win32" else "claude"
@@ -263,6 +256,7 @@ class SetupWizard:
         self.env_vars: dict[str, str] = {}
         self.config: dict = {}
         self.brain_config = BrainConfig()
+        self.antigravity_ready = False
         # compliance.precleared answers to save; None leaves the config alone.
         self.precleared: dict | None = None
         # Whether _write_config saved the config, for the summary.
@@ -338,28 +332,45 @@ class SetupWizard:
             await self._check_claude()
 
     async def _check_antigravity(self):
-        _print("\n  Checking Antigravity SDK...", end=" ")
-        if _check_antigravity_sdk():
-            _print("✓ Found")
-        else:
-            _print("✗ Not found")
-            _print_sellbird("Install the Antigravity Python SDK:")
-            _print("         pip install google-antigravity")
-            raise SystemExit(1)
+        from sellbird.antigravity_provider import (
+            GEMINI_CONNECTION_MESSAGES, AntigravityClient, AntigravityError, resolve_api_key,
+        )
 
-        _print("  Testing Antigravity brain...", end=" ", flush=True)
-        state = StateManager()
-        await state.init_db()
-        brain = Brain(state, self.brain_config)
-        if await _test_claude(brain):
-            _print("✓ Working")
-        else:
-            _print("✗ Failed")
-            _print_sellbird("Antigravity SDK is installed but did not respond.")
-            _print_sellbird("Make sure you're signed in to Google Antigravity.")
+        client = AntigravityClient(self.brain_config.model)
+        saved_key = resolve_api_key(ENV_FILE)
+        key = saved_key or self._ask_gemini_key()
+        self.antigravity_ready = False
+        while key:
+            _print("  Testing the Gemini connection...", end=" ", flush=True)
+            try:
+                await client.test_connection(api_key=key)
+            except AntigravityError as error:
+                _print("✗ Failed")
+                _print_sellbird(GEMINI_CONNECTION_MESSAGES.get(error.kind, GEMINI_CONNECTION_MESSAGES["transient"]))
+                if error.kind not in ("auth", "missing"):
+                    break
+                key = self._ask_gemini_key()
+            else:
+                self.antigravity_ready = True
+                if key != saved_key:
+                    self.env_vars["GEMINI_API_KEY"] = key
+                _print("✓ Connected")
+                break
+        if not self.antigravity_ready:
+            _print_sellbird("Gemini is not connected. Sellbird cannot prepare campaigns until the connection works.")
             if not _ask_yes_no("Continue anyway?", default=False):
                 raise SystemExit(1)
         self._check_python_packages()
+
+    def _ask_gemini_key(self) -> str:
+        from sellbird.antigravity_provider import valid_gemini_api_key
+
+        _print_sellbird("Get your Gemini API key from https://aistudio.google.com/apikey.")
+        while True:
+            key = _ask("Gemini API key (input hidden, leave blank to skip)", required=False, secret=True)
+            if not key or valid_gemini_api_key(key):
+                return key
+            _print_sellbird("Enter a valid Gemini API key.")
 
     async def _check_claude(self):
         # Check Claude CLI
@@ -394,6 +405,24 @@ class SetupWizard:
         from sellbird.codex import (
             CODEX_INSTALL_HINT, CodexError, check_cli_version, check_native_auth,
         )
+
+        if sys.platform == "win32":
+            from sellbird.codex import CodexClient, launch_windows_login
+
+            try:
+                try:
+                    check_native_auth()
+                except CodexError:
+                    launch_windows_login()
+                    _ask("Complete the ChatGPT sign-in in the window that opened, then press Enter",
+                         required=False)
+                await CodexClient(model=self.brain_config.model).preflight()
+            except CodexError as error:
+                _print_sellbird(str(error))
+                raise SystemExit(1) from None
+            _print_sellbird("Codex connection verified.")
+            self._check_python_packages()
+            return
 
         _print("\n  Checking Codex CLI...", end=" ")
         if _check_codex_cli():
@@ -456,7 +485,8 @@ class SetupWizard:
             if not _ask_yes_no("Continue anyway?", default=False):
                 raise SystemExit(1)
 
-        _print_sellbird("Prerequisites look good. Let's keep going.")
+        if self.brain_config.provider != "antigravity" or self.antigravity_ready:
+            _print_sellbird("Prerequisites look good. Let's keep going.")
 
     async def _setup_email_platform(self):
         """Configure Instantly API."""
@@ -535,13 +565,16 @@ class SetupWizard:
     async def _setup_product(self):
         """Train Sellbird on the product — either via URL or manual entry."""
         _print_sellbird("Now the important part — I need to learn about what you're selling.")
-        _print_sellbird("I can either crawl your website and figure it out myself,")
-        _print_sellbird("or you can tell me the basics manually.\n")
-
-        method = _ask(
-            "Train from website URL or enter manually? (url/manual)",
-            default="url",
-        ).lower()
+        if self.brain_config.provider == "antigravity" and not self.antigravity_ready:
+            _print_sellbird("Website training requires a working Gemini connection. Enter your product details manually for now.")
+            method = "manual"
+        else:
+            _print_sellbird("I can either crawl your website and figure it out myself,")
+            _print_sellbird("or you can tell me the basics manually.\n")
+            method = _ask(
+                "Train from website URL or enter manually? (url/manual)",
+                default="url",
+            ).lower()
 
         if method in ("url", "u", "website"):
             url = _ask("Your product's website URL (e.g. https://yourcompany.com)")
@@ -552,6 +585,10 @@ class SetupWizard:
 
             from sellbird.trainer import Trainer
             trainer = Trainer(brain_config=self.brain_config)
+            if self.brain_config.provider == "antigravity" and (key := self.env_vars.get("GEMINI_API_KEY")):
+                from sellbird.antigravity_provider import AntigravityClient
+                # Training runs before the wizard commits its answers to .env.
+                trainer.brain.antigravity = AntigravityClient(self.brain_config.model, api_key=key)
             self.config = await trainer.train(url, str(_config_file())) or {}
 
             if self.config:
@@ -1004,11 +1041,11 @@ class SetupWizard:
         # Show what's configured
         provider_label = {
             "codex": "Codex CLI (ChatGPT plan)",
-            "antigravity": "Antigravity SDK",
+            "antigravity": "Gemini connection",
         }.get(self.brain_config.provider, "Claude Code CLI")
         provider_ok = (
             _check_codex_cli() if self.brain_config.provider == "codex"
-            else _check_antigravity_sdk() if self.brain_config.provider == "antigravity"
+            else self.antigravity_ready if self.brain_config.provider == "antigravity"
             else _check_claude_cli()
         )
         checks = {
@@ -1074,8 +1111,11 @@ class SetupWizard:
     Consultez docs/deliverability.md.
 """))
         _offer_connect()
-        _print_sellbird("I'm ready. Run 'sellbird run' and I'll start closing.")
-        _print_sellbird("Make the first move.\n")
+        if self.brain_config.provider == "antigravity" and not self.antigravity_ready:
+            _print_sellbird("To finish connecting Gemini, open Set up → Sending and keys in the dashboard.")
+        else:
+            _print_sellbird("I'm ready. Run 'sellbird run' and I'll start closing.")
+            _print_sellbird("Make the first move.\n")
 
 
 def _offer_connect() -> None:

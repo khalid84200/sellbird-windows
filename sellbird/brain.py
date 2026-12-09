@@ -230,15 +230,29 @@ class Brain:
         return ""
 
     async def _antigravity_preflight(self) -> str:
-        """Antigravity: verify the Python SDK and runtime binary are available."""
+        """Check local setup and reverify Gemini when recovering from a pause."""
         from sellbird.antigravity_provider import AntigravityError
 
         await self._expire_usage_pause()
+        if (self.unavailable and self.antigravity.fingerprint() == self._unavailable_fingerprint
+                and time.monotonic() - self._unavailable_at < PROVIDER_RECHECK_SECONDS):
+            return self.unavailable
         try:
             await self.antigravity.preflight()
+            if not self._status_synced:
+                try:
+                    stored = active_brain_status(await self.state.get_setting(BRAIN_STATUS_KEY), self.provider)
+                except Exception:
+                    stored = {}
+                if stored.get("status") == "paused" and stored.get("kind") != "usage_limit":
+                    self.unavailable = self.unavailable or str(stored.get("reason") or "Gemini is paused.")
+                self._status_synced = True
+            if self.unavailable:
+                await self.antigravity.test_connection()
         except AntigravityError as e:
-            await self._mark_unavailable(e)
-            return self.unavailable
+            if not e.retryable or self.unavailable:
+                await self._mark_unavailable(e)
+            return str(e)
         if self.unavailable:
             await self._mark_available()
         return ""
@@ -594,7 +608,7 @@ class Brain:
                     logger.warning(f"Antigravity call failed: {e}")
                     continue
                 logger.error(f"Antigravity call failed: {e}")
-                if e.kind in ("setup", "auth"):
+                if e.kind in ("setup", "missing", "auth", "model"):
                     await self._mark_unavailable(e)
                 elif e.kind == "usage_limit":
                     await self._start_usage_pause()

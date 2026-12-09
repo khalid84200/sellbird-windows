@@ -37,18 +37,21 @@ It runs locally on your Windows PC, and by default nothing goes out until you ap
 
 ## Windows Edition & Installer (EN / FR)
 
-- **Windows Installer (`Sellbird-Setup-0.5.2.exe`)**: Download the latest installer from [GitHub Releases](https://github.com/khalid84200/sellbird-windows/releases/latest) — no Python required, installs per-user or system-wide with Start Menu & Desktop shortcuts, available in **French & English**.
+- **Windows Installer (`Sellbird-Setup-0.5.7.exe`)**. The installer supports per-user and all-users installations in French and English. [Download the Windows installer](https://github.com/khalid84200/sellbird-windows/releases/download/v0.5.7-windows/Sellbird-Setup-0.5.7.exe)
 - **French & English UI / Interface bilingue**: Built-in **FR / EN** switcher in the top bar (auto-detects French Windows systems).
 - **Native Windows Desktop App**: Runs Sellbird in a dedicated desktop window with system tray integration (`sellbird/desktop/win_app.py`).
-- **Antigravity / Gemini Brain Provider**: Supports Google Antigravity / Gemini alongside Claude and Codex (`sellbird/antigravity_provider.py`).
+- **Gemini or Codex**. Choose the AI engine under **Set up → Sending and keys → AI engine**. Codex uses the bundled CLI and supports signing in with your ChatGPT plan.
+- **Windows updates**. The per-user desktop installation checks GitHub for newer stable versions. Choose **Install update** under **Set up → Engine → Windows update** to approve a silent installation. Stop the Sellbird engine before installing an update.
 
 ### Building the Windows Installer from source
 
 ```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e . PyInstaller==6.22.3 pywebview==6.2.1 pywin32==312
 .\scripts\build_windows_installer.ps1
 ```
 
-Requires Python 3.11+ (`.venv` with PyInstaller) and [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install JRSoftware.InnoSetup`). Output is written to `installer\output\Sellbird-Setup-0.5.2.exe`.
+Install Inno Setup 6 before building. The script downloads and verifies the required Windows Codex CLI and its notices. Find the generated installer in `installer\output\`, with the version from `installer/sellbird.iss` in its filename. [Inno Setup](https://jrsoftware.org/isinfo.php)
 
 **New releases, features and the roadmap go out first on X: [follow @sellbirdagent](https://x.com/sellbirdagent).**
 

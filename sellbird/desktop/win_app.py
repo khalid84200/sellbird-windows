@@ -80,6 +80,7 @@ def launch_desktop(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> int:
     from sellbird import dashboard, dashboard_instance
     from sellbird.home import bundled_defaults, seed_home
     from sellbird.paths import PROJECT_ROOT
+    from sellbird.windows_update import WindowsUpdate
 
     seed_home(PROJECT_ROOT, bundled_defaults())
     data_dir = PROJECT_ROOT / "data"
@@ -94,6 +95,7 @@ def launch_desktop(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> int:
     if existing_url is not None:
         url = existing_url
     else:
+        dashboard.app.state.windows_update = WindowsUpdate.for_desktop()
         chosen_port = _find_available_port(host, port)
         url = dashboard.dashboard_url(host, chosen_port)
         dashboard_instance.write(

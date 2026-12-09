@@ -1,0 +1,22 @@
+{
+  "codex.exe": {
+    "url": "https://github.com/openai/codex/releases/download/rust-v0.159.3/codex-x86_64-pc-windows-msvc.exe.tar.gz",
+    "archive_sha256": "aafad434e70c1a69b97f727a80fcd0ff183305de850e41c0a5a3bebfc125a048",
+    "member": "codex-x86_64-pc-windows-msvc.exe",
+    "sha256": "57e1bdab42c0559a74558ca17e85d5c7893caa5f1e582f67e9ddd6d97fa705a7"
+  },
+  "LICENSE.txt": {
+    "url": "https://raw.githubusercontent.com/openai/codex/rust-v0.159.3/LICENSE",
+    "sha256": "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc"
+  },
+  "NOTICE.txt": {
+    "url": "https://raw.githubusercontent.com/openai/codex/rust-v0.159.3/NOTICE",
+    "sha256": "9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915"
+  },
+  "RATATUI-LICENSE.txt": {
+    "url": "https://static.crates.io/crates/ratatui/ratatui-0.30.2.crate",
+    "archive_sha256": "3274ba0a2c5e1bcad2a2005d20f4dc59dad26b2eb0940fb094500dba4099d57d",
+    "member": "ratatui-0.30.2/LICENSE",
+    "sha256": "50eb43e8d742c9c61a9391e42b2184fce54dbd1893a1bb1c85b8c9ee217ab1f5"
+  }
+}

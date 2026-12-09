@@ -311,7 +311,17 @@ def cmd_status(args):
                 healthy = False
             else:
                 brain = Brain(state, brain_config)
-                problem = await brain.preflight()
+                if brain.provider == "antigravity":
+                    from sellbird.antigravity_provider import AntigravityError
+
+                    try:
+                        await brain.antigravity.preflight()
+                    except AntigravityError as error:
+                        problem = str(error)
+                    else:
+                        problem = brain_status.get("reason", "") if brain_status.get("status") == "paused" else ""
+                else:
+                    problem = await brain.preflight()
                 label = brain.provider_label + (f" ({brain.model})" if brain.model else "")
                 if problem:
                     healthy = False
@@ -321,8 +331,8 @@ def cmd_status(args):
                     print(f"  Brain:                {label} ready (CLI, isolation, login, "
                           "model and account checked; no prompt sent)")
                 elif brain.provider == "antigravity":
-                    print(f"  Brain:                {label} ready (Antigravity SDK available; "
-                          "no prompt sent)")
+                    print(f"  Brain:                {label} configured locally "
+                          "(test the Gemini connection in Sending and keys)")
                 else:
                     print(f"  Brain:                {label} CLI isolation flags present "
                           "(login not checked: Claude is checked by its first call)")
