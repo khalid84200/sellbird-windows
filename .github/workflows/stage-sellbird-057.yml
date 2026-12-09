@@ -1,0 +1,132 @@
+name: Build and stage Sellbird Windows 0.5.7
+
+on:
+  push:
+    branches: [codex/sellbird-0.5.7-publication]
+
+permissions:
+  contents: write
+
+jobs:
+  stage-setup:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      SELLBIRD_TESTED_SHA: faa96b05196c1342311db7a4558304b545817168
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: faa96b05196c1342311db7a4558304b545817168
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+          architecture: x64
+
+      - name: Build from the tested source
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((git rev-parse HEAD) -ne $env:SELLBIRD_TESTED_SHA) { throw 'Unexpected source commit' }
+          python -m venv .venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $buildPython = '.\.venv\Scripts\python.exe'
+          & $buildPython -m pip install -e '.[dev]' PyInstaller==6.22.3 pywebview==6.2.1 pywin32==312 google-genai==3.7.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $buildPython -m pytest -q tests/test_codex_windows.py tests/test_windows_update.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $inno = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.3.exe'
+          Invoke-WebRequest -Uri 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe' -OutFile $inno -TimeoutSec 120
+          if ((Get-FileHash -LiteralPath $inno).Hash -ine '9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732') { throw 'Inno Setup checksum mismatch' }
+          $innoDir = Join-Path $env:RUNNER_TEMP 'inno-sellbird-6.7.3'
+          $dirArgument = '/DIR="' + $innoDir + '"'
+          $setup = Start-Process -FilePath $inno -ArgumentList @('/CURRENTUSER','/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',$dirArgument) -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Inno Setup returned $($setup.ExitCode)" }
+          $compiler = Join-Path $innoDir 'ISCC.exe'
+          if ((Get-Item -LiteralPath $compiler).VersionInfo.ProductVersion -notmatch '^6\.7\.3') { throw 'Unexpected Inno Setup compiler version' }
+          & .\scripts\build_windows_exe.ps1
+          & $compiler '/Qp' 'installer/sellbird.iss'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-Item -LiteralPath 'installer/output/Sellbird-Setup-0.5.7.exe').VersionInfo.ProductVersion.Trim() -ne '0.5.7') { throw 'Unexpected product version' }
+
+      - name: Qualify upgrade from the previous public installer
+        run: |
+          $ErrorActionPreference='Stop'
+          $old = Join-Path $env:RUNNER_TEMP 'Sellbird-Setup-0.5.2.exe'
+          Invoke-WebRequest -Uri 'https://github.com/khalid84200/sellbird-windows/releases/download/v0.5.2-windows/Sellbird-Setup-0.5.2.exe' -OutFile $old -TimeoutSec 180
+          if ((Get-FileHash -LiteralPath $old).Hash -ine '3208b0760daa1095ca7f5f45260b706293428b559b35d6de0037efcbb5a07700') { throw 'Previous public Setup checksum mismatch' }
+          $flags = @('/CURRENTUSER','/SP-','/LANG=french','/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NORESTARTAPPLICATIONS','/NOFORCECLOSEAPPLICATIONS')
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F3D9E2A-6C4B-4D1E-9B8A-2E7F4A1C5D3E}_is1'
+          $result = Start-Process -FilePath $old -ArgumentList $flags -Wait -PassThru
+          if ($result.ExitCode -ne 0 -or (Get-ItemProperty -LiteralPath $key).DisplayVersion -ne '0.5.2') { throw 'Baseline installation failed' }
+          $before = (Get-ItemProperty -LiteralPath $key).InstallLocation
+          $env:SELLBIRD_HOME = Join-Path $env:RUNNER_TEMP 'sellbird-profile-057'
+          [IO.Directory]::CreateDirectory($env:SELLBIRD_HOME) | Out-Null
+          $sentinel = Join-Path $env:SELLBIRD_HOME 'profile-sentinel.txt'
+          [IO.File]::WriteAllText($sentinel, 'preserve this Windows profile')
+          $current = (Resolve-Path -LiteralPath 'installer/output/Sellbird-Setup-0.5.7.exe').Path
+          $result = Start-Process -FilePath $current -ArgumentList $flags -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "Sellbird Setup returned $($result.ExitCode)" }
+          $record = Get-ItemProperty -LiteralPath $key
+          if ($record.DisplayVersion -ne '0.5.7' -or $record.InstallLocation -ne $before -or [IO.File]::ReadAllText($sentinel) -ne 'preserve this Windows profile') { throw 'Upgrade altered the installation location or profile' }
+          $installed = Join-Path $record.InstallLocation 'Sellbird.exe'
+          if ((Get-FileHash -LiteralPath $installed).Hash -ne (Get-FileHash -LiteralPath 'dist/Sellbird/Sellbird.exe').Hash) { throw 'Installed executable differs from the tested build' }
+          $embedded = Join-Path $record.InstallLocation '_internal/sellbird/vendor/codex.exe'
+          if ((Get-FileHash -LiteralPath $embedded).Hash -ine '57e1bdab42c0559a74558ca17e85d5c7893caa5f1e582f67e9ddd6d97fa705a7') { throw 'Installed Codex checksum mismatch' }
+
+          $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+          $listener.Start()
+          $port = $listener.LocalEndpoint.Port
+          $listener.Stop()
+          $process = Start-Process -FilePath $installed -ArgumentList @('dashboard','--host','127.0.0.1','--port',"$port") -WindowStyle Hidden -PassThru
+          try {
+            $base = "http://127.0.0.1:$port"
+            $ready = $false
+            for ($i=0; $i -lt 30 -and -not $process.HasExited; $i++) {
+              try {
+                $null = Invoke-RestMethod "$base/api/instance" -TimeoutSec 2
+                $ready = $true
+                break
+              } catch { Start-Sleep -Milliseconds 250 }
+            }
+            if (-not $ready) { throw 'Installed dashboard did not start' }
+            $token = [IO.File]::ReadAllText((Join-Path $env:SELLBIRD_HOME 'data/dashboard-token')).Trim()
+            $headers = @{Authorization="Bearer $token";Origin=$base}
+            $settings = Invoke-RestMethod "$base/api/settings" -Headers $headers -TimeoutSec 15
+            $page = Invoke-WebRequest "$base/" -TimeoutSec 15
+            if (-not $settings.codex_login_available -or $page.Content -notmatch 'windows-update-install') { throw 'The installed dashboard is missing the new features' }
+          } finally {
+            if (-not $process.HasExited) { Stop-Process -Id $process.Id }
+          }
+
+      - name: Attach the verified installer to the existing draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $repo = 'khalid84200/sellbird-windows'
+          $tag = 'v0.5.7-windows'
+          $release = gh api "repos/$repo/releases/475891141" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or -not $release.draft -or $release.tag_name -ne $tag -or $release.target_commitish -ne $env:SELLBIRD_TESTED_SHA) { throw 'Unexpected release draft' }
+          $file = Get-Item -LiteralPath 'installer/output/Sellbird-Setup-0.5.7.exe'
+          $hash = (Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant()
+          $assets = @($release.assets | Where-Object name -eq $file.Name)
+          if ($assets.Count -gt 1) { throw 'Duplicate assets' }
+          if ($assets.Count -eq 1) {
+            if ($assets[0].state -ne 'starter') { throw 'The draft already has an installer' }
+            $id = $assets[0].id
+            gh api --method DELETE "repos/$repo/releases/assets/$id"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          gh release upload $tag $file.FullName --repo $repo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $completed = gh api "repos/$repo/releases/475891141/assets" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installer = @($completed | Where-Object name -eq $file.Name)
+          if ($installer.Count -ne 1 -or $installer[0].state -ne 'uploaded' -or $installer[0].size -ne $file.Length -or $installer[0].digest -ine "sha256:$hash") { throw 'GitHub installer verification failed' }
+          $summary = "Installer $($file.Length) bytes. SHA-256 $hash."
+          $summary | Out-File $env:GITHUB_STEP_SUMMARY -Append
+          Write-Host $summary
