@@ -56,6 +56,23 @@ def test_fresh_private_runtime_protects_children(tmp_path, monkeypatch):
     assert codex_windows.read_private_auth(child) == "fixture"
 
 
+def test_administrators_file_owner_must_be_the_process_default(monkeypatch):
+    import win32security
+
+    descriptor = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+        "O:BAD:P(A;;FA;;;BA)", win32security.SDDL_REVISION_1,
+    )
+    monkeypatch.setattr(win32security, "GetSecurityInfo", lambda *_: descriptor)
+    monkeypatch.setattr(codex_windows, "_default_owner_sid", lambda: codex_windows._ADMINISTRATORS_SID)
+    codex_windows._verify_acl(None)
+    with pytest.raises(OSError, match="owned and protected"):
+        codex_windows._verify_acl(None, directory=True)
+
+    monkeypatch.setattr(codex_windows, "_default_owner_sid", codex_windows._user_sid)
+    with pytest.raises(OSError, match="owned and protected"):
+        codex_windows._verify_acl(None)
+
+
 def test_closing_job_terminates_the_cli_and_its_descendant():
     import win32api
     import win32con

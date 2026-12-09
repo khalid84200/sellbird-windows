@@ -17,7 +17,8 @@ import win32security
 _MAX_AUTH_BYTES = 1024 * 1024
 _FILE_AND_OWNER = (win32security.OWNER_SECURITY_INFORMATION
                    | win32security.DACL_SECURITY_INFORMATION)
-_TRUSTED_SYSTEM_SIDS = frozenset({"S-1-5-18", "S-1-5-32-544"})  # SYSTEM, Administrators
+_ADMINISTRATORS_SID = "S-1-5-32-544"
+_TRUSTED_SYSTEM_SIDS = frozenset({"S-1-5-18", _ADMINISTRATORS_SID})
 
 
 def _user_sid() -> str:
@@ -25,6 +26,15 @@ def _user_sid() -> str:
     try:
         sid, _ = win32security.GetTokenInformation(token, win32security.TokenUser)
         return win32security.ConvertSidToStringSid(sid)
+    finally:
+        token.Close()
+
+
+def _default_owner_sid() -> str:
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
+    try:
+        owner = win32security.GetTokenInformation(token, win32security.TokenOwner)
+        return win32security.ConvertSidToStringSid(owner)
     finally:
         token.Close()
 
@@ -43,8 +53,14 @@ def _verify_acl(handle, *, directory: bool = False) -> None:
     sid = _user_sid()
     security = win32security.GetSecurityInfo(handle, win32security.SE_FILE_OBJECT, _FILE_AND_OWNER)
     owner = security.GetSecurityDescriptorOwner()
+    owner_sid = win32security.ConvertSidToStringSid(owner) if owner is not None else ""
     dacl = security.GetSecurityDescriptorDacl()
-    if owner is None or win32security.ConvertSidToStringSid(owner) != sid or dacl is None:
+    # Windows can assign Administrators by default to files created by an
+    # elevated process. The private directory still names the user explicitly.
+    owned_by_account = owner_sid == sid or (
+        not directory and owner_sid == _ADMINISTRATORS_SID and owner_sid == _default_owner_sid()
+    )
+    if not owned_by_account or dacl is None:
         raise OSError("The Windows Codex login must be owned and protected by this Windows account.")
     if directory and not security.GetSecurityDescriptorControl()[0] & win32security.SE_DACL_PROTECTED:
         raise OSError("The Windows Codex login directory must have a protected access list.")
