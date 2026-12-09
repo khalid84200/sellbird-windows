@@ -1,42 +1,46 @@
 <p align="center">
-  <a href="https://sellbird.ai">
+  <a href="https://github.com/khalid84200/sellbird-windows">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/brand/sellbird-wordmark-white.svg">
-      <img src="docs/brand/sellbird-wordmark.svg" alt="Sellbird" width="300">
+      <img src="docs/brand/sellbird-wordmark.svg" alt="Sellbird for Windows" width="300">
     </picture>
   </a>
 </p>
 
-<p align="center"><strong>The open-source outreach platform that lives inside your agent, on your Claude or ChatGPT plan.</strong></p>
+<h1 align="center">Sellbird for Windows — Open-Source AI Cold Email & Outreach App (Installer .exe, FR / EN)</h1>
+
+<p align="center">
+  <strong>Native Windows desktop edition of Sellbird with 1-click <code>.exe</code> installer, French &amp; English UI, and Google Antigravity / Gemini support.</strong><br>
+  <em>Édition Windows native de Sellbird (open-source) avec installateur <code>.exe</code>, interface Français / Anglais et support Antigravity / Gemini pour automatiser votre prospection B2B par e-mail.</em>
+</p>
+
+<p align="center">
+  <a href="https://github.com/khalid84200/sellbird-windows/releases/latest/download/Sellbird-Setup-0.5.1.exe"><img alt="Download Windows Installer" src="https://img.shields.io/badge/Download-Windows%20Installer%20(.exe)-2e9e5b?style=for-the-badge&logo=windows&logoColor=white"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/khalid84200/sellbird-windows/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/khalid84200/sellbird-windows?style=flat&color=244b62"></a>
+  <a href="https://github.com/khalid84200/sellbird-windows/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/khalid84200/sellbird-windows/total?style=flat&color=244b62"></a>
+  <a href="https://github.com/khalid84200/sellbird-windows/actions/workflows/tests.yml"><img alt="Tests" src="https://github.com/khalid84200/sellbird-windows/actions/workflows/tests.yml/badge.svg"></a>
+  <a href="https://github.com/khalid84200/sellbird-windows/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/khalid84200/sellbird-windows?style=flat&logo=github&label=stars&color=244b62"></a>
+  <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-244b62"></a>
+  <img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%2F%2011%20(64--bit)-0078D6?logo=windows&logoColor=white">
+  <img alt="Languages: FR / EN" src="https://img.shields.io/badge/UI-Fran%C3%A7ais%20%7C%20English-244b62">
+</p>
 
 <p align="center">
 Sellbird finds companies that need what you sell, finds the person who decides, checks their email address, writes each one a personal cold email, sends it and handles the replies.
-It runs on your own machine, and by default nothing goes out until you approve it.
+It runs locally on your Windows PC, and by default nothing goes out until you approve it.
 </p>
 
-<p align="center">
-  <a href="https://x.com/sellbirdagent"><img alt="Follow @sellbirdagent on X" src="https://img.shields.io/badge/follow-%40sellbirdagent-000000?logo=x&logoColor=white"></a>
-  <a href="https://github.com/ethanplusai/sellbird/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/ethanplusai/sellbird?style=flat&logo=github&label=stars&color=244b62&cacheSeconds=3600"></a>
-  <a href="https://github.com/ethanplusai/sellbird/actions/workflows/tests.yml"><img alt="Tests" src="https://github.com/ethanplusai/sellbird/actions/workflows/tests.yml/badge.svg"></a>
-  <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-244b62"></a>
-  <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-244b62?logo=python&logoColor=white">
-  <a href="https://sellbird.ai/harvey/"><img alt="Formerly Harvey" src="https://img.shields.io/badge/formerly-Harvey-8aa0ad"></a>
-</p>
+> **Based on [ethanplusai/sellbird](https://github.com/ethanplusai/sellbird) (AGPL-3.0).** Contributions, translations, and bug reports are welcome via [Issues](https://github.com/khalid84200/sellbird-windows/issues) and Pull Requests.
 
-<p align="center">
-  <a href="https://trendshift.io/repositories/303676?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-303676" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/303676" alt="ethanplusai%2Fsellbird | Trendshift" width="250" height="55"/></a>
-</p>
+## Windows Edition & Installer (EN / FR)
 
-> **[Harvey is now Sellbird.](https://sellbird.ai/harvey/)** Same project, same history, new name. Already running Harvey? Your setup carries over: see [Upgrading from Harvey](#upgrading-from-harvey).
-
-## Windows Edition & Installer
-
-This public fork adds native **Windows** packaging and **Antigravity** provider support on top of upstream [ethanplusai/sellbird](https://github.com/ethanplusai/sellbird):
-
-- **Windows Installer (`Sellbird-Setup-0.5.1.exe`)**: Download the latest installer from the [GitHub Releases](https://github.com/khalid84200/sellbird-windows/releases/latest) page (no Python required, installs per-user or system-wide with Start Menu & Desktop shortcuts, available in **French & English**).
-- **French & English UI**: Built-in **FR / EN** language switcher in the top bar (auto-detects French systems).
+- **Windows Installer (`Sellbird-Setup-0.5.1.exe`)**: Download the latest installer from [GitHub Releases](https://github.com/khalid84200/sellbird-windows/releases/latest) — no Python required, installs per-user or system-wide with Start Menu & Desktop shortcuts, available in **French & English**.
+- **French & English UI / Interface bilingue**: Built-in **FR / EN** switcher in the top bar (auto-detects French Windows systems).
 - **Native Windows Desktop App**: Runs Sellbird in a dedicated desktop window with system tray integration (`sellbird/desktop/win_app.py`).
-- **Antigravity Brain Provider**: Supports Antigravity alongside Claude and Codex (`sellbird/antigravity_provider.py`).
+- **Antigravity / Gemini Brain Provider**: Supports Google Antigravity / Gemini alongside Claude and Codex (`sellbird/antigravity_provider.py`).
 
 ### Building the Windows Installer from source
 
