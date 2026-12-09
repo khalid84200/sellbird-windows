@@ -15,7 +15,10 @@ def test_brain_config_accepts_antigravity():
 
 
 @pytest.mark.asyncio
-async def test_antigravity_preflight_succeeds(tmp_path):
+async def test_antigravity_preflight_succeeds(tmp_path, monkeypatch):
+    import sellbird.antigravity_provider as ag_mod
+
+    monkeypatch.setattr(ag_mod, "_import_genai", lambda: (object(), object()))
     state = StateManager(str(tmp_path / "sellbird.db"))
     await state.init_db()
     brain = Brain(state, BrainConfig(provider="antigravity"))
