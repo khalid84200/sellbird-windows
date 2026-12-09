@@ -33,7 +33,8 @@ It runs on your own machine, and by default nothing goes out until you approve i
 
 This public fork adds native **Windows** packaging and **Antigravity** provider support on top of upstream [ethanplusai/sellbird](https://github.com/ethanplusai/sellbird):
 
-- **Windows Installer (`Sellbird-Setup-0.5.0.exe`)**: Download the latest installer from the [GitHub Releases](https://github.com/khalid84200/sellbird-windows/releases/latest) page (no Python required, installs per-user or system-wide with Start Menu & Desktop shortcuts).
+- **Windows Installer (`Sellbird-Setup-0.5.1.exe`)**: Download the latest installer from the [GitHub Releases](https://github.com/khalid84200/sellbird-windows/releases/latest) page (no Python required, installs per-user or system-wide with Start Menu & Desktop shortcuts, available in **French & English**).
+- **French & English UI**: Built-in **FR / EN** language switcher in the top bar (auto-detects French systems).
 - **Native Windows Desktop App**: Runs Sellbird in a dedicated desktop window with system tray integration (`sellbird/desktop/win_app.py`).
 - **Antigravity Brain Provider**: Supports Antigravity alongside Claude and Codex (`sellbird/antigravity_provider.py`).
 
@@ -43,7 +44,7 @@ This public fork adds native **Windows** packaging and **Antigravity** provider 
 .\scripts\build_windows_installer.ps1
 ```
 
-Requires Python 3.11+ (`.venv` with PyInstaller) and [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install JRSoftware.InnoSetup`). Output is written to `installer\output\Sellbird-Setup-0.5.0.exe`.
+Requires Python 3.11+ (`.venv` with PyInstaller) and [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install JRSoftware.InnoSetup`). Output is written to `installer\output\Sellbird-Setup-0.5.1.exe`.
 
 **New releases, features and the roadmap go out first on X: [follow @sellbirdagent](https://x.com/sellbirdagent).**
 

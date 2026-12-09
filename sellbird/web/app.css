@@ -2081,3 +2081,4 @@ th.num .sortbtn { flex-direction: row-reverse; }
 @media (hover: hover) { .rail-more:hover { background: var(--hover); color: var(--fg); } }
 .rail-more:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 @container app (max-width: 480px) { .rail-more { padding-left: 52px; } }
+.tool-btn.lang-btn { font: 600 11.5px/1 var(--sans); letter-spacing: 0.04em; min-width: 34px; padding: 0 8px; }

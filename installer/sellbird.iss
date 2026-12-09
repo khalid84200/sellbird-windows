@@ -1,6 +1,6 @@
 ; Inno Setup script for Sellbird (Windows Antigravity Edition)
 #define MyAppName "Sellbird"
-#define MyAppVersion "0.5.0"
+#define MyAppVersion "0.5.1"
 #define MyAppPublisher "Sellbird Windows Antigravity Edition"
 #define MyAppURL "https://github.com/khalid84200/sellbird-windows"
 #define MyAppExeName "Sellbird.exe"
