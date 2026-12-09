@@ -123,7 +123,7 @@ def _run_js(names, call):
     if not node:
         pytest.skip("node is not installed")
     source = (Path(__file__).resolve().parent.parent / "sellbird" / "web" / "app.js").read_text(encoding="utf-8")
-    parts = ["const CHECK_SVG = '<svg></svg>';", "function goFix() {}"]
+    parts = ["const window = {};", "const CHECK_SVG = '<svg></svg>';", "function goFix() {}"]
     for name in names:
         match = re.search(r"^function " + name + r"\(.*?^}\n", source, re.S | re.M)
         assert match, name
@@ -155,8 +155,9 @@ def test_the_setup_rail_has_one_primary_button_and_every_step_a_way_to_it():
 
 
 def test_a_change_on_a_tiny_base_is_said_in_words_not_a_huge_percent():
-    small = _run_js(["num", "pctReads", "changeHtml"], "changeHtml(57, 3, 30)")
+    helpers = ["dashboardLocale", "num", "pctReads", "changeHtml"]
+    small = _run_js(helpers, "changeHtml(57, 3, 30)")
     assert "Up from 3 the 30 days before" in small and "%" not in small
-    big = _run_js(["num", "pctReads", "changeHtml"], "changeHtml(60, 50, 30)")
+    big = _run_js(helpers, "changeHtml(60, 50, 30)")
     assert "+20% vs the 30 days before" in big
-    assert "Down from 6" in _run_js(["num", "pctReads", "changeHtml"], "changeHtml(2, 6, 7)")    # a small base going down
+    assert "Down from 6" in _run_js(helpers, "changeHtml(2, 6, 7)")    # a small base going down
