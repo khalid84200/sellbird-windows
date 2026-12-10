@@ -1,7 +1,5 @@
-# Test matrix. No secrets, no credentials, no network services: the Codex
-# tests use a scripted CLI or localhost mocks. The Codex provider supports
-# macOS and Linux only; on Windows the suite covers Claude and checks that
-# Codex is refused (Codex-only test modules skip themselves there).
+# Tests use synthetic credentials and local services. The Windows 3.12 job
+# also requires the French and English dashboard tests to run in Chromium.
 name: tests
 
 on:
@@ -32,6 +30,18 @@ jobs:
         run: python -m pip install -e ".[dev]" "setuptools>=68" wheel
       - name: Unit, integration, end-to-end and soak tests
         run: python -m pytest -q
+      - name: Required French and English dashboard browser tests
+        if: runner.os == 'Windows' && matrix.python == '3.12'
+        shell: pwsh
+        run: |
+          python -m playwright install chromium
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pytest -q tests/test_dashboard_i18n.py --junitxml="$env:RUNNER_TEMP/dashboard-i18n.xml"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          [xml]$report = Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/dashboard-i18n.xml"
+          if (@($report.SelectNodes('//testcase')).Count -eq 0 -or $report.SelectSingleNode('//testcase/skipped')) {
+            throw 'Every required dashboard localization test must run in Chromium.'
+          }
       - name: Installed wheel (scripted Codex CLI on PATH)
         if: runner.os != 'Windows'
         env:

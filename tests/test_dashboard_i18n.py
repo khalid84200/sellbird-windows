@@ -5,6 +5,8 @@ from urllib.parse import urlsplit
 
 import pytest
 
+from sellbird.integrations.smtp_mail import imap_problem
+from sellbird.sending_mode import held_message
 from tests.test_card_host import browser  # noqa: F401
 
 WEB = Path(__file__).resolve().parents[1] / "sellbird" / "web"
@@ -82,6 +84,73 @@ def test_calendar_refreshes_its_language_without_reloading(dashboard_page):
     expect(page.locator("#calendar .answer")).to_contain_text("No meetings this week")
     expect(page.get_by_role("button", name="Week", exact=True)).to_be_visible()
     assert page.locator(".cal-title").inner_text() != title
+
+
+@pytest.mark.parametrize(
+    ("reason", "waiting", "expected_reason", "app_password"),
+    [
+        pytest.param(
+            imap_problem("prospection+fr@example.test", Exception(b"Application-specific password required")),
+            1,
+            "La connexion IMAP pour prospection+fr@example.test exige un mot de passe d’application.",
+            True,
+            id="app-password",
+        ),
+        pytest.param(
+            imap_problem("", Exception("AUTHENTICATIONFAILED")),
+            2,
+            "La connexion IMAP a été refusée. Les identifiants sont incorrects.",
+            True,
+            id="invalid-credentials",
+        ),
+        pytest.param(
+            imap_problem("", Exception("Server error.\n[UNAVAILABLE]  inbox <example.test>")),
+            0,
+            "Impossible de lire la boîte mail via IMAP (Server error.\n[UNAVAILABLE]  inbox <example.test>).",
+            False,
+            id="read-error",
+        ),
+        pytest.param(
+            "IMAP search for new mail failed (NO).",
+            3,
+            "La recherche de nouveaux e-mails via IMAP a échoué (NO).",
+            False,
+            id="search-failed",
+        ),
+    ],
+)
+def test_today_translates_imap_hold_and_restores_english(dashboard_page, reason, waiting, expected_reason, app_password):
+    from playwright.sync_api import expect
+
+    page = dashboard_page
+    title, detail = held_message({"reason": reason, "since": "2026-12-10T15:03:24+00:00"}, waiting)
+    page.route(f"{ORIGIN}/api/today", lambda route: route.fulfill(json={"items": [{
+        "key": "sends-held", "tone": "bad", "title": title, "detail": detail, "action": "Open the log",
+        "tab": "controls",
+    }]}))
+    page.goto(f"{ORIGIN}/#today")
+
+    queue = page.locator("#today-queue")
+    expect(queue.locator(".t")).to_have_text("Envois suspendus car Sellbird ne peut pas lire votre boîte mail")
+    expect(queue.get_by_role("button", name="Ouvrir le journal")).to_be_visible()
+    translated = queue.locator(".s").text_content()
+    assert translated.startswith(expected_reason + " ")
+    if app_password:
+        assert "Configuration → Envoi et clés API → Boîte mail SMTP + IMAP" in translated
+        assert "Configuration → Boîtes mail → Ajouter une boîte mail" in translated
+        assert "sellbird inboxes connect" in translated
+    else:
+        assert "Si le problème persiste, consultez le journal." in translated
+    assert ("1 e-mail est en attente." if waiting == 1 else f"{waiting} e-mails sont en attente.") in translated
+    assert translated.endswith(
+        "Sellbird lit d’abord les réponses pour annuler toute relance après une désinscription. "
+        "Envois suspendus depuis le 2026-12-10 15:03 UTC."
+    )
+
+    page.locator("#lang-toggle").click()
+    expect(queue.locator(".t")).to_have_text(title)
+    expect(queue.get_by_role("button", name="Open the log")).to_be_visible()
+    assert queue.locator(".s").text_content() == detail
 
 
 def test_french_gemini_form_tests_then_saves_without_disclosing_the_key(dashboard_page):

@@ -7,6 +7,26 @@ function sellbirdFrTodaySuffix(suffix) {
     .replace(/^ (\d+) (thing needs|things need) you\.$/, (_, count) => ' ' + count + (count === '1' ? ' action demande' : ' actions demandent') + ' votre intervention.');
 }
 
+function sellbirdFrImapHold(message, reason, fix, count, since) {
+  const account = mailbox => 'La connexion IMAP' + (mailbox ? ' pour ' + mailbox : '');
+  const translatedReason = reason
+    .replace(/^IMAP login(?: for (.+))? needs an app password: the mail provider refused the account password\. Create an app password and reconnect this inbox with it$/, (_, mailbox) =>
+      account(mailbox) + ' exige un mot de passe d’application. Le fournisseur de messagerie a refusé le mot de passe du compte')
+    .replace(/^IMAP login(?: for (.+))? was refused \(invalid credentials\)\. Reconnect this inbox with a working password$/, (_, mailbox) =>
+      account(mailbox) + ' a été refusée. Les identifiants sont incorrects')
+    .replace(/^Couldn't read the inbox over IMAP:(?: (.*))?$/s, (_, error) =>
+      'Impossible de lire la boîte mail via IMAP' + (error ? ' (' + error + ')' : ''))
+    .replace(/^IMAP search for new mail failed \((.*)\)$/s, 'La recherche de nouveaux e-mails via IMAP a échoué ($1)');
+  if (translatedReason === reason) return message;
+
+  const action = fix.startsWith('Make an app password')
+    ? 'Créez un mot de passe d’application chez votre fournisseur. Pour la boîte principale, actualisez le mot de passe dans Configuration → Envoi et clés API → Boîte mail SMTP + IMAP. Pour connecter une boîte supplémentaire, utilisez Configuration → Boîtes mail → Ajouter une boîte mail ou la commande « sellbird inboxes connect ». Si Sellbird ne doit plus lire une boîte supplémentaire, vous pouvez la retirer dans Boîtes mail.'
+    : 'Sellbird réessaie à chaque cycle. Si le problème persiste, consultez le journal.';
+  const waiting = count + (count === '1' ? ' e-mail est en attente.' : ' e-mails sont en attente.');
+  return translatedReason + '. ' + action + ' ' + waiting +
+    ' Sellbird lit d’abord les réponses pour annuler toute relance après une désinscription. Envois suspendus depuis le ' + since + ' UTC.';
+}
+
 window.sellbirdFrCore = {
   exact: {
     // Sign-in, navigation and accessibility.
@@ -531,6 +551,7 @@ window.sellbirdFrCore = {
     'Search for businesses to get started.': 'Recherchez des entreprises pour commencer.',
     'Search more cities or industries to get more leads.': 'Étendez la recherche à d’autres villes ou secteurs pour trouver plus de prospects.',
     'Open the log': 'Ouvrir le journal',
+    "Sellbird isn't sending: it couldn't read your inbox": 'Envois suspendus car Sellbird ne peut pas lire votre boîte mail',
     "It can't be used right now. Replies and queued emails are untouched; Sellbird resumes once it's fixed. sellbird status --check says what's wrong.": 'Le moteur est momentanément indisponible. Les réponses et les e-mails en file d’attente sont conservés. Sellbird reprend une fois le problème résolu. Exécutez « sellbird status --check » pour le diagnostiquer.',
     "Sellbird isn't writing emails: your email rules can't be used": 'Sellbird ne rédige plus d’e-mails car vos règles de rédaction ne peuvent pas être appliquées',
     'Review and resume': 'Examiner puis reprendre',
@@ -641,6 +662,7 @@ window.sellbirdFrCore = {
     [/^You took Sellbird out of (.+)$/, 'Vous avez déconnecté Sellbird de $1'],
     [/^You connected Sellbird to (.+)$/, 'Vous avez connecté Sellbird à $1'],
     [/^(\d+) need you$/, '$1 à traiter'],
+    [/^((?:IMAP login|Couldn't read the inbox over IMAP:|IMAP search for new mail failed).*?)\. (Make an app password for that inbox and connect it again \(`sellbird inboxes connect`\), or remove the inbox if Sellbird shouldn't read it\.|Sellbird tries again every cycle; if this lasts, check the log\.) (\d+) (?:email is|emails are) waiting: replies are read first, so an opt-out stops its follow-up before anything goes\. Held since (.+) UTC\.$/s, sellbirdFrImapHold],
     [/^(\d+) (email is|emails are) waiting for your OK\.$/, (_, count) => count + (count === '1' ? ' e-mail attend' : ' e-mails attendent') + ' votre validation.'],
     [/^(\d+) (thing needs|things need) you\.$/, (_, count) => count + (count === '1' ? ' action demande' : ' actions demandent') + ' votre intervention.'],
     [/^(\d+)m ago$/, 'il y a $1 min'],
