@@ -16,6 +16,10 @@ BRANCH_PREFIX = "codex/upstream-sync/"
 CONFLICT_LABEL = "upstream-sync-conflict"
 ISSUE_MARKER = "<!-- sellbird-upstream-conflict -->"
 SHA = re.compile(r"[0-9a-f]{40}")
+GIT_IDENTITY = (
+    "-c", "user.name=github-actions[bot]",
+    "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+)
 
 
 def git(*args: str, check: bool = True):
@@ -108,7 +112,7 @@ def record_conflict(windows: str, upstream: str, conflicts: list[str], run_url: 
 
 def merge_candidate(windows: str, upstream: str) -> list[str]:
     git("switch", "--detach", windows)
-    merge = git("merge", "--no-ff", "--no-commit", upstream, check=False)
+    merge = git(*GIT_IDENTITY, "merge", "--no-ff", "--no-commit", upstream, check=False)
     if merge.stdout:
         print(merge.stdout, flush=True)
     if merge.returncode == 0:
@@ -170,9 +174,7 @@ def sync(windows: str, upstream: str, *, write: bool, run_url: str) -> None:
             raise RuntimeError("A synchronization branch exists with a different base or upstream commit.")
         git("merge", "--abort")
     else:
-        git("-c", "user.name=github-actions[bot]", "-c",
-            "user.email=41898282+github-actions[bot]@users.noreply.github.com", "commit",
-            "-m", f"Merge official Sellbird {upstream[:12]}")
+        git(*GIT_IDENTITY, "commit", "-m", f"Merge official Sellbird {upstream[:12]}")
         candidate = sha("HEAD")
         if not ancestor(upstream, candidate):
             raise RuntimeError("The merge candidate lost the official commit.")
