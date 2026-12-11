@@ -57,6 +57,13 @@ $setuptools = Select-String '^setuptools==' requirements-windows-build.txt | Sel
 
 Use Python 3.12.10 x64 and Inno Setup 6.7.3 to match the Windows build workflow. The script downloads and verifies the required Windows Codex CLI and its notices. Find the generated installer in `installer\output\`, with the version from `installer/sellbird.iss` in its filename. [Inno Setup](https://jrsoftware.org/isinfo.php)
 
+### Maintaining the Windows edition
+
+- In GitHub Actions, run **Synchronize official Sellbird** in **preview** mode to check the current merge without writing a branch or issue. **Sync** mode updates a single conflict issue or opens a draft pull request. Review the French translation report and wait for the test matrix before merging with **Create a merge commit**.
+- Run **Build and qualify Sellbird Windows** on `main` with the full Windows merge SHA and the official Sellbird SHA. The next workflow tests the same Setup in an interactive Windows session and attaches it to a release draft. Use the build run ID to retry **Qualify desktop and prepare Windows release draft** with the same installer.
+- After the pilot and retry checks, set the repository Actions variable `SELLBIRD_WEEKLY_SYNC` to `true` to enable synchronization on Mondays at 08:17 UTC. Keep the default workflow token read-only and enable GitHub Actions pull request creation on the fork. A workflow opened by the Actions bot can require a maintainer to approve its tests.
+
+
 **New releases, features and the roadmap go out first on X: [follow @sellbirdagent](https://x.com/sellbirdagent).**
 
 Coming soon: a hosted version of Sellbird, at sellbird.ai.

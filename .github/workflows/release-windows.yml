@@ -1,0 +1,89 @@
+name: Qualify desktop and prepare Windows release draft
+
+on:
+  workflow_run:
+    workflows: [Build and qualify Sellbird Windows]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: ID of a successful Windows installer build on main
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: sellbird-windows-release-draft
+  cancel-in-progress: false
+
+env:
+  BUILD_RUN: ${{ github.event.workflow_run.id || inputs.build_run }}
+
+jobs:
+  qualify-desktop:
+    if: >-
+      github.repository == 'khalid84200/sellbird-windows' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: windows-latest
+    timeout-minutes: 20
+    outputs:
+      desktop_sha256: ${{ steps.candidate.outputs.sha256 }}
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+      - name: Download and verify the successful build artifact
+        id: candidate
+        shell: pwsh
+        run: ./scripts/get_windows_candidate.ps1 -RunId $env:BUILD_RUN -Directory (Join-Path $env:RUNNER_TEMP 'verified-windows-setup')
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Test Windows cooperative close, engine refusal, and relaunch
+        shell: pwsh
+        run: ./scripts/test_windows_candidate_desktop.ps1 -Artifact $env:ARTIFACT -WorkDirectory (Join-Path $env:RUNNER_TEMP 'sellbird-desktop')
+        env:
+          ARTIFACT: ${{ steps.candidate.outputs.artifact }}
+      - name: Retain desktop installer logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sellbird-desktop-installer-logs
+          path: ${{ runner.temp }}/sellbird-desktop/*.log
+          if-no-files-found: ignore
+
+  draft-release:
+    needs: qualify-desktop
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download and verify the same installer again
+        id: candidate
+        shell: pwsh
+        run: ./scripts/get_windows_candidate.ps1 -RunId $env:BUILD_RUN -Directory (Join-Path $env:RUNNER_TEMP 'verified-windows-setup')
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Attach the verified Setup to a draft
+        shell: pwsh
+        run: ./scripts/publish_windows_draft.ps1 -Artifact $env:ARTIFACT -DesktopSha256 $env:DESKTOP_SHA256
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ steps.candidate.outputs.artifact }}
+          DESKTOP_SHA256: ${{ needs.qualify-desktop.outputs.desktop_sha256 }}

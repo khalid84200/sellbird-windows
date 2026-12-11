@@ -1,0 +1,59 @@
+name: Synchronize official Sellbird
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Preview the merge or update the draft pull request or conflict issue
+        type: choice
+        options: [preview, sync]
+        default: preview
+  schedule:
+    - cron: '17 8 * * 1'
+
+permissions: {}
+
+concurrency:
+  group: sellbird-upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  preview:
+    if: >-
+      github.repository == 'khalid84200/sellbird-windows' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' && inputs.mode == 'preview'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Preview the upstream merge
+        run: python scripts/sync_upstream.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  synchronize:
+    if: >-
+      github.repository == 'khalid84200/sellbird-windows' && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.mode == 'sync') ||
+       (github.event_name == 'schedule' && vars.SELLBIRD_WEEKLY_SYNC == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Synchronize without merging or publishing
+        run: python scripts/sync_upstream.py --write
+        env:
+          GH_TOKEN: ${{ github.token }}
