@@ -47,7 +47,9 @@ It runs locally on your Windows PC, and by default nothing goes out until you ap
 
 ```powershell
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --no-deps -r requirements-windows-build.txt
+$setuptools = Select-String '^setuptools==' requirements-windows-build.txt | Select-Object -ExpandProperty Line
+.\.venv\Scripts\python.exe -m pip install --no-deps --only-binary=:all: $setuptools
+.\.venv\Scripts\python.exe -m pip install --no-build-isolation --no-deps -r requirements-windows-build.txt
 .\.venv\Scripts\python.exe -m pip install --no-build-isolation --no-deps -e .
 .\.venv\Scripts\python.exe -m pip check
 .\scripts\build_windows_installer.ps1
