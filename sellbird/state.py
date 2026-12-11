@@ -31,6 +31,7 @@ DB_PATH = PROJECT_ROOT / "data" / "sellbird.db"
 # How long (seconds) a connection waits on a locked database before failing.
 from sellbird import deals  # noqa: E402
 from sellbird import storage  # noqa: E402
+from sellbird.sqlite_migrations import migrate_sqlite  # noqa: E402
 from sellbird.storage import BUSY_TIMEOUT_SECONDS  # noqa: E402,F401 (re-exported)
 
 # Email statuses the Writer drafts for. Shared with the heartbeat so it only
@@ -679,10 +680,6 @@ MIGRATIONS: list[str] = [
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, approved_at TIMESTAMP, posted_at TIMESTAMP);
     CREATE INDEX IF NOT EXISTS idx_social_posts_status ON social_posts(status, created_at);
     """,
-    # ── v24: track Antigravity brain calls separately in usage_log ──
-    """
-    ALTER TABLE usage_log ADD COLUMN antigravity_calls INTEGER DEFAULT 0;
-    """,
 ]
 
 # The deal on a person (set_deal) and the agent's request log.
@@ -751,19 +748,11 @@ class StateManager:
             return
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         async with self._connect() as db:
+            await migrate_sqlite(db, self.db_path, MIGRATIONS)
             # WAL is persistent in the DB file: readers (dashboard) never
             # block the writer (agent) and vice versa.
-            await db.execute("PRAGMA journal_mode=WAL")
-            await db.execute("PRAGMA synchronous=NORMAL")
-
-            async with db.execute("PRAGMA user_version") as cursor:
-                (version,) = await cursor.fetchone()
-
-            for target, script in enumerate(MIGRATIONS, start=1):
-                if version < target:
-                    await db.executescript(script)
-                    await db.execute(f"PRAGMA user_version = {target}")
-                    await db.commit()
+            async with db.execute("PRAGMA journal_mode=WAL") as cursor:
+                await cursor.fetchone()
 
     # ── Companies ──
 
@@ -3657,6 +3646,9 @@ class StateManager:
             "active_campaigns": active_campaigns,
             # The kill switch: native sending stages nothing while it's set.
             "sending_paused": bool(await self.get_setting("sending_paused")),
+            # Sending held because replies couldn't all be read: drafts can't
+            # deploy, so they mustn't win the cycle over finding people.
+            "sends_held": bool(await self.current_sends_held()),
             "open_conversations": open_conversations,
             "auto_reply_handoffs": auto_reply_handoffs,
             "usage_today": usage_today,  # Claude calls (kept for compatibility)

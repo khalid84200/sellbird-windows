@@ -47,11 +47,15 @@ It runs locally on your Windows PC, and by default nothing goes out until you ap
 
 ```powershell
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e . PyInstaller==6.22.3 pywebview==6.2.1 pywin32==312 google-genai==3.7.0
+$setuptools = Select-String '^setuptools==' requirements-windows-build.txt | Select-Object -ExpandProperty Line
+.\.venv\Scripts\python.exe -m pip install --no-deps --only-binary=:all: $setuptools
+.\.venv\Scripts\python.exe -m pip install --no-build-isolation --no-deps -r requirements-windows-build.txt
+.\.venv\Scripts\python.exe -m pip install --no-build-isolation --no-deps -e .
+.\.venv\Scripts\python.exe -m pip check
 .\scripts\build_windows_installer.ps1
 ```
 
-The 0.5.7 installer was built with Python 3.12.10 and Inno Setup 6.7.3. The script downloads and verifies the required Windows Codex CLI and its notices. Find the generated installer in `installer\output\`, with the version from `installer/sellbird.iss` in its filename. [Inno Setup](https://jrsoftware.org/isinfo.php)
+Use Python 3.12.10 x64 and Inno Setup 6.7.3 to match the Windows build workflow. The script downloads and verifies the required Windows Codex CLI and its notices. Find the generated installer in `installer\output\`, with the version from `installer/sellbird.iss` in its filename. [Inno Setup](https://jrsoftware.org/isinfo.php)
 
 **New releases, features and the roadmap go out first on X: [follow @sellbirdagent](https://x.com/sellbirdagent).**
 

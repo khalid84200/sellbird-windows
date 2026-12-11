@@ -1,0 +1,197 @@
+name: Build and qualify Sellbird Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full SHA of the reviewed Windows commit on main
+        required: true
+        type: string
+      upstream_sha:
+        description: Full SHA of the official Sellbird commit included in the build
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  windows-setup:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      UPSTREAM_SHA: ${{ inputs.upstream_sha }}
+      PYTHON_VERSION: '3.12.10'
+      INNO_VERSION: '6.7.3'
+      INNO_SHA256: 9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732
+
+    steps:
+      - name: Require a dispatch from Windows main
+        run: |
+          if ($env:GITHUB_REPOSITORY -ne 'khalid84200/sellbird-windows' -or $env:GITHUB_REF -ne 'refs/heads/main') {
+            throw 'Dispatch this workflow from main of the public Sellbird Windows repository.'
+          }
+          if ($env:SOURCE_SHA -notmatch '^[0-9a-f]{40}$' -or $env:UPSTREAM_SHA -notmatch '^[0-9a-f]{40}$') {
+            throw 'Both commit IDs must be full Git SHAs.'
+          }
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify the Windows and upstream commits
+        id: source
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $mainHistory = git rev-list --first-parent HEAD
+          if ($LASTEXITCODE -ne 0 -or $env:SOURCE_SHA -notin $mainHistory) {
+            throw 'The requested Windows commit is not on the first-parent history of main.'
+          }
+          git fetch --no-tags https://github.com/ethanplusai/sellbird.git refs/heads/main
+          if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the official Sellbird main branch.' }
+          git merge-base --is-ancestor $env:UPSTREAM_SHA FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'The requested upstream commit is not on official main.' }
+          git merge-base --is-ancestor $env:UPSTREAM_SHA $env:SOURCE_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'The official commit is missing from the Windows build history.' }
+          git switch --detach $env:SOURCE_SHA
+          if ($LASTEXITCODE -ne 0 -or (git rev-parse HEAD) -ine $env:SOURCE_SHA) {
+            throw 'Could not check out the verified source commit.'
+          }
+
+          $iss = Get-Content -LiteralPath 'installer/sellbird.iss' -Raw
+          if ($iss -notmatch '(?m)^#define MyAppVersion "(\d+\.\d+\.\d+)"\r?$') {
+            throw 'Expected a three-part Setup version in installer/sellbird.iss.'
+          }
+          $version = $Matches[1]
+          if ([version]$version -le [version]'0.5.7') { throw 'The candidate must be newer than the pilot baseline.' }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "name=Sellbird-Windows-$version-$($env:SOURCE_SHA.Substring(0, 12))" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          architecture: x64
+
+      - name: Install the locked build dependencies and test Windows behavior
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m venv .venv
+          if ($LASTEXITCODE -ne 0) { throw 'Could not create the build environment.' }
+          $python = '.\.venv\Scripts\python.exe'
+          # Bootstrap the locked backend before building any source-only dependency.
+          $setuptools = Select-String '^setuptools==' requirements-windows-build.txt | Select-Object -ExpandProperty Line
+          & $python -m pip install --no-deps --only-binary=:all: $setuptools
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install the locked build backend.' }
+          & $python -m pip install --no-build-isolation --no-deps -r requirements-windows-build.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install the locked dependencies.' }
+          & $python -m pip install --no-build-isolation --no-deps -e .
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install the verified Sellbird source.' }
+          & $python -m pip check
+          if ($LASTEXITCODE -ne 0) { throw 'The dependency lock is incompatible with the build.' }
+          & $python -m pytest -q tests/test_codex_windows.py tests/test_dashboard_gemini.py tests/test_windows_update.py
+          if ($LASTEXITCODE -ne 0) { throw 'Windows packaging prerequisite tests failed.' }
+
+      - name: Compile one Setup and verify its product version and checksum
+        id: compile
+        env:
+          SETUP_VERSION: ${{ steps.source.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'sellbird-windows-build')).FullName
+          $inno = Join-Path $work "innosetup-$env:INNO_VERSION.exe"
+          $innoTag = $env:INNO_VERSION.Replace('.', '_')
+          $innoUrl = "https://github.com/jrsoftware/issrc/releases/download/is-$innoTag/innosetup-$env:INNO_VERSION.exe"
+          Invoke-WebRequest -Uri $innoUrl -OutFile $inno -TimeoutSec 120
+          if ((Get-FileHash -LiteralPath $inno).Hash -ine $env:INNO_SHA256) {
+            throw 'Inno Setup checksum mismatch.'
+          }
+          $innoDirectory = Join-Path $work 'inno'
+          $innoFlags = @('/CURRENTUSER', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/DIR="' + $innoDirectory + '"'))
+          $installInno = Start-Process -FilePath $inno -ArgumentList $innoFlags -WindowStyle Hidden -Wait -PassThru
+          if ($installInno.ExitCode -ne 0) { throw "Inno Setup exited with $($installInno.ExitCode)." }
+          $compiler = Join-Path $innoDirectory 'ISCC.exe'
+          $compilerDigest = (Get-FileHash -LiteralPath $compiler).Hash.ToLowerInvariant()
+
+          & .\scripts\build_windows_exe.ps1
+          & $compiler '/Qp' 'installer/sellbird.iss'
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed.' }
+          $files = @(Get-ChildItem -LiteralPath 'installer/output' -Filter '*.exe' -File)
+          $version = $env:SETUP_VERSION
+          if ($files.Count -ne 1 -or $files[0].Name -ne "Sellbird-Setup-$version.exe" -or
+              $files[0].VersionInfo.ProductVersion.Trim() -ne $version) {
+            throw 'The Setup filename or PE product version does not match the installer definition.'
+          }
+          $file = $files[0]
+          $digest = (Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant()
+          $python = '.\.venv\Scripts\python.exe'
+          $pythonInfo = & $python -c "import hashlib, importlib.metadata as m, json, pathlib, platform, sys; print(json.dumps({'version': platform.python_version(), 'architecture': platform.machine(), 'sha256': hashlib.file_digest(pathlib.Path(sys._base_executable).open('rb'), 'sha256').hexdigest(), **{n: m.version(n) for n in ('pip', 'setuptools', 'pyinstaller', 'pyinstaller-hooks-contrib')}}))"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not identify the Python build tools.' }
+
+          $metadata = [ordered]@{
+            tag = "v$version-windows"
+            product_version = $version
+            setup = $file.Name
+            size = $file.Length
+            sha256 = $digest
+            windows_commit = (git rev-parse HEAD)
+            upstream_commit = (git rev-parse $env:UPSTREAM_SHA)
+            build_workflow_commit = $env:GITHUB_SHA
+            workflow_run = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/attempts/$env:GITHUB_RUN_ATTEMPT"
+            python = ($pythonInfo | ConvertFrom-Json)
+            inno = @{ version = $env:INNO_VERSION; url = $innoUrl; setup_sha256 = $env:INNO_SHA256; compiler_sha256 = $compilerDigest }
+            sellbird_exe_sha256 = (Get-FileHash -LiteralPath 'dist/Sellbird/Sellbird.exe').Hash.ToLowerInvariant()
+            codex_assets = (Get-Content -LiteralPath 'scripts/windows_codex_assets.json' -Raw | ConvertFrom-Json)
+            dependencies_lock_sha256 = (Get-FileHash -LiteralPath 'requirements-windows-build.txt').Hash.ToLowerInvariant()
+          }
+          $metadata | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $work 'build.json') -Encoding utf8
+          "work=$work" >> $env:GITHUB_OUTPUT
+          "setup=$($file.FullName)" >> $env:GITHUB_OUTPUT
+
+      - name: Test the same Setup in a clean installation and a 0.5.7 upgrade
+        env:
+          BUILD_WORK: ${{ steps.compile.outputs.work }}
+          CANDIDATE_SETUP: ${{ steps.compile.outputs.setup }}
+          SETUP_VERSION: ${{ steps.source.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $recipe = & .\scripts\build_windows_qualify.ps1 -Candidate $env:CANDIDATE_SETUP -Version $env:SETUP_VERSION -WorkDirectory $env:BUILD_WORK
+          $report = Get-Content -LiteralPath (Join-Path $env:BUILD_WORK 'build.json') -Raw | ConvertFrom-Json -AsHashtable
+          $file = Get-Item -LiteralPath $env:CANDIDATE_SETUP
+          if ($file.Length -ne $report.size -or (Get-FileHash -LiteralPath $file.FullName).Hash -ine $report.sha256) {
+            throw 'Setup changed during installation qualification.'
+          }
+          $package = (New-Item -ItemType Directory 'verified-windows-setup').FullName
+          $copy = Join-Path $package $file.Name
+          Copy-Item -LiteralPath $file.FullName -Destination $copy
+          if ((Get-FileHash -LiteralPath $copy).Hash -ine $report.sha256) { throw 'The artifact copy differs from the tested Setup.' }
+          Copy-Item -LiteralPath 'requirements-windows-build.txt' -Destination $package
+          "$($report.sha256)  $($report.setup)" | Set-Content -LiteralPath (Join-Path $package 'SHA256SUMS.txt') -Encoding ascii
+          $report.qualification = $recipe
+          $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $package 'build.json') -Encoding utf8
+          @(
+            "Setup $($file.Name) with SHA-256 $($report.sha256)."
+            "Clean install and upgrade from $($recipe.baseline_setup) passed."
+            'The interactive Windows desktop recipe remains pending.'
+          ) >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Keep the qualified Setup for manual review
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.source.outputs.name }}
+          path: verified-windows-setup/
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Keep installer diagnostics on failure
+        if: failure() && steps.compile.outputs.work != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer-diagnostics
+          path: ${{ steps.compile.outputs.work }}/*.log
+          if-no-files-found: ignore
