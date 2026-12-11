@@ -81,6 +81,10 @@ def test_preview_draft_retry_and_human_commit_are_preserved(repository):
     path, base, windows, github = repository
     git("switch", "--detach", base)
     upstream = commit(path / "upstream.txt", "upstream\n", "Official version")
+    # A new hosted runner has no identity configured, even for merge --no-commit.
+    git("config", "user.useConfigOnly", "true")
+    git("config", "--unset", "user.name")
+    git("config", "--unset", "user.email")
     sync.sync(windows, upstream, write=False, run_url="https://example.test/preview")
     assert not github.prs
     assert not git("ls-remote", "origin", f"refs/heads/{sync.BRANCH_PREFIX}{upstream}")
@@ -95,6 +99,8 @@ def test_preview_draft_retry_and_human_commit_are_preserved(repository):
     run(windows, upstream, run_id=2)
     assert len(github.prs) == 1
 
+    git("config", "user.name", "Sellbird Test")
+    git("config", "user.email", "test@example.test")
     git("switch", "--detach", original)
     edited = commit(path / "upstream.txt", "human correction\n", "Review correction")
     git("push", "origin", f"{edited}:refs/heads/{branch}")
