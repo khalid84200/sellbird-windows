@@ -23,8 +23,7 @@ function Get-Draft {
 
 $release = Get-Draft
 if (-not $release) {
-    $notes = Join-Path $env:RUNNER_TEMP 'sellbird-release-notes.md'
-    @(
+    $notes = @(
         'Windows installer verified in a clean install, an upgrade from 0.5.7, and an interactive Windows session.'
         ''
         "- Windows commit: $($report.windows_commit)"
@@ -32,11 +31,18 @@ if (-not $release) {
         "- Installer SHA-256: $DesktopSha256"
         "- Build and automated recipe: $($report.workflow_run)"
         "- Desktop qualification: https://github.com/$repo/actions/runs/$env:GITHUB_RUN_ID"
-    ) | Set-Content -LiteralPath $notes -Encoding utf8
-    gh release create $tag --repo $repo --target $report.windows_commit --draft --title "Sellbird Windows $($report.product_version)" --notes-file $notes
-    $release = Get-Draft
+    ) -join "`n"
+    $payload = @{
+        tag_name = $tag
+        target_commitish = $report.windows_commit
+        draft = $true
+        name = "Sellbird Windows $($report.product_version)"
+        body = $notes
+    } | ConvertTo-Json -Compress
+    # Use the response immediately. A newly created draft may not yet appear in the list.
+    $release = $payload | gh api --method POST "repos/$repo/releases" --input - | ConvertFrom-Json
 }
-if (-not $release.draft -or $release.target_commitish -ne $report.windows_commit) {
+if (-not $release.id -or -not $release.draft -or $release.tag_name -ne $tag -or $release.target_commitish -ne $report.windows_commit) {
     throw 'The tag is already published or the draft points to a different commit.'
 }
 
@@ -49,7 +55,7 @@ if ($asset.Count -eq 1 -and $asset[0].state -eq 'starter' -and $asset[0].size -e
 }
 if ($asset.Count -eq 0) { gh release upload $tag $setup --repo $repo }
 
-$release = Get-Draft
+$release = gh api "repos/$repo/releases/$($release.id)" | ConvertFrom-Json
 $verified = @($release.assets | Where-Object name -eq $report.setup)
 if (-not $release.draft -or $verified.Count -ne 1 -or $verified[0].state -ne 'uploaded' -or
     $verified[0].size -ne $report.size -or $verified[0].digest -ine "sha256:$DesktopSha256") {
