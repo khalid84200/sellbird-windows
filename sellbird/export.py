@@ -33,6 +33,7 @@ async def collect_prospects(
     statuses: list[str] | None = None,
     include_all: bool = False,
     config=None,
+    *, prospect_ids: list[str] | None = None,
 ) -> list[dict]:
     """Fetch prospects matching the filters as export-ready dicts.
 
@@ -63,6 +64,13 @@ async def collect_prospects(
             placeholders = ",".join("?" for _ in statuses)
             where.append(f"status IN ({placeholders})")
             params.extend(statuses)
+
+    if prospect_ids is not None:
+        if not prospect_ids:
+            return []
+        placeholders = ",".join("?" for _ in prospect_ids)
+        where.append(f"id IN ({placeholders})")
+        params.extend(prospect_ids)
 
     sql = "SELECT * FROM prospects"
     if where:
@@ -135,6 +143,7 @@ async def export_prospects_csv(
     statuses: list[str] | None = None,
     include_all: bool = False,
     config=None,
+    *, prospect_ids: list[str] | None = None,
 ) -> tuple[int, str]:
     """Export prospects to CSV. Returns (row_count, csv_text).
 
@@ -147,6 +156,7 @@ async def export_prospects_csv(
         statuses=statuses,
         include_all=include_all,
         config=config,
+        prospect_ids=prospect_ids,
     )
     text = to_csv(rows)
     if out_path:

@@ -46,6 +46,7 @@ def test_who_did_it_comes_from_the_record(client, monkeypatch):  # noqa: F811
     _sql(db, "INSERT INTO agent_requests (method, path, status, created_at) VALUES ('GET', '/api/today', 200, ?)",
          (_ts(0),))
     monkeypatch.setattr(dash, "_check_sellbird_pid", lambda: None)
+    monkeypatch.setattr(dash, "_active_provider", lambda: "codex")
 
     r = client.get("/api/agent/report").json()
     kinds = [(e["who"], e["action_type"]) for e in r["log"]]
@@ -69,6 +70,7 @@ def test_the_day_counts_and_the_chip(client, monkeypatch):  # noqa: F811
     _sql(db, "INSERT INTO outbox (id, status, created_at) VALUES ('o1', 'pending_review', ?)", (_ts(5),))
     _sql(db, "INSERT INTO outbox (id, status, created_at, sent_at) VALUES ('o2', 'sent', ?, ?)", (_ts(90), _ts(30)))
     monkeypatch.setattr(dash, "_check_sellbird_pid", lambda: None)
+    monkeypatch.setattr(dash, "_active_provider", lambda: "codex")
 
     r = client.get("/api/agent/report").json()
     assert r["day"] == {"found": 3, "written": 2, "sent": 1, "pending": 1}
@@ -91,3 +93,32 @@ def test_the_name_follows_the_brain(client, monkeypatch, tmp_path):  # noqa: F81
         assert client.get("/api/agent/report").json()["name"] == name
     cfg.write_text("not: [valid", encoding="utf-8")
     assert client.get("/api/agent/report").json()["name"] == "Your agent"
+    cfg.write_text(yaml.safe_dump({**base, "brain": {"provider": "antigravity", "enabled": False}}), encoding="utf-8")
+    off_report = client.get("/api/agent/report").json()
+    assert off_report["ai_enabled"] is False
+    assert off_report["configured_provider"] == "antigravity"
+    assert off_report["chip"] == "ai_off"
+    assert off_report["name"] == "No AI"
+
+
+def test_mailbox_registration_is_not_a_verified_read(client, monkeypatch):
+    monkeypatch.setattr(dash, "_events_config", lambda: None)
+    asyncio.run(StateManager(str(client.db_path)).init_db())
+    for idx, (state, address) in enumerate([
+        ("retired", "old@atelier.invalid"), ("active", "alex@yourcompany.com"),
+        ("paused", "paused@atelier.invalid"), ("active", "info@atelier.invalid"),
+    ]):
+        _sql(client.db_path, "INSERT INTO mailboxes (id, address, provider, connection, state) "
+             "VALUES (?, ?, 'smtp', 'smtp', ?)", (str(idx), address, state))
+        data = client.get("/api/leads").json()
+        assert data["inbox_configured"] == (idx == 3)
+        assert data["inbox_address"] == (address if idx == 3 else "")
+        assert not data.get("inbox_connected")
+
+
+def test_today_reports_persisted_pause_and_initial_catalogue(client):
+    data = client.get("/api/today").json()
+    assert data["paused"] == ""
+    assert data["stats"]["signals_total"] == data["stats"]["signals_proposed"] > 0
+    assert client.post("/api/sending/pause").json()["success"]
+    assert client.get("/api/today").json()["paused"]

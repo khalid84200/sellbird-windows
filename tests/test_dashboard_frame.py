@@ -15,7 +15,7 @@ from tests.test_dashboard_signals import client  # noqa: F401  (fixture)
 from sellbird.state import StateManager
 
 WEB = Path(__file__).resolve().parent.parent / "sellbird" / "web"
-PLACES = ["today", "outbound", "inbound", "people", "calendar", "numbers", "setup"]
+PLACES = ["prospection", "contacts", "messages", "campaigns", "today", "calendar", "numbers", "setup"]
 # The fifteen tabs of the sidebar this frame replaced: none may go missing.
 OLD_TABS = ["today", "company", "outbox", "inboxes", "conversations", "signals", "discover",
             "companies", "prospects", "campaigns", "activity", "usage", "controls", "settings", "help"]
@@ -44,13 +44,16 @@ def test_every_old_tab_is_still_a_screen_inside_one_of_the_seven_places():
         assert f'<div id="{screen}" class="section' in html, screen
 
 
-def test_the_logo_is_the_signature_file_not_typed_text(client):
+def test_the_logo_is_the_original_lodege_png(client):
+    import hashlib
+
     html = client.get("/").text
-    assert "<span>sellbird</span>" not in html
-    assert 'class="logo"' in html
-    svg = client.get("/static/sellbird-signature.svg")
-    assert svg.status_code == 200 and svg.headers["content-type"].startswith("image/svg+xml")
-    assert "sellbird-signature.svg" in client.get("/static/app.css").text
+    assert "<title>Lodége Prospection</title>" in html
+    assert html.count('/static/lodege_prospection_logo.png') == 3
+    picture = client.get("/static/lodege_prospection_logo.png")
+    assert picture.status_code == 200 and picture.headers["content-type"] == "image/png"
+    assert hashlib.sha256(picture.content).hexdigest() == "3fe3bc2e2cb5184f2bcb7ed6400d90268e0337619af54b07ef5cad3d1e71c49a"
+    assert "sellbird-signature.svg" not in client.get("/static/app.css").text
 
 
 def test_the_layout_sizes_to_its_own_frame():
@@ -142,10 +145,13 @@ def test_the_dock_names_each_place_even_when_its_words_are_hidden():
     html = (WEB / "index.html").read_text(encoding="utf-8")
     buttons = re.findall(r'<button type="button"[^>]*class="navitem[^>]*>', html)
     assert len(buttons) == len(PLACES) and all("aria-label=" in b for b in buttons)
+    assert 'id="nav-toggle"' in html and 'aria-controls="main-nav"' in html
     css = (WEB / "app.css").read_text(encoding="utf-8")
-    assert "@container app (max-width: 460px)" in css and ".navitem .lbl { position: absolute" in css
+    assert "@media (min-width: 1200px)" in css
+    assert "@media (max-width: 959px)" in css
 
 
 def test_the_old_inbox_address_still_opens_replies():
     js = (WEB / "app.js").read_text(encoding="utf-8")
     assert "inbox: 'conversations'" in js and "outbound: 'outbox'" in js and "inbound: 'leads'" in js
+    assert "people: 'prospects'" in js and "contacts: 'prospects'" in js and "replies: 'conversations'" in js

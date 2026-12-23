@@ -107,11 +107,8 @@ def test_cli_export_respects_suppression_and_raw_mode(tmp_path, monkeypatch, all
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("query, expected", [
-    ("", {"New", "Catchall", "Contacted"}),
-    ("?all=true", {"New", "Catchall", "Contacted", "Guess", "Optout", "OptoutCatchall"}),
-])
-async def test_authenticated_dashboard_export_uses_the_same_policy(state, monkeypatch, query, expected):
+@pytest.mark.parametrize("query", ["", "?all=true"])
+async def test_authenticated_dashboard_export_route_is_disabled(state, monkeypatch, query):
     from sellbird import dashboard
 
     monkeypatch.setattr(dashboard, "DB_PATH", state.db_path)
@@ -123,6 +120,5 @@ async def test_authenticated_dashboard_export_uses_the_same_policy(state, monkey
         headers={"Authorization": f"Bearer {token}"},
     ) as client:
         response = await client.get("/api/export/prospects.csv" + query)
-    assert response.status_code == 200
-    assert response.headers["content-type"].startswith("text/csv")
-    assert _names(response.text) == expected
+    assert response.status_code == 403
+    assert response.json()["error"] == "export_disabled"

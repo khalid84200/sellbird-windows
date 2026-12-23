@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-320 -32 640 64" fill="none">
+  <!-- Fine wire inlay and a stone cut around the Lodége lozenge. -->
+  <defs>
+    <linearGradient id="wire">
+      <stop stop-color="#7346ff" stop-opacity="0"/>
+      <stop offset=".28" stop-color="#7f62ff" stop-opacity=".64"/>
+      <stop offset=".54" stop-color="#d9d6ff"/>
+      <stop offset=".77" stop-color="#cd42ff"/>
+      <stop offset="1" stop-color="#fff4ff"/>
+    </linearGradient>
+    <linearGradient id="rim" x2=".7" y2="1">
+      <stop stop-color="#fffaff"/><stop offset=".32" stop-color="#cb90ff"/>
+      <stop offset=".55" stop-color="#6c36d9"/><stop offset=".77" stop-color="#e6b5ff"/><stop offset="1" stop-color="#ffeaff"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#fff7fb"/><stop offset=".21" stop-color="#eb77ff"/><stop offset="1" stop-color="#7423ff" stop-opacity="0"/>
+    </radialGradient>
+    <g id="sweep">
+      <g stroke="url(#wire)" stroke-width=".85">
+        <path d="M-320-23C-168-30-91 28-48 9Q-25-2-12 0"/>
+        <path d="M-300 19C-183 18-127-20-76-9Q-19 5-12 0"/>
+        <path opacity=".6" d="M-320-12C-155-23-117 43-61 12S-26-3-12 0M-310 11Q-160 14-58-2T-12 0"/>
+        <path opacity=".36" d="M-296-6Q-181-5-74 11T-12 0M-243 28Q-147 2-62-4T-12 0M-282 0H-9"/>
+        <path d="M-83 0H-33L-24-4H-16L-3-15M-33 0L-24 4H-16L-3 15"/>
+      </g>
+      <path d="M-298 17C-135 27-114-21-54-9Q-34-6-11 0C-134-16-75 20-298 17Z" fill="url(#wire)" opacity=".43"/>
+      <circle cx="-65" r="11" fill="url(#halo)" opacity=".95"/>
+      <path d="M-65-3.3-62 0-65 3.3-68 0Z" fill="#fff4ff"/>
+      <path d="M-38-2.8-35 0-38 2.8-41 0Z" fill="url(#rim)"/>
+      <path d="M-11-2 0-20 11-2 24 0 11 2 0 20-11 2-24 0Z" fill="#180e22" stroke="url(#rim)"/>
+    </g>
+  </defs>
+  <ellipse rx="177" ry="31" fill="url(#halo)" opacity=".5"/>
+  <circle r="32" fill="url(#halo)"/>
+  <use href="#sweep"/><use href="#sweep" transform="scale(-1 1)"/>
+  <path d="M0-16 10 0 0 16-10 0Z" fill="#5d06bf" stroke="#faddff" stroke-width="1.2"/>
+  <path d="M0-15-9 0-3-2Z" fill="#a59bff"/>
+  <path d="M0-15 4-3 9 0Z" fill="#ab2bff"/>
+  <path d="M0-15 4-3-3-2Z" fill="#ffe3ff"/>
+  <path d="M-9 0-3-2 0 15Z" fill="#5323e9"/>
+  <path d="M9 0 4-3 0 15Z" fill="#ff68f0"/>
+  <path d="M0 15-3-2 4-3Z" fill="#c214ff"/>
+  <path d="M-9 0-4-5 0 15-4 6Z" fill="#fc6cf9" opacity=".65"/>
+  <path d="M-3-11-2-5 4-4-2-3-3 3-4-3-10-4-4-5Z" fill="#fff4ee"/>
+</svg>

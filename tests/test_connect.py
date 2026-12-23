@@ -122,7 +122,15 @@ def test_desktop_symlink_is_left_alone(tmp_path):
     real = tmp_path / "elsewhere.json"
     real.write_text("{}", encoding="utf-8")
     path = make_desktop(tmp_path)
-    path.symlink_to(real)
+    try:
+        path.symlink_to(real)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip(
+                "Windows WinError 1314: symlink creation requires Developer Mode or elevated privilege "
+                "(privileges intentionally not escalated)."
+            )
+        raise
     change = mi.plan_claude_desktop(env={}, home=tmp_path, platform="darwin")
     assert change.action == "refuse"
     assert "symlink" in change.reason

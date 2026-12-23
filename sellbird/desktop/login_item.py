@@ -34,7 +34,7 @@ from sellbird.paths import HOME_ENV, PROJECT_ROOT, user_home_default
 LABEL = "com.sellbird.tray"
 MARKER = "Created by Sellbird"
 PLIST_COMMENT = "<!-- Created by Sellbird. Remove with: sellbird autostart uninstall -->"
-WINDOWS_SHORTCUT = "Sellbird tray.lnk"
+WINDOWS_SHORTCUT = "Lodége Prospection.lnk"
 
 LAUNCHCTL = "/bin/launchctl"
 # bootout returns before launchd finishes tearing the old job down, so an
@@ -77,8 +77,11 @@ def login_item_path(platform: str | None = None, env: Mapping[str, str] | None =
     if platform == "win32":
         if not env.get("APPDATA"):
             raise LoginItemFailed("APPDATA isn't set, so the Windows Startup folder can't be found.")
-        return (Path(env["APPDATA"]) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
-                / "Startup" / WINDOWS_SHORTCUT)
+        startup = (Path(env["APPDATA"]) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+                / "Startup")
+        # Preserve a legacy login registration and never add a second one.
+        previous = startup / "Sellbird tray.lnk"
+        return previous if previous.exists() else startup / WINDOWS_SHORTCUT
     raise UnsupportedPlatform()
 
 
@@ -321,7 +324,7 @@ def _install_windows(path: Path, runner, env: Mapping[str, str], home: Path | No
     if proc.returncode != 0:
         reason = (proc.stderr or "").strip() or f"exit {proc.returncode}"
         raise LoginItemFailed(f"Windows couldn't create the Startup shortcut ({reason}).")
-    return LoginItemResult(True, path, "Sellbird starts at login.")
+    return LoginItemResult(True, path, "Lodége Prospection starts at login.")
 
 
 def _uninstall_windows(path: Path, runner, env: Mapping[str, str]) -> LoginItemResult:

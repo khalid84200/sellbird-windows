@@ -19,6 +19,42 @@
     'Resets': 'Réinitialisation',
     'Sends': 'Envoi prévu',
     'Sellbird, Today': "Sellbird, Aujourd'hui",
+    'Open the navigation menu': 'Ouvrir le menu de navigation',
+    'Close navigation menu': 'Fermer le menu de navigation',
+    'Menu': 'Menu',
+    'Prospection': 'Prospection',
+    'Messages': 'Messages',
+    'AI disabled': 'IA désactivée',
+    'AI disabled. No external agent is active.': 'IA désactivée. Aucun agent externe n’est actif.',
+    'What stays under your control': 'Ce qui reste sous votre contrôle',
+    'Recent activity': 'Activité récente',
+    'Manual sending activity': 'Activité d’envoi manuel',
+    'Nothing yet. Manual drafts and sending decisions show up here.': 'Rien à afficher. Vos brouillons manuels et décisions d’envoi s’afficheront ici.',
+    'Nothing yet. Your imports, selections and manual decisions show up here.': 'Rien à afficher. Vos imports, sélections et décisions manuelles s’afficheront ici.',
+    'No draft waiting for you. AI is disabled, so you can draft manually or import contacts.': 'Aucun brouillon en attente. L’IA est désactivée : vous pouvez rédiger manuellement ou importer des contacts.',
+    'AI is disabled, so no sequence is drafted automatically. You can still manage contacts privately and send manually once a mailbox is connected.': 'L’IA est désactivée : aucune séquence n’est rédigée automatiquement. Vous pouvez gérer vos contacts en local et envoyer manuellement dès qu’une boîte mail est connectée.',
+    'AI is disabled. Private prospecting, CSV import and manual drafting work without any API key or agent. Sending setup is optional.': 'L’IA est désactivée. La prospection privée, l’import CSV et la rédaction manuelle fonctionnent sans clé API ni agent. La configuration des envois est facultative.',
+    'AI is disabled. Private prospecting is ready on this PC.': 'L’IA est désactivée. La prospection privée est prête sur ce PC.',
+    'Nobody is waiting for an answer. Leads you add manually show up here.': 'Aucun prospect n’attend de réponse. Les prospects ajoutés manuellement s’affichent ici.',
+    'No mailbox is connected yet (example addresses are never monitored). Connect your inbox to read form replies.': 'Aucune boîte mail n’est encore connectée (les adresses d’exemple ne sont jamais surveillées). Connectez votre messagerie pour lire les réponses aux formulaires.',
+    'Configured inbox · Reading unverified': 'Boîte configurée · Lecture non vérifiée',
+    'Configure an inbox': 'Configurer une boîte mail',
+    'Sending paused · View': 'Envois suspendus · Voir',
+    'No recent activity.': 'Aucune activité récente.',
+    'No recent manual decisions.': 'Aucune décision manuelle récente.',
+    'Enter an email or phone number. Adding a lead sends no message.': 'Indiquez un e-mail ou un numéro de téléphone. L’ajout du prospect n’envoie aucun message.',
+    'Open navigation menu': 'Ouvrir le menu de navigation',
+    'Import a CSV': 'Importer un CSV',
+    'Confirm your signals, then open Find prospects under Prospection. OpenStreetMap is free and needs no account.': 'Confirmez vos signaux, puis ouvrez Rechercher des prospects dans Prospection. OpenStreetMap est gratuit et ne nécessite aucun compte.',
+    'Find more businesses.': 'Trouver plus d’entreprises.',
+    'Find the right person at each one.': 'Trouver le bon contact dans chaque entreprise.',
+    'Pause all sending': 'Suspendre tous les envois',
+    'Resume sending': 'Reprendre les envois',
+    'External search only. Choose source, estimate cost and confirm before any request.': 'Recherche externe uniquement. Choisissez la source, estimez le coût et confirmez avant tout appel.',
+    'Manage providers in Set up': 'Gérer les fournisseurs dans Configuration',
+    'Estimate cost': 'Estimer le coût',
+    'Estimate first': 'Estimer d’abord',
+    'Filter saved contacts': 'Filtrer les contacts enregistrés',
     'Today': "Aujourd'hui",
     'Outbound': 'Prospection',
     'Inbound': 'Prospects entrants',
@@ -217,6 +253,30 @@
     'Not connected': 'Non connecté',
     'Connect': 'Connecter',
     'Reconnect': 'Reconnecter',
+    'Retry': 'Réessayer',
+    'Reset filters': 'Réinitialiser les filtres',
+    'Modify filters': 'Modifier les filtres',
+    'Open Prospection': 'Ouvrir Prospection',
+    'Open Settings': 'Ouvrir les réglages',
+    'Import a list': 'Importer une base',
+    'Configure a mailbox': 'Configurer une boîte mail',
+    'Create a campaign': 'Configurer une campagne',
+    'No matches for these filters': 'Aucun résultat pour ces filtres',
+    'Clear one or more filters to see your contacts again.': 'Retirez un ou plusieurs filtres pour revoir vos contacts.',
+    'Nothing matches this filter.': 'Aucune conversation ne correspond à ce filtre.',
+    'Reset filter': 'Réinitialiser le filtre',
+    'Show all conversations': 'Voir toutes les conversations',
+    'No data yet': 'Aucune donnée pour le moment',
+    'Configure only what you need: AI mode, mailbox, external sources, or shared catalog. Technical diagnostics stay tucked under Advanced.': 'Configurez uniquement ce dont vous avez besoin : mode IA, messagerie, sources externes ou catalogue partagé. Les diagnostics techniques restent regroupés dans Avancé.',
+    'Yesterday': 'Hier',
+    'Optional for prospecting and manual drafts.': 'Facultatif pour la prospection et la rédaction manuelle.',
+    'Manage AI': 'Gérer l’IA',
+    'Sending through several of your own inboxes works with Gmail, Microsoft 365 or SMTP. Set channels.email.provider in sellbird.yaml to one of those to use it.': 'L’envoi depuis plusieurs de vos propres boîtes fonctionne avec Gmail, Microsoft 365 ou SMTP. Définissez channels.email.provider dans sellbird.yaml sur l’une de ces options pour l’activer.',
+    'Follow-ups to a person stop on a reply, a booked meeting or an opt-out.': 'Les relances s’arrêtent automatiquement dès qu’un prospect répond, prend rendez-vous ou se désinscrit.',
+    'Sending through several of your own inboxes works with Gmail, Microsoft 365 or SMTP. Set': 'L’envoi depuis plusieurs de vos propres boîtes fonctionne avec Gmail, Microsoft 365 ou SMTP. Définissez',
+    'in sellbird.yaml to one of those to use it.': 'dans sellbird.yaml sur l’une de ces options pour l’activer.',
+    'There is no fixed limit: set': 'Il n’y a pas de limite fixe : définissez',
+    'in sellbird.yaml, or ask your coding agent.': 'dans sellbird.yaml ou demandez à votre agent.',
     'Remove': 'Retirer',
     'Approve': 'Approuver',
     'Approve & send': 'Approuver et envoyer',
@@ -288,6 +348,16 @@
     [/^(\d+) compan(?:y|ies)$/, (_, n) => n + (Number(n) > 1 ? ' entreprises' : ' entreprise')],
     [/^(\d+) campaigns?$/, (_, n) => n + (Number(n) > 1 ? ' campagnes' : ' campagne')],
     [/^(\d+) drafts?$/, (_, n) => n + (Number(n) > 1 ? ' brouillons' : ' brouillon')],
+    [/^(\d+)[–-](\d+) of (\d+) compan(?:y|ies)$/, (_, a, b, total) => a + '–' + b + ' sur ' + total + (Number(total) > 1 ? ' entreprises' : ' entreprise')],
+    [/^Page (\d+) of (\d+)$/, 'Page $1 sur $2'],
+    [/^Created (.+)$/, 'Créée $1'],
+    [/^New sequences are$/, 'Les nouvelles séquences comptent'],
+    [/^(.+) · Yesterday$/, '$1 · Hier'],
+    [/^(\d+) repl(?:y|ies) from (\d+) emails? in the last (\d+) days\.$/, (_, r, s, d) =>
+      r + (Number(r) > 1 ? ' réponses' : ' réponse') + ' sur ' + s + (Number(s) > 1 ? ' e-mails' : ' e-mail') + ' au cours des ' + d + ' derniers jours.'],
+    [/^long\. There is no fixed limit: set$/, 'Il n’y a pas de limite fixe : définissez'],
+    [/^in sellbird\.yaml, or ask your coding agent\. Follow-ups to a person stop on a reply, a booked meeting or an opt-out\.$/, 'dans sellbird.yaml ou demandez à votre agent. Les relances s’arrêtent dès qu’un prospect répond, prend rendez-vous ou se désinscrit.'],
+    [/^(\d+) emails? long\.?$/, (_, n) => n + (Number(n) > 1 ? ' e-mails.' : ' e-mail.')],
     [/^(\d+)m ago$/, 'il y a $1 min'],
     [/^(\d+)h ago$/, 'il y a $1 h'],
     [/^in (\d+)m$/, 'dans $1 min'],
@@ -300,8 +370,11 @@
   const patterns = [...catalogs.flatMap(catalog => catalog.patterns || []), ...REGEX_FR];
   const textState = new WeakMap();
   const attributeState = new WeakMap();
+  const bilingualTextState = new WeakMap();
+  const bilingualAttrState = new WeakMap();
   const ATTRS = ['placeholder', 'title', 'aria-label', 'alt'];
-  const RAW_TEXT = '[data-no-i18n], code, script, style, textarea, svg defs';
+  const BI_ATTRS = [['data-en-placeholder', 'placeholder'], ['data-en-title', 'title'], ['data-en-aria-label', 'aria-label']];
+  const RAW_TEXT = '[data-no-i18n], [data-en], code, script, style, textarea, svg defs';
 
   function detectDefaultLang() {
     try {
@@ -313,6 +386,25 @@
   }
 
   let currentLang = detectDefaultLang();
+
+  // Preserve the upstream message keys. Only relabel interface copy, never
+  // paths, code, signatures, or the verbatim data skipped by applyTree.
+  function productLabel(text) {
+    return text.replace(/(?<![\w\\/-])Sellbird\b(?![-\\/]|\.exe|\.yaml)/g, 'Lodége Prospection');
+  }
+  function displayText(raw) {
+    if (typeof raw !== 'string') return raw;
+    const key = raw.replaceAll('Lodége Prospection', 'Sellbird');
+    const localized = currentLang === 'fr' ? translateString(key) : key;
+    if (localized !== key) return productLabel(localized);
+    if (key !== raw) return raw;
+    if (raw.includes('Sellbird') && (Object.hasOwn(exact, raw.trim()) ||
+        raw.includes('replies are read first, so an opt-out stops its follow-up') ||
+        /^(Sellbird (?:is |isn't |has |will )|Sending is paused|.*Sellbird reads replies first)/.test(raw))) {
+      return productLabel(raw);
+    }
+    return raw;
+  }
 
   function translateString(raw) {
     if (!raw || typeof raw !== 'string') return raw;
@@ -337,7 +429,7 @@
     // Only an application write changes the source. Observer notifications
     // from a translation write see the rendered value recorded here.
     if (input !== state.rendered) state.source = input;
-    state.rendered = currentLang === 'fr' ? translateString(state.source) : state.source;
+    state.rendered = displayText(state.source);
     return state.rendered;
   }
 
@@ -354,10 +446,38 @@
     if (node.nodeValue !== target) node.nodeValue = target;
   }
 
+  function applyBilingualEl(el) {
+    if (!el || el.nodeType !== 1 || el.closest('[data-no-i18n]')) return;
+    if (el.hasAttribute('data-en')) {
+      let fr = bilingualTextState.get(el);
+      if (fr === undefined) {
+        fr = el.textContent;
+        bilingualTextState.set(el, fr);
+      }
+      const next = currentLang === 'en' ? el.getAttribute('data-en') : fr;
+      if (el.textContent !== next) el.textContent = next;
+    }
+    let attrMap = bilingualAttrState.get(el);
+    for (const [dataAttr, realAttr] of BI_ATTRS) {
+      if (!el.hasAttribute(dataAttr)) continue;
+      if (!attrMap) {
+        attrMap = Object.create(null);
+        bilingualAttrState.set(el, attrMap);
+      }
+      if (attrMap[realAttr] === undefined) {
+        attrMap[realAttr] = el.getAttribute(realAttr) ?? '';
+      }
+      const next = currentLang === 'en' ? el.getAttribute(dataAttr) : attrMap[realAttr];
+      if (el.getAttribute(realAttr) !== next) el.setAttribute(realAttr, next);
+    }
+  }
+
   function translateElementAttrs(el) {
     if (el.id === 'lang-toggle' || el.closest('[data-no-i18n], script, style, svg defs')) return;
+    applyBilingualEl(el);
     let states = attributeState.get(el);
     for (const attr of ATTRS) {
+      if (el.hasAttribute('data-en-' + attr)) continue;
       const current = el.getAttribute(attr);
       if (current === null) {
         if (states) delete states[attr];
@@ -441,16 +561,24 @@
     });
   }
 
+  const activeLocale = () => {
+    const locale = navigator.language || '';
+    if (currentLang === 'fr') return /^fr(?:-|$)/i.test(locale) ? locale : 'fr-FR';
+    return /^en(?:-|$)/i.test(locale) ? locale : 'en-US';
+  };
+  window.sellbirdLang = () => currentLang;
+  window.sbT = (fr, en) => currentLang === 'en' ? en : fr;
+  window.sellbirdFmtDate = s => s ? new Date(s).toLocaleDateString(activeLocale()) : '—';
+  window.sellbirdFmtDateTime = s => s ? new Date(s).toLocaleString(activeLocale(), {dateStyle: 'short', timeStyle: 'short'}) : '—';
+  window.sellbirdFmtNum = n => Number(n || 0).toLocaleString(activeLocale());
+
   window.sellbirdI18n = {
     get lang() { return currentLang; },
-    get locale() {
-      const locale = navigator.language || '';
-      if (currentLang === 'fr') return /^fr(?:-|$)/i.test(locale) ? locale : 'fr-FR';
-      return /^en(?:-|$)/i.test(locale) ? locale : 'en-US';
-    },
+    get locale() { return activeLocale(); },
     setLang: setLang,
     toggle: () => setLang(currentLang === 'fr' ? 'en' : 'fr'),
-    t: value => currentLang === 'fr' ? translateString(value) : value,
+    t: displayText,
+    bi: (fr, en) => currentLang === 'en' ? en : fr,
   };
 
   if (document.readyState === 'loading') {

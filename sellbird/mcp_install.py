@@ -130,7 +130,7 @@ def is_ours(entry) -> bool:
     if args[-3:] == ["-m", "sellbird", "mcp"]:
         return True
     command = str(entry.get("command") or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
-    return command.removesuffix(".exe") == "sellbird" and args == ["mcp"]
+    return command.removesuffix(".exe") in ("sellbird", "lodége prospection") and args == ["mcp"]
 
 
 def _same(entry) -> bool:

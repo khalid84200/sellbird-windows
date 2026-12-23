@@ -347,7 +347,12 @@ def test_bodyless_mutations_still_work(authed):
 
 
 def test_authorised_export_downloads_csv(authed):
-    r = authed.get("/api/export/prospects.csv", params={"all": "true"})
+    # Legacy prospecting export is strictly blocked (anti-export), while team-original restitution works
+    blocked = authed.get("/api/export/prospects.csv", params={"all": "true"})
+    assert blocked.status_code == 403
+    assert blocked.json()["error"] == "export_disabled"
+
+    r = authed.get("/api/team-data/restitution.csv")
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("text/csv")
     assert "attachment" in r.headers["content-disposition"]
@@ -880,4 +885,5 @@ def test_app_js_only_talks_to_the_api_through_authfetch():
     assert "authFetch(" in app
     assert "localStorage.setItem('sellbird-dashboard" not in app
     html = (WEB / "index.html").read_text(encoding="utf-8")
-    assert "downloadCsv('/api/export/prospects.csv'" in html
+    assert "downloadCsv('/api/export/prospects.csv'" not in html
+    assert "data-restitute-team-data" in html

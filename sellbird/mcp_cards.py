@@ -88,7 +88,8 @@ def card_html() -> str:
                 f"src: url(data:font/woff2;base64,{font}) format('woff2'); }}")
     except OSError:
         face = ""
-    return html.replace("/*FONT*/", face, 1)
+    logo = base64.b64encode((WEB / "lodege_prospection_logo.png").read_bytes()).decode("ascii")
+    return html.replace("/*FONT*/", face, 1).replace("__LODEGE_PNG__", logo, 1)
 
 
 def _result(text: str, data: dict) -> CallToolResult:

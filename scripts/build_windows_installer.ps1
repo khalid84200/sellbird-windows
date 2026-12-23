@@ -1,4 +1,4 @@
-# Build Sellbird Windows Installer (.exe) using PyInstaller + Inno Setup
+# Build Lodége Prospection Windows Installer (.exe) using PyInstaller + Inno Setup
 param(
     [switch]$SkipPyInstaller
 )
@@ -7,8 +7,8 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $RepoRoot
 try {
-    if (-not $SkipPyInstaller -or -not (Test-Path "$RepoRoot\dist\Sellbird\Sellbird.exe")) {
-        Write-Host "Building Sellbird.exe with PyInstaller..." -ForegroundColor Cyan
+    if (-not $SkipPyInstaller -or -not (Test-Path "$RepoRoot\dist\Sellbird\Lodége Prospection.exe")) {
+        Write-Host "Building Lodége Prospection.exe with PyInstaller..." -ForegroundColor Cyan
         & (Join-Path $PSScriptRoot "build_windows_exe.ps1")
     } else {
         $manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot "windows_codex_assets.json") -Raw | ConvertFrom-Json

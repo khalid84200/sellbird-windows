@@ -18,13 +18,14 @@ import tempfile
 import time
 import uuid
 from collections.abc import Sequence
+from contextlib import asynccontextmanager, suppress
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import aiosqlite
 import yaml
 from dotenv import load_dotenv
-from fastapi import APIRouter, FastAPI, Request
+from fastapi import APIRouter, FastAPI, Query, Request
 from fastapi.responses import (
     HTMLResponse, JSONResponse, PlainTextResponse, Response,
 )
@@ -60,9 +61,36 @@ def _resolve_config_file() -> Path:
     except ConfigFileNotFoundError:
         return CONFIG_FILE
 
+async def _watch_directory(path, interval=60):
+    from sellbird import directory
+    while True:
+        try:
+            await asyncio.to_thread(directory.scan, path)
+        except Exception as exc:
+            # No filenames, submitted values or contact information in the log.
+            logger.warning("Local directory maintenance failed (%s)", type(exc).__name__)
+        await asyncio.sleep(interval)
+
+
+@asynccontextmanager
+async def _local_lifespan(server):
+    worker = None
+    if getattr(server.state, "directory_watch", False):
+        from sellbird import directory
+        require_self_hosted("local_discovery")
+        worker = asyncio.create_task(_watch_directory(Path(DB_PATH).with_name(directory.FILE)))
+    try:
+        yield
+    finally:
+        if worker:
+            worker.cancel()
+            with suppress(asyncio.CancelledError):
+                await worker
+
+
 # No /docs, /redoc or /openapi.json: the API is for this UI only, and every
 # route except the static shell needs the token (see dashboard_auth).
-app = FastAPI(title="Sellbird Dashboard", docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Sellbird Dashboard", docs_url=None, redoc_url=None, openapi_url=None, lifespan=_local_lifespan)
 token_store = auth.TokenStore(TOKEN_FILE)
 agent_token_store = auth.TokenStore(AGENT_TOKEN_FILE)
 # Sign-in codes for the agent's browser pane, and the sessions they open.
@@ -463,6 +491,8 @@ async def get_setup_status():
         "completed": completed_required,
         "total_required": len(required_checks),
         "percent": int(completed_required / len(required_checks) * 100) if required_checks else 0,
+        "ai_enabled": _active_provider() != "off",
+        "configured_provider": (getattr(_active_brain(), "provider", "") or ""),
     }
 
 
@@ -860,6 +890,8 @@ async def get_offer():
 async def suggest_offer():
     """A few offers that fit your product. One model call; nothing is saved."""
     from sellbird.offer import suggest_offers
+    if _active_provider() == "off":
+        return JSONResponse({"error": "AI is disabled."}, status_code=409)
     try:
         brain, _, config = await _offer_brain()
         ideas = await suggest_offers(brain, config)
@@ -877,6 +909,8 @@ async def suggest_offer():
 async def preview_offer(request: Request):
     """One real first email written with this offer. Nothing is saved or sent."""
     from sellbird.offer import MAX_OFFER_CHARS, preview_email
+    if _active_provider() == "off":
+        return JSONResponse({"ok": False, "message": "AI is disabled."}, status_code=409)
     body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
     entry = " ".join(str((body or {}).get("entry") or "").split())[:MAX_OFFER_CHARS]
     if not entry:
@@ -1092,7 +1126,8 @@ def _save_brain_provider(provider: str) -> None:
         doc["brain"] = {}
     brain = doc["brain"]
     current = BrainConfig(**brain)
-    if current.provider != provider:
+    brain["enabled"] = provider != "off"
+    if provider != "off" and current.provider != provider:
         brain["provider"] = provider
         brain.pop("model", None)
     fd, temporary = tempfile.mkstemp(prefix=".sellbird-", suffix=".yaml", dir=path.parent)
@@ -1117,9 +1152,13 @@ async def choose_brain(request: Request):
     except ValueError:
         data = None
     provider = data.get("provider") if isinstance(data, dict) else None
-    if provider not in ("codex", "antigravity"):
+    if provider not in ("codex", "antigravity", "off"):
         return JSONResponse({"success": False, "message": "Choose Codex or Gemini."}, status_code=400)
-    if provider == "codex":
+    if provider == "off":
+        if _check_sellbird_pid():
+            return {"success": False, "message": "Stop the running agent before disabling AI."}
+        message = "AI is disabled."
+    elif provider == "codex":
         checked = await _check_codex_connection()
         if not checked["success"]:
             return checked
@@ -1194,21 +1233,25 @@ async def get_companies():
     return rows[:COMPANIES_TAB_LIMIT]
 
 
+def _export_disabled_response() -> JSONResponse:
+    return JSONResponse(
+        {
+            "success": False,
+            "error": "export_disabled",
+            "message": (
+                "Le téléchargement des résultats de prospection est désactivé. "
+                "Utilisez la restitution distincte des données d’origine de votre équipe (/api/team-data/restitution.csv)."
+            ),
+        },
+        status_code=403,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @app.get("/api/export/companies.csv")
 async def export_companies():
-    """The company register: every company, why it fits, why it wasn't contacted."""
-    from sellbird.config import load_config
-    from sellbird.register import build_register, to_csv
-    try:
-        text = to_csv(await build_register(query_db, load_config()))
-    except Exception as e:
-        logger.warning("Company register export failed: %s", e)
-        return PlainTextResponse(f"Company register export failed: {e}", status_code=500)
-    return PlainTextResponse(
-        "﻿" + text,
-        media_type="text/csv",
-        headers={"Content-Disposition": 'attachment; filename="company-register.csv"'},
-    )
+    """Disabled: prospecting/catalog company exports are prohibited."""
+    return _export_disabled_response()
 
 
 @app.get("/api/companies/{company_id}/profile")
@@ -1319,6 +1362,8 @@ async def get_sellbird_status():
 async def start_sellbird():
     """Start Sellbird's heartbeat loop as a subprocess."""
     global _sellbird_process, _sellbird_started_at
+    if _active_provider() == "off":
+        return {"success": False, "message": "AI is disabled."}
     updater = getattr(app.state, "windows_update", None)
     if updater is not None and updater.installing:
         from sellbird.windows_update import INSTALLING
@@ -1534,7 +1579,7 @@ def _active_brain():
     """The brain config sellbird.yaml selects (None if unreadable)."""
     try:
         from sellbird.config import load_brain_config
-        return load_brain_config()
+        return load_brain_config(str(_resolve_config_file()))
     except Exception:
         return None
 
@@ -1551,7 +1596,7 @@ async def _brain_status() -> dict:
 
 def _active_provider() -> str:
     brain = _active_brain()
-    return brain.provider if brain else ""
+    return ("off" if not getattr(brain, "enabled", True) else brain.provider) if brain else ""
 
 
 def _quota_client_for(provider: str, model: str = ""):
@@ -1602,7 +1647,7 @@ async def get_usage():
     )
 
     brain = _active_brain()
-    provider = brain.provider if brain else ""
+    provider = ("off" if not getattr(brain, "enabled", True) else brain.provider) if brain else ""
     quota = None
     try:
         client = _quota_client_for(provider, brain.model if brain else "")
@@ -1637,6 +1682,43 @@ async def get_prospects():
     for r in rows:
         r["opt_out_undone"] = r.get("id") in undone
     return rows
+
+
+@app.get("/api/contact-search")
+async def get_contact_search(
+    q: str = Query("", max_length=256),
+    title: str = Query("", max_length=512),
+    location: str = Query("", max_length=512),
+    industry: str = Query("", max_length=512),
+    email: str = Query("", max_length=32),
+    stage: str = Query("", max_length=32),
+    source: str = Query("", max_length=32),
+    page: int = Query(1, ge=1),
+    size: int = Query(25, ge=1, le=100),
+):
+    from sellbird.contact_search import search_contacts
+
+    if not DB_PATH.exists():
+        return {"items": [], "total": 0, "page": 1, "page_size": size}
+    filters = dict(q=q, title=title, location=location, industry=industry, email=email, stage=stage, source=source)
+    result = await search_contacts(str(DB_PATH), filters, page, size)
+    try:
+        from sellbird.catalog_provenance import get_all_provenance
+        from sellbird.state import StateManager
+
+        prov_map = await get_all_provenance(StateManager(db_path=str(DB_PATH)), "prospect")
+        for item in result.get("items") or []:
+            pid = str(item.get("id") or "")
+            prov = prov_map.get(pid)
+            if prov:
+                item["data_origin"] = str(prov.get("origin") or "team_original")
+                item["catalog_fields"] = list(prov.get("catalog_fields") or [])
+            else:
+                item["data_origin"] = "shared_catalog" if item.get("source") == "shared_catalog" else "team_original"
+                item["catalog_fields"] = []
+    except Exception:
+        pass
+    return result
 
 
 # ── Consent for calls and texts, and texts (sellbird.consent, sellbird.texting) ──
@@ -1733,6 +1815,32 @@ async def reject_text(text_id: str):
 # ── Leads that came to you (sellbird.leads) ──
 
 
+def _is_placeholder_email(address: str) -> bool:
+    """True for empty or template example addresses that are not real mailboxes."""
+    addr = (address or "").strip().lower()
+    if "@" not in addr:
+        return True
+    domain = addr.rsplit("@", 1)[-1]
+    return domain in {
+        "yourcompany.com", "example.com", "example.org", "example.net",
+        "example.test", "yourdomain.com", "domain.com", "localhost",
+    } or domain.endswith(".example") or domain.endswith(".test")
+
+
+def _email_provider_ready(provider: str, env_vars: dict) -> bool:
+    def _has(*keys):
+        return all((env_vars.get(k, "") or os.getenv(k, "")).strip() for k in keys)
+
+    if provider == "gmail":
+        return _has("GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET") and (PROJECT_ROOT / "data" / "gmail_token.json").is_file()
+    if provider == "microsoft":
+        return _has("M365_CLIENT_ID") and (PROJECT_ROOT / "data" / "m365_token.json").is_file()
+    if provider == "smtp":
+        return _has("SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD")
+    instantly_key = env_vars.get("INSTANTLY_API_KEY", "") or os.getenv("INSTANTLY_API_KEY", "")
+    return bool(instantly_key) and instantly_key != "your_instantly_api_key_here"
+
+
 @app.get("/api/leads")
 async def get_leads():
     """Every lead, newest first, with what they sent and how the answer
@@ -1744,14 +1852,21 @@ async def get_leads():
         config = _events_config()
         inbound = getattr(config, "inbound", None)
         leads_ = await state.get_leads(limit=200)
-        # The inbox a form's emails should go to: the first one Sellbird
-        # reads, or the sender address from the config.
-        boxes = await query_db("SELECT address FROM mailboxes WHERE state != 'removed' ORDER BY created_at LIMIT 1")
-        inbox = (boxes[0]["address"] if boxes else "") or (getattr(getattr(config, "persona", None), "email", "") or "")
+        # Neither a stored credential nor a mailbox row proves a successful read.
+        boxes = await query_db("SELECT address FROM mailboxes WHERE state = 'active' ORDER BY created_at")
+        configured_box = next((row["address"] for row in boxes
+                               if not _is_placeholder_email(row["address"])), "")
+        persona_email = getattr(getattr(config, "persona", None), "email", "") or ""
+        email_provider = config.channels.email.provider if config is not None else ""
+        provider_ready = _email_provider_ready(email_provider, _read_env_file()) if email_provider else False
+        real_persona_email = persona_email if (provider_ready and not _is_placeholder_email(persona_email)) else ""
+        inbox = configured_box or real_persona_email
         last_form = next((l for l in leads_ if l.get("via") == "form_email"), None)
         return {
             "leads": leads_,
             "inbox_address": inbox,
+            "inbox_configured": bool(inbox),
+            "inbox_placeholder": (not configured_box) and bool(persona_email) and _is_placeholder_email(persona_email),
             "last_form_lead": ({"at": last_form.get("created_at"), "form_name": last_form.get("form_name") or ""}
                                if last_form else None),
             "needs_you": await state.count_leads_needing_you(),
@@ -2292,6 +2407,9 @@ async def export_suppressions():
     while True:
         rows = await state.list_suppressions(limit=1000, offset=offset)
         for r in rows:
+            # Never expose shared-catalog coordinates via local suppressions export
+            if str(r.get("source") or "").strip().lower() == "shared_catalog":
+                continue
             writer.writerow([_csv_safe(r["kind"]), _csv_safe(r["value"]), _csv_safe(r["reason"]),
                              _csv_safe(r["source"]), r["created_at"]])
         if len(rows) < 1000:
@@ -2409,9 +2527,15 @@ async def agent_report(limit: int = 12):
     recent = bool(last_seen) and str(last_seen) >= (
         datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
     off = await _agent_is_off()
+    active_provider = _active_provider()
+    ai_enabled = active_provider != "off"
+    brain_cfg = _active_brain()
+    configured_provider = (getattr(brain_cfg, "provider", "") or "") if brain_cfg else ""
     return {
-        "name": _agent_name(),
-        "chip": "off" if off else ("working" if running else ("connected" if recent else "not_connected")),
+        "name": "No AI" if not ai_enabled else _agent_name(),
+        "ai_enabled": ai_enabled,
+        "configured_provider": configured_provider,
+        "chip": "off" if off else ("ai_off" if not ai_enabled else ("working" if running else ("connected" if recent else "not_connected"))),
         "engine_running": running, "last_seen": last_seen,
         "day": day, "log": merged[:limit],
     }
@@ -2545,16 +2669,16 @@ class _NavBus:
 _nav = _NavBus()
 
 
-async def _go(screen: str) -> dict:
-    if not _nav.open_tabs():
+async def _go(screen: str, nav: _NavBus) -> dict:
+    if not nav.open_tabs():
         return {"ok": True, "delivered": False, "open_tabs": 0, "page": screen}
-    seq = _nav.push(screen)
+    seq = nav.push(screen)
     deadline = time.monotonic() + _NavBus.ACK_SECONDS
     while time.monotonic() < deadline:
-        if _nav.acks.get(seq):
-            return {"ok": True, "delivered": True, "open_tabs": _nav.open_tabs(), "page": screen}
+        if nav.acks.get(seq):
+            return {"ok": True, "delivered": True, "open_tabs": nav.open_tabs(), "page": screen}
         await asyncio.sleep(0.05)
-    return {"ok": True, "delivered": False, "open_tabs": _nav.open_tabs(), "page": screen}
+    return {"ok": True, "delivered": False, "open_tabs": nav.open_tabs(), "page": screen}
 
 
 @app.post("/api/navigate")
@@ -2565,7 +2689,7 @@ async def navigate(request: Request):
     screen = page_for(str(body.get("page") or ""))
     if screen is None:
         return JSONResponse({"ok": False, "message": "That isn't a page."}, status_code=400)
-    return await _go(screen)
+    return await _go(screen, getattr(request.app.state, "navigation", _nav))
 
 
 # ── A card's own way in, for apps that don't pass a card's clicks on ──
@@ -2641,7 +2765,7 @@ async def navigate_card(request: Request):
     screen = page_for(str(body.get("page") or ""))
     if screen is None:
         return JSONResponse({"ok": False, "message": "That isn't a page."}, status_code=400)
-    return await _go(screen)
+    return await _go(screen, getattr(request.app.state, "navigation", _nav))
 
 
 def _tab_id(value) -> str:
@@ -2659,18 +2783,19 @@ async def navigate_next(request: Request, after: int = -1, tab: str = ""):
     tab = _tab_id(tab)
     if not tab:
         return JSONResponse({"error": "tab id required"}, status_code=400)
-    _nav.tabs[tab] = time.monotonic()
-    if after < 0 or after > _nav.seq:
-        return {"seq": _nav.seq}
-    if _nav.seq > after:
-        return {"seq": _nav.seq, "page": _nav.page}
-    event = _nav.changed
+    nav = getattr(request.app.state, "navigation", _nav)
+    nav.tabs[tab] = time.monotonic()
+    if after < 0 or after > nav.seq:
+        return {"seq": nav.seq}
+    if nav.seq > after:
+        return {"seq": nav.seq, "page": nav.page}
+    event = nav.changed
     try:
         await asyncio.wait_for(event.wait(), timeout=_NavBus.LISTEN_SECONDS)
     except asyncio.TimeoutError:
         pass
-    _nav.tabs[tab] = time.monotonic()
-    return {"seq": _nav.seq, "page": _nav.page} if _nav.seq > after else {"seq": _nav.seq}
+    nav.tabs[tab] = time.monotonic()
+    return {"seq": nav.seq, "page": nav.page} if nav.seq > after else {"seq": nav.seq}
 
 
 @app.post("/api/navigate/ack")
@@ -2684,9 +2809,10 @@ async def navigate_ack(request: Request):
         seq = int(body.get("seq"))
     except (TypeError, ValueError):
         seq = -1
-    if tab and seq in _nav.acks:
-        _nav.acks[seq].add(tab)
-        _nav.tabs[tab] = time.monotonic()
+    nav = getattr(request.app.state, "navigation", _nav)
+    if tab and seq in nav.acks:
+        nav.acks[seq].add(tab)
+        nav.tabs[tab] = time.monotonic()
     return {"ok": True}
 
 
@@ -3380,25 +3506,17 @@ async def sending_toggle(action: str, request: Request):
 
 @app.get("/api/export/prospects.csv")
 async def export_prospects(all: bool = False, min_score: int = 0, email_status: str = ""):
-    """Sequencer-ready CSV download of the prospect list."""
-    from sellbird.state import StateManager
-    from sellbird.export import export_prospects_csv
+    """Disabled: prospecting/catalog contact exports (including all=true) are prohibited."""
+    return _export_disabled_response()
 
-    state = StateManager(db_path=str(DB_PATH))
-    try:
-        await state.init_db()
-        statuses = [s.strip() for s in email_status.split(",") if s.strip()] or None
-        _, text = await export_prospects_csv(
-            state, email_statuses=statuses, min_score=min_score, include_all=all,
-        )
-    except Exception as e:
-        logger.warning("Prospect export failed: %s", e)
-        text = ""
-    return PlainTextResponse(
-        text,
-        media_type="text/csv",
-        headers={"Content-Disposition": 'attachment; filename="prospects.csv"'},
-    )
+
+@app.post("/api/export/selected-prospects.csv")
+async def export_selected_prospects(request: Request):
+    """Disabled: exporting selected prospecting contacts is prohibited."""
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    return _export_disabled_response()
 
 
 @app.get("/api/campaigns")
@@ -3923,7 +4041,19 @@ async def get_activity():
 
 _discovery_task: asyncio.Task | None = None
 _discovery_report: dict | None = None
+_discovery_preview_home = ""
 _discovery_kind = "discover"   # or "profile": reading sites has no stop switch
+
+
+def _discovery_terms(body: dict, key: str) -> list[str]:
+    values = body.get(key)
+    if values is None:
+        return []
+    if not isinstance(values, list) or len(values) > 20 or any(
+        not isinstance(value, str) or len(value) > 120 for value in values
+    ):
+        raise ValueError(f"Use up to 20 {key}, each at most 120 characters.")
+    return list(dict.fromkeys(value.strip() for value in values if value.strip()))
 
 
 def _discovery_queries(body: dict, config):
@@ -3933,13 +4063,98 @@ def _discovery_queries(body: dict, config):
     problem = preset_problem(preset, str(body.get("provider") or ""), config=config)
     if problem:
         raise ValueError(problem)
-    cities = [c.strip() for c in (body.get("cities") or []) if c.strip()] or None
     return build_queries(
-        config, cities=cities,
+        config,
+        cities=_discovery_terms(body, "cities") or None,
+        industries=_discovery_terms(body, "industries") or None,
         depth=int(body.get("depth") or 30),
         limit=int(body.get("limit") or 100),
         preset=preset,
     )
+
+
+@app.post("/api/directory/{action}")
+async def private_directory(action: str, request: Request):
+    """Own dashboard only, including reads of private imported correspondence."""
+    import sqlite3
+    from sellbird import directory
+
+    require_self_hosted("local_discovery")
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    path = Path(DB_PATH).with_name(directory.FILE)
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > directory.MAX_BYTES * 2:
+            return _refuse("CSV trop volumineux.", 413)
+        raw.extend(chunk)
+    try:
+        body = json.loads(raw or b"{}")
+        if not isinstance(body, dict):
+            raise ValueError
+    except (ValueError, RecursionError):
+        return _refuse("Requête illisible.", 400)
+
+    def run():
+        if action == "metadata":
+            return {"inbox": str(path.parent / directory.INBOX)}
+        if action == "personal":
+            return directory.save_private_work(path, body)
+        if action == "titles":
+            return {"titles": directory.saved_titles(path)}
+        if action == "export":
+            return _export_disabled_response()
+        if action == "search":
+            if any(not isinstance(body.get(k, ""), str) or len(body.get(k, "")) > 256
+                   for k in ("country", "state", "keywords", "role", "city", "industry", "company")):
+                raise ValueError("Filtre trop long.")
+            if body.get("entity", "") not in ("", "people", "companies"):
+                raise ValueError("Type de recherche incorrect.")
+            if not isinstance(body.get("page", 1), int):
+                raise ValueError("Page incorrecte.")
+            return directory.search(path, body)
+        if action == "sync":
+            return directory.scan(path)
+        if action in ("inspect", "preview", "import"):
+            text, name = body.get("text"), body.get("filename")
+            if not isinstance(text, str) or not isinstance(name, str) or len(name) > 255:
+                raise ValueError("Fichier incorrect.")
+            encoding = body.get("encoding", "utf-8")
+            if encoding not in ("utf-8", "windows-1252"):
+                raise ValueError("Encodage CSV incorrect.")
+            try:
+                content = text.encode(encoding)
+            except UnicodeEncodeError:
+                raise ValueError("Encodage CSV incorrect. Enregistrez le fichier en UTF-8.") from None
+            if action == "inspect":
+                return directory.inspect_csv(path, content)
+            modified = body.get("modified")
+            if modified is not None and not isinstance(modified, (int, float)):
+                raise ValueError("Date du fichier incorrecte.")
+            mapping = body.get("mapping")
+            if mapping is not None and not isinstance(mapping, (list, dict)):
+                raise ValueError("Correspondance de colonnes incorrecte.")
+            return directory.ingest(path, content, Path(name).name, action == "preview", modified, mapping=mapping)
+        if action == "save":
+            card, ident = body.get("card"), body.get("id", 0)
+            if not isinstance(card, dict) or not isinstance(ident, int) or not 0 <= ident < 2**63:
+                raise ValueError("Fiche incorrecte.")
+            with directory.connect(path, True) as db:
+                result = directory.save(db, {k: card.get(k, "") for k in directory.EDIT},
+                                        "Saisie locale", ident, body.get("updated"))
+                directory.repair(db)
+            return {"result": result}
+        return _refuse("Opération inconnue.", 404)
+
+    try:
+        return await asyncio.to_thread(run)
+    except UnicodeError:
+        return _refuse("Encodage incorrect. Utilisez un CSV UTF-8.", 400)
+    except ValueError as exc:
+        return _refuse(str(exc), 400)
+    except (OSError, sqlite3.Error):
+        return _refuse("Accès impossible à la base locale. Vérifiez le dossier et l’espace libre.", 500)
 
 
 @app.get("/api/discover/providers")
@@ -3951,15 +4166,22 @@ async def get_discovery_providers():
 
         state = _state()
         await state.init_db()
+        selected = await state.get_setting("discovery_provider") or DEFAULT_PROVIDER
+        paused = await state.get_setting("discovery_paused")
+        unprofiled = await state.count_companies_needing_profile()
+        running = bool(_discovery_task and not _discovery_task.done())
+        report = _discovery_report
+        if report and _discovery_preview_home != str(DB_PATH):
+            report = {key: value for key, value in report.items() if key != "people"}
         return {
             "providers": provider_menu(load_env().model_dump()),
             "default": DEFAULT_PROVIDER,
-            "selected": await state.get_setting("discovery_provider") or DEFAULT_PROVIDER,
-            "paused": await state.get_setting("discovery_paused"),
-            "running": bool(_discovery_task and not _discovery_task.done()),
+            "selected": selected,
+            "paused": paused,
+            "running": running,
             "running_kind": _discovery_kind,
-            "unprofiled": await state.count_companies_needing_profile(),
-            "last_report": _discovery_report,
+            "unprofiled": unprofiled,
+            "last_report": report,
         }
     except Exception as e:
         logger.exception("discovery providers failed")
@@ -3972,6 +4194,7 @@ async def estimate_discovery(request: Request):
     try:
         from sellbird.collectors.discover import PROVIDERS, estimate_cost
         from sellbird.config import load_config
+        from sellbird.pipeline import PEOPLE_SITE_LIMIT
 
         body = await request.json()
         provider = body.get("provider") or ""
@@ -3981,6 +4204,7 @@ async def estimate_discovery(request: Request):
 
         try:
             queries = _discovery_queries(body, load_config())
+            titles = _discovery_terms(body, "titles")
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return {
@@ -3989,6 +4213,8 @@ async def estimate_discovery(request: Request):
             "query_count": len(queries),
             "estimated_cost": round(estimate_cost(provider, queries), 4),
             "free": PROVIDERS[provider].estimate(queries) == 0,
+            "titles": titles,
+            "people_site_limit": PEOPLE_SITE_LIMIT if titles else 0,
         }
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
@@ -4021,9 +4247,15 @@ async def start_discovery(request: Request):
         config = load_config()
         try:
             queries = _discovery_queries(body, config)
+            titles = _discovery_terms(body, "titles")
         except ValueError as e:
             return JSONResponse({"success": False, "message": str(e)}, status_code=400)
-        max_spend = float(body.get("max_spend") or 1.0)
+        try:
+            max_spend = float(body.get("max_spend", 1.0))
+        except (ValueError, TypeError):
+            return _refuse("Enter a valid spend cap.", 400)
+        if not 0 <= max_spend < float("inf"):
+            return _refuse("Enter a valid spend cap.", 400)
 
         state = _state()
         await state.init_db()
@@ -4034,18 +4266,25 @@ async def start_discovery(request: Request):
         _discovery_kind = "discover"
 
         async def _go():
-            global _discovery_report
+            global _discovery_report, _discovery_preview_home
             try:
                 # Discovery chains straight into profiling: reading the sites
                 # is free, and it is what makes the results worth anything.
                 result = await run_prospecting(state, config, provider, queries,
-                                               max_spend=max_spend)
+                                               max_spend=max_spend, contact_titles=titles)
                 _discovery_report = {
                     **(result.discover or {}),
                     "profiled_companies": result.profiled_companies,
                     "profile_observations": result.profile_observations,
                     "errors": result.errors,
                 }
+                if result.people is not None:
+                    result.people["id"] = uuid.uuid4().hex
+                    for index, candidate in enumerate(result.people["candidates"]):
+                        candidate["id"] = index
+                        candidate["saved"] = False
+                    _discovery_preview_home = str(DB_PATH)
+                    _discovery_report["people"] = result.people
             except Exception as exc:
                 logger.exception("discovery run failed")
                 _discovery_report = {"errors": [str(exc)], "stopped": "failed"}
@@ -4055,6 +4294,46 @@ async def start_discovery(request: Request):
         return {"success": True, "queries": len(queries)}
     except Exception as e:
         return JSONResponse({"success": False, "message": str(e)}, status_code=500)
+
+
+@app.post("/api/discover/contacts")
+async def save_discovery_contacts(request: Request):
+    """Save the people the operator selected from this search's public evidence."""
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+
+    from sellbird.models.prospect import Prospect
+
+    body = await _json_body(request)
+    preview = (_discovery_report or {}).get("people")
+    if _discovery_preview_home != str(DB_PATH) or not preview or body.get("run_id") != preview["id"]:
+        return _refuse("These search results have expired. Run the search again.")
+    contacts = preview["candidates"]
+    selected = body.get("ids")
+    if not isinstance(selected, list) or not 0 < len(selected) <= len(contacts) or any(
+        type(index) is not int or not 0 <= index < len(contacts) for index in selected
+    ):
+        return _refuse("Choose at least one contact from the search results.", 400)
+
+    state = _state()
+    await state.init_db()
+    for index in dict.fromkeys(selected):
+        contact = contacts[index]
+        if contact["saved"]:
+            continue
+        first_name, last_name = contact["first_name"], contact["last_name"]
+        company = contact["company"]
+        if not await state.prospect_exists(first_name=first_name, last_name=last_name, company=company):
+            identity = json.dumps([contact["company_id"], first_name.casefold(), last_name.casefold()])
+            await state.add_prospect(Prospect(
+                id=uuid.uuid5(uuid.NAMESPACE_URL, f"sellbird:public-person:{identity}").hex,
+                first_name=first_name, last_name=last_name, company_id=contact["company_id"],
+                company=company, title=contact["title"], industry=contact["industry"],
+                source="company_site", source_url=contact["source_url"],
+            ))
+        contact["saved"] = True
+    return {"success": True}
 
 
 @app.post("/api/profile/run")
@@ -4363,6 +4642,7 @@ async def get_today():
             "open_conversations": open_convos,
             "needs_human": needs_human,
             "signals_proposed": len(proposed),
+            "signals_total": len(codes),
             "email_provider": _current_provider(),
             "unprofiled": unprofiled_count,
         }
@@ -4551,7 +4831,7 @@ async def get_today():
                 "action": "Read conversations", "tab": "conversations",
             })
 
-        return {"items": items, "stats": stats}
+        return {"items": items, "stats": stats, "paused": paused or ""}
     except Exception as e:
         logger.exception("today load failed")
         return {"items": [], "stats": stats, "error": str(e)}
@@ -4802,32 +5082,8 @@ def _csv_cell(value):
 
 @app.get("/api/cohort.csv")
 async def export_cohort(require: str = "", exclude: str = "", ranges: str = ""):
-    """The whole cohort as a CSV download — every match, not just one page."""
-    import csv
-    import io
-
-    buf = io.StringIO()
-    writer = csv.writer(buf)
-    writer.writerow(["name", "domain", "website", "industry", "location"])
-    try:
-        codes = _codes(require)
-        excluded = _codes(exclude)
-        bounds = _ranges(ranges)
-        if codes or bounds:
-            _, rows = await _cohort_companies(codes, excluded, ranges=bounds)
-            for r in rows:
-                writer.writerow([_csv_cell(r.get(k)) for k in
-                                 ("name", "domain", "website", "industry", "location")])
-    except ValueError as e:
-        return JSONResponse({"error": str(e)}, status_code=400)
-    except Exception as e:
-        logger.warning("Cohort export failed: %s", e)
-        return JSONResponse({"error": "Cohort export failed"}, status_code=500)
-    return PlainTextResponse(
-        buf.getvalue(),
-        media_type="text/csv",
-        headers={"Content-Disposition": 'attachment; filename="cohort.csv"'},
-    )
+    """Disabled: cohort CSV downloads are prohibited."""
+    return _export_disabled_response()
 
 
 @app.get("/api/runs")
@@ -4858,7 +5114,7 @@ WEB_DIR = (Path(__file__).resolve().parent / "web")
 
 
 TEXT_TYPES = {".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml"}
-BINARY_TYPES = {".woff2": "font/woff2", ".woff": "font/woff", ".png": "image/png"}
+BINARY_TYPES = {".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf", ".png": "image/png"}
 
 
 @app.get("/static/{path:path}")
@@ -4890,7 +5146,10 @@ async def static_file(path: str):
 
 @app.get("/", response_class=HTMLResponse)
 async def dashboard():
-    return (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    if _active_provider() == "off":
+        html = html.replace('<html lang="en">', '<html lang="en" data-ai="off">', 1)
+    return html
 
 
 class DashboardSetupError(Exception):
@@ -4936,8 +5195,10 @@ async def get_instance():
 
 
 from sellbird.inbox_routes import router as _inbox_router  # noqa: E402
+from sellbird.shared_catalog_routes import router as _shared_catalog_router  # noqa: E402
 
 app.include_router(_inbox_router)
+app.include_router(_shared_catalog_router)
 
 
 # ── Extensions (sellbird.extensions): their routes, after every built-in one,
@@ -4959,6 +5220,8 @@ def build_app(*, guard: Middleware | None = None, routers: Sequence[APIRouter] =
     sign-in instead of the dashboard token). Set ``state.home`` on the result
     to run its requests in that home."""
     new = FastAPI(title=app.title, docs_url=None, redoc_url=None, openapi_url=None)
+    # Each hosted profile has its own tabs and asyncio event loop.
+    new.state.navigation = _NavBus()
     for router in routers:
         new.include_router(router)
     new.router.routes.append(Mount("", app=app.router))
@@ -4987,6 +5250,7 @@ def start_dashboard(host: str = "127.0.0.1", port: int = 5555):
     from sellbird import dashboard_instance
     dashboard_instance.write(DB_PATH.parent, host=bind, port=port, instance=INSTANCE_ID)
     try:
+        app.state.directory_watch = True
         uvicorn.run(app, host=bind, port=port, log_level="warning",
                     use_colors=False if sys.stdout is None else None,
                     proxy_headers=False, server_header=False, date_header=False)

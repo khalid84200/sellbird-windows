@@ -60,8 +60,8 @@ def cmd_autostart(args, *, platform=None, runner=subprocess.run, env=None, home=
 # ── `sellbird tray` ──
 
 def register(subparsers) -> None:
-    sub = subparsers.add_parser("tray", help=_tr("Menu-bar icon: start, stop and open Sellbird",
-                                                "Icône pour démarrer, arrêter et ouvrir Sellbird"))
+    sub = subparsers.add_parser("tray", help=_tr("Menu-bar icon: start, stop and open Lodége Prospection",
+                                                "Icône pour démarrer, arrêter et ouvrir Lodége Prospection"))
     sub.add_argument("--status", action="store_true",
                      help=_tr("Print whether it's running and the next setup step, then exit",
                               "Afficher l’état et la prochaine étape de configuration, puis quitter"))
@@ -90,7 +90,7 @@ def cmd_tray(args, *, data_dir=None, transport=None, autostart=None):
     if args.status:
         status = tray.TrayController(data_dir, port=port, transport=transport).status()
         language = native_language()
-        print("  " + _tr("Sellbird: ", "Sellbird : ") + tray.state_label(status, language))
+        print("  " + _tr("Lodége Prospection: ", "Lodége Prospection : ") + tray.state_label(status, language))
         if status.error:
             print(f"  {tray.status_error(status.error, language)}")
         elif status.dashboard != "running":

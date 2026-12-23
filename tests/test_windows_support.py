@@ -26,7 +26,7 @@ def _text_io_without_encoding(tree):
         if name not in ("open", "read_text", "write_text"):
             continue
         if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and \
-                func.value.id in ("os", "webbrowser", "aiosqlite", "sqlite3"):
+                func.value.id in ("os", "webbrowser", "aiosqlite", "sqlite3", "Image"):  # Pillow opens binary images
             continue
         if any(k.arg == "encoding" for k in node.keywords):
             continue
@@ -36,6 +36,11 @@ def _text_io_without_encoding(tree):
         if name == "open" and isinstance(mode, str) and "b" in mode:
             continue
         yield node.lineno
+
+
+def test_image_open_is_binary_but_adjacent_text_still_needs_encoding():
+    tree = ast.parse("Image.open('logo.png')\nopen('settings.txt')\npath.open()")
+    assert list(_text_io_without_encoding(tree)) == [2, 3]
 
 
 def test_every_text_file_is_read_and_written_as_utf8():

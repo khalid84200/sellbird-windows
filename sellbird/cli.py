@@ -305,7 +305,9 @@ def cmd_status(args):
             await state.get_setting(BRAIN_STATUS_KEY),
             brain_config.provider if brain_config else "")
         healthy = True
-        if getattr(args, "check", False):
+        if brain_config is not None and not brain_config.enabled:
+            print("  Brain:                disabled (prospecting is available)")
+        elif getattr(args, "check", False):
             if brain_config is None:
                 print(f"  Brain:                config error: {config_error}")
                 healthy = False

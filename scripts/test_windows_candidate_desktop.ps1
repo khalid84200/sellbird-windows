@@ -111,11 +111,12 @@ $candidate = Join-Path $Artifact $report.setup
 if ((Get-FileHash -LiteralPath $candidate).Hash -ine $report.sha256) { throw 'The desktop candidate changed.' }
 Install-Sellbird $candidate 'desktop-upgrade.log' @('/SELLBIRDUPDATE')
 if (-not $before.Process.WaitForExit(10000)) { throw 'The original Sellbird window did not exit cooperatively.' }
+$app = Join-Path $install 'Lodége Prospection.exe'
 $after = Wait-InstalledWindow $before.Instance
 $registered = Get-ItemProperty -LiteralPath $key
 if ($registered.DisplayVersion -ne $report.product_version -or $registered.InstallLocation.TrimEnd('\') -ine $install -or
     (Get-FileHash -LiteralPath $app).Hash -ine $report.sellbird_exe_sha256) {
-    throw 'The automatically reopened Sellbird is not the verified candidate installation.'
+    throw 'The automatically reopened Lodége Prospection is not the verified candidate installation.'
 }
 if (-not $after.Process.CloseMainWindow()) { throw 'Could not close the test window.' }
 @(

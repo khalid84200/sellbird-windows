@@ -1,0 +1,144 @@
+/* Lodége Prospection · Standard / Premium. Keep one layout and the existing theme preference.
+   Local Poppins faces, SIL Open Font License in fonts/Poppins-OFL.txt. */
+@font-face { font-family: Poppins; font-weight: 400; font-display: swap; src: url('/static/fonts/Poppins-Regular.ttf') format('truetype'); }
+@font-face { font-family: Poppins; font-weight: 500; font-display: swap; src: url('/static/fonts/Poppins-Medium.ttf') format('truetype'); }
+@font-face { font-family: Poppins; font-weight: 600; font-display: swap; src: url('/static/fonts/Poppins-SemiBold.ttf') format('truetype'); }
+
+/* app.css already sets color-scheme for auto, light and dark. Older engines
+   without light-dark() retain the original paired palette. */
+@supports (color: light-dark(white, black)) {
+  :root, :root[data-theme], :root:not([data-theme]) {
+    --sans: Poppins, Geist, 'Segoe UI', sans-serif;
+    --canvas: light-dark(#f6f4fc, #120e1e);
+    --paper: var(--canvas);
+    --surface: light-dark(#fff, #211a31);
+    --subtle: light-dark(#f7f5fc, #1b152b);
+    --hover: light-dark(#f0ebfa, #352447);
+    --chip: var(--subtle);
+    --fg: light-dark(#302346, #f6f0ff);
+    --fg2: light-dark(#615773, #ccbfdc);
+    --fg3: light-dark(#685d79, #bfb0d0);
+    --line: light-dark(#e1daee, #41344f);
+    --line2: light-dark(#cbc0de, #604976);
+    --field-edge: light-dark(#9082a9, #9075a5);
+    --c1: var(--accent);
+    --chart-muted: light-dark(#cfc3ea, #84689d);
+    --track: var(--line);
+    --accent: light-dark(#7052b8, #e2b6ff);
+    --accent-h: light-dark(#563698, #f6d6ff);
+    --on: light-dark(white, #240e31);
+    --soft: light-dark(#eee8fc, #422453);
+    --accent-line: light-dark(#b49ade, #c183de);
+    --active: light-dark(#6040a3, #e2b6ff);
+    --active-bg: light-dark(#f1ecfc, #3b244f);
+    --active-line: light-dark(#c6b4ec, #8555a2);
+    --good: light-dark(#0a7359, #75e0bd);
+    --good-bg: light-dark(#e3f6ee, #0b3734);
+    --good-line: light-dark(#98d7c0, #316257);
+    --bad: light-dark(#b82d3b, #ff9fab);
+    --bad-bg: light-dark(#fff0f2, #3a1c2a);
+    --bad-line: light-dark(#eea8b0, #804251);
+    --wait: light-dark(#914f00, #ffba78);
+    --wait-bg: light-dark(#fff3e4, #372819);
+    --wait-line: light-dark(#e2bc89, #77522e);
+    --note: var(--fg2);
+    --note-bg: var(--subtle);
+    --sb-heading: light-dark(#302346, #f6e3ff);
+    --sb-focus: light-dark(#7052b8, #f9b0da);
+    --sb-rail: light-dark(#fff, #171124);
+    --sb-halo: light-dark(transparent, #41205a);
+    --sb-ruby: light-dark(transparent, #58143e);
+    --sb-button: linear-gradient(115deg, light-dark(#7052b8, #7938ac),
+      light-dark(#7052b8, #912783) 54%, light-dark(#7052b8, #b21e60));
+    --sb-rim: light-dark(#7052b8, #dc83c2);
+    --sb-edge: light-dark(#e1daee, #704375);
+    --r-ctl: 9px;
+    --r-panel: 13px;
+    --r-lg: 13px;
+  }
+  .frame {
+    background:
+      radial-gradient(ellipse at 95% 0%, var(--sb-ruby), transparent 52%),
+      radial-gradient(ellipse at 28% 0%, var(--sb-halo), transparent 72%), var(--canvas);
+    background-size: 100% 600px;
+    background-repeat: no-repeat;
+  }
+  .navlist, .brandrow { background: var(--sb-rail); }
+  .navlist { border-inline-end: 1px solid var(--sb-edge); }
+  .brandrow {
+    background-image: radial-gradient(ellipse 38% 170% at 50% 135%, var(--sb-ruby), transparent);
+    border-bottom-color: var(--sb-edge);
+  }
+  .logo { color: var(--accent); }
+  .navitem { color: var(--fg); }
+  .navitem svg { color: light-dark(#615773, #e2b6ff); }
+  .navitem.on {
+    color: light-dark(#59389c, #f6e3ff);
+    background: linear-gradient(110deg, var(--soft), light-dark(#f6f3fd, #532040));
+    box-shadow: inset 3px 0 var(--accent), inset 0 0 0 1px light-dark(transparent,#90579f);
+  }
+  .navitem.on svg { color: var(--sb-focus); }
+  .nav-drawer-head { border-bottom: 1px solid var(--line); }
+  .navlist .nav-drawer-head { padding-block: 4px 12px; margin-bottom: 8px; }
+  .section-head .answer { color: var(--sb-heading); }
+  .section-head:not(.has-answer) h1, .sec > h2, #dir-start strong { color: var(--sb-heading); }
+  .section-head:not(.has-answer) h1 { font-size: 1.5rem; line-height: 1.3; }
+  #screen-nav .pill.on, .chip-btn.on { color: var(--accent); border-bottom-color: var(--accent); }
+  .btn-primary:not(:disabled), .theme-switch button[aria-pressed="true"], .sc-tab[aria-selected="true"] {
+    background: var(--sb-button); color: white; border-color: var(--sb-rim);
+    box-shadow: inset 0 1px light-dark(transparent, #ffffff26), 0 2px 8px light-dark(transparent, #120a2180);
+  }
+  .dir-query-card, #dir-list { border-color: light-dark(var(--line), #5e4169); }
+  .dir-query-card { box-shadow: inset 0 1px light-dark(transparent, #e8beff29); }
+  .sb-scope button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--soft); }
+  .form-input, .sb-scope button { background-color: var(--surface); border-color: var(--field-edge); }
+  .btn-secondary { border-color: var(--field-edge); }
+  .dir-filters, #dir-list, #dir-stats, #dir-start, .sec { box-shadow: var(--shadow-xs); }
+  .dir-record:focus-visible, .navitem:focus-visible, :focus-visible { outline-color: var(--sb-focus); }
+  .form-input:focus { border-color: var(--sb-focus); }
+  :where(input[type="checkbox"], input[type="radio"]) { accent-color: var(--accent); }
+  @media (hover: hover) {
+    .btn-primary:hover:not(:disabled) { background: light-dark(#563698, #892269); }
+    .theme-switch button:hover:not([aria-pressed="true"]) { color: var(--fg); }
+  }
+}
+.appearance-shortcut {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 6px; margin: 6px 4px 0; padding: 10px 3px 0; border-top: 1px solid var(--line);
+  color: var(--fg2); font: 500 .75rem/1.4 var(--sans);
+}
+.appearance-shortcut select {
+  font: inherit; min-height: 34px; max-width: 100%; padding: 4px;
+  border: 1px solid var(--field-edge); border-radius: var(--r-ctl); cursor: pointer;
+  background: var(--surface); color: var(--fg);
+}
+/* The ornament uses only free space. It cannot cover or displace controls. */
+.flight-line, .nav-compass, .premium-icon, .dir-monogram { display: none; }
+@media (min-width: 960px) {
+  @supports (color: light-dark(white, black)) {
+    html[data-ai="off"] .flight-line {
+      display: block; flex: 1 1 0; min-width: 0; height: 36px; pointer-events: none;
+    }
+    html[data-ai="off"] .brand-tools { flex: 0 1 auto; }
+  }
+}
+.dir-filters #dir-role { font-size: var(--fs-caption); }
+#dir-search-btn { min-height: 42px; padding-inline: 16px; }
+.appearance-row, .theme-switch { flex-wrap: wrap; }
+.appearance-row .grow { flex-basis: 13rem; }
+.theme-switch { max-width: 100%; }
+.theme-switch button {
+  width: auto; display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px;
+  min-height: 38px; height: auto; font: 500 var(--fs-caption)/1.4 var(--sans);
+}
+.brandrow { min-height: 54px; height: auto; padding-block: 8px; flex-wrap: wrap; align-items: center; }
+.brandrow .brandbtn { padding-block: 2px; min-height: 38px; overflow: visible; }
+.brand-tools { max-width: 100%; flex-wrap: wrap; }
+.brandrow .nav-pause-btn { white-space: normal; min-height: 32px; padding-block: 5px; }
+.navlist .navitem { min-height: 44px; }
+@media (max-height: 620px) {
+  .navlist .navitem { min-height: 40px; }
+}
+@media (forced-colors: active) {
+  .navitem.on, .theme-switch button[aria-pressed="true"] { outline: 2px solid Highlight; outline-offset: -3px; }
+}

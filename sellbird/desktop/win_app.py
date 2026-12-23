@@ -1,11 +1,11 @@
 """Windows desktop application entry point for Sellbird (Antigravity edition).
 
-Double-clicking ``Sellbird.exe`` (no CLI arguments) seeds the per-user home
+Double-clicking ``Lodége Prospection.exe`` (no CLI arguments) seeds the per-user home
 folder (``%APPDATA%\\sellbird``), starts the local FastAPI dashboard on
 loopback, and opens it inside a native Windows WebView2 window via PyWebView.
 
-If CLI arguments are supplied (e.g. ``Sellbird.exe status --check`` or
-``Sellbird.exe train https://example.com``), execution delegates directly to
+If CLI arguments are supplied (e.g. ``Lodége Prospection.exe status --check`` or
+``Lodége Prospection.exe train https://example.com``), execution delegates directly to
 ``sellbird.cli.main()`` so the same executable works for both GUI and CLI.
 """
 
@@ -96,6 +96,7 @@ def launch_desktop(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> int:
         url = existing_url
     else:
         dashboard.app.state.windows_update = WindowsUpdate.for_desktop()
+        dashboard.app.state.directory_watch = True
         chosen_port = _find_available_port(host, port)
         url = dashboard.dashboard_url(host, chosen_port)
         dashboard_instance.write(
@@ -123,11 +124,13 @@ def launch_desktop(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> int:
         if not _wait_for_server(host, chosen_port, timeout=20.0):
             if owns_instance:
                 dashboard_instance.remove(data_dir, instance=dashboard.INSTANCE_ID)
-            raise RuntimeError(f"Sellbird dashboard did not start on http://{host}:{chosen_port}")
+            raise RuntimeError(f"Lodége Prospection did not start on http://{host}:{chosen_port}")
 
     try:
+        # WebView2 otherwise silently cancels CSV downloads. Show its Save As dialog.
+        webview.settings["ALLOW_DOWNLOADS"] = True
         webview.create_window(
-            "Sellbird (Antigravity)",
+            "Lodége Prospection",
             url,
             width=1280,
             height=840,
@@ -147,7 +150,7 @@ def launch_desktop(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> int:
 def main(argv: list[str] | None = None) -> None:
     multiprocessing.freeze_support()
     args = list(sys.argv[1:] if argv is None else argv)
-    # Normalize python-style invocations like `Sellbird.exe -P -m sellbird run`
+    # Normalize python-style invocations like `Lodége Prospection.exe -P -m sellbird run`
     while args and args[0] == "-P":
         args.pop(0)
     if len(args) >= 2 and args[0] == "-m" and args[1] == "sellbird":

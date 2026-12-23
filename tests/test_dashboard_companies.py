@@ -80,26 +80,13 @@ def test_profile_has_register_row_and_observations(client):
     assert client.get("/api/companies/nope/profile").status_code == 404
 
 
-def test_register_csv_lists_every_company(client):
+def test_register_csv_export_route_is_disabled(client):
     resp = client.get("/api/export/companies.csv")
-    assert resp.status_code == 200
-    assert "company-register.csv" in resp.headers["content-disposition"]
-    lines = resp.text.lstrip("﻿").splitlines()
-    assert lines[0].startswith("company,website,sector,area,fit,why_selected,status")
-    assert len(lines) == 4
-    assert "Quiet Mill" in resp.text and "Not processed yet" in resp.text
+    assert resp.status_code == 403
+    assert resp.json()["error"] == "export_disabled"
 
 
 def test_best_fit_first_across_more_than_the_page_cap(client, monkeypatch):
     monkeypatch.setattr(dash, "COMPANIES_TAB_LIMIT", 2)
     rows = client.get("/api/companies").json()
     assert [r["id"] for r in rows] == ["c1", "c2"]
-
-
-def test_register_export_failure_is_an_error(client, monkeypatch):
-    import sellbird.register as register
-
-    async def broken(*a, **k):
-        raise RuntimeError("boom")
-    monkeypatch.setattr(register, "build_register", broken)
-    assert client.get("/api/export/companies.csv").status_code == 500

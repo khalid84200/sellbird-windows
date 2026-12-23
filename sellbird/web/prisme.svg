@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 240" preserveAspectRatio="none" fill="none">
+  <!-- A transparent piece of cut amethyst. Keep the central band clear for text. -->
+  <defs>
+    <linearGradient id="ice" x1="0" x2="1" y1="0" y2=".55">
+      <stop stop-color="#dbdaff" stop-opacity=".54"/>
+      <stop offset=".35" stop-color="#9b96ff" stop-opacity=".32"/>
+      <stop offset="1" stop-color="#8350ee" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="wine" x1="1" y1="1" x2=".28" y2=".1">
+      <stop stop-color="#ffcafa" stop-opacity=".68"/>
+      <stop offset=".42" stop-color="#f581ff" stop-opacity=".48"/>
+      <stop offset="1" stop-color="#ba3df8" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="thread">
+      <stop stop-color="#b097ff" stop-opacity="0"/>
+      <stop offset=".48" stop-color="#ff94ff" stop-opacity=".65"/>
+      <stop offset=".76" stop-color="#ffefff"/>
+      <stop offset="1" stop-color="#e4a8ff" stop-opacity=".15"/>
+    </linearGradient>
+    <radialGradient id="flare">
+      <stop stop-color="#fff"/>
+      <stop offset=".15" stop-color="#ffb4fe" stop-opacity=".84"/>
+      <stop offset=".52" stop-color="#e757ff" stop-opacity=".28"/>
+      <stop offset="1" stop-color="#c939f8" stop-opacity="0"/>
+    </radialGradient>
+    <path id="spark" d="M0 -9 1 -1 12 0 1 1 0 9 -1 1 -12 0 -1 -1Z" fill="#fff1ff"/>
+  </defs>
+  <path fill="url(#ice)" d="M0 0H336L43 31 0 93Z"/>
+  <path fill="url(#ice)" opacity=".64" d="M0 167 43 31 176 0 0 0Z"/>
+  <path fill="#2c1678" opacity=".27" d="M43 31 0 167V95Z"/>
+  <path fill="url(#ice)" opacity=".34" d="m116 0 247 73L568 0Z"/>
+  <path stroke="url(#ice)" d="M0 153 43 31 352 0M43 31 176 0M0 93 43 31"/>
+  <path fill="url(#wine)" opacity=".63" d="M1200 69 1101 196 781 240H1200Z"/>
+  <path fill="url(#wine)" d="M1200 143 1101 196 959 240H1200Z"/>
+  <path fill="#421761" opacity=".48" d="M1101 196 1200 143 1200 215Z"/>
+  <path fill="url(#wine)" opacity=".5" d="M1200 186 996 240H1200Z"/>
+  <path fill="url(#wine)" opacity=".58" d="M1031 240 1150 229 1200 68 1200 240Z"/>
+  <path stroke="url(#thread)" opacity=".65" d="m810 240 291-44 99-127m-237 171 138-44 99-53m-50 86 50-161"/>
+  <path fill="url(#wine)" opacity=".45" d="M515 240Q1116 240 1200 36V76Q1068 236 515 240Z"/>
+  <path stroke="url(#thread)" d="M545 239Q1097 235 1204 44"/>
+  <path stroke="url(#thread)" opacity=".55" d="M683 240Q1105 222 1219 63M850 253Q1156 196 1198 16"/>
+  <ellipse fill="url(#flare)" cx="1034" cy="164" rx="72" ry="24"/>
+  <use href="#spark" x="1034" y="164"/>
+  <use href="#spark" transform="translate(174 18) scale(.6)"/>
+  <use href="#spark" transform="translate(1147 207) scale(.51)"/>
+  <path fill="url(#thread)" d="m904 207 30-15-16 13Z M1084 131 1098 113 1094 126Z M1182 76 1186 58 1188 67Z"/>
+</svg>

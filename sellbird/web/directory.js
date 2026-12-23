@@ -1,0 +1,1827 @@
+// Private address book. Nothing in this screen queues a prospect or contacts a site.
+const localDirectory = (() => {
+  const esc = s => (typeof escHtml === 'function' ? escHtml(s) : String(s ?? '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'));
+  const T = (fr, en) => (window.sbT ? window.sbT(fr, en) : fr);
+  const loc = () => (window.sellbirdI18n?.locale || 'fr-FR');
+  const el = key => document.getElementById('dir-' + key);
+  const labelsFr = {name:'Nom complet', title:'Poste', company:'Entreprise', domain:'Domaine',
+    country:'Pays', city:'Ville', industry:'Secteur', size:'Effectif', email:'E-mail',
+    phone:'Téléphone direct', company_city:'Ville de l’entreprise', company_country:'Pays de l’entreprise',
+    company_phone:'Standard de l’entreprise', linkedin:'Lien LinkedIn', notes:'Notes personnelles'};
+  const labelsEn = {name:'Full name', title:'Job title', company:'Company', domain:'Domain',
+    country:'Country', city:'City', industry:'Industry', size:'Headcount', email:'Email',
+    phone:'Direct phone', company_city:'Company city', company_country:'Company country',
+    company_phone:'Company phone', linkedin:'LinkedIn URL', notes:'Personal notes'};
+  const fieldLabel = k => T(labelsFr[k] || k, labelsEn[k] || k);
+  const importLabels = {...labelsFr, first_name:'Prénom', last_name:'Nom de famille', campaign:'Campagne',
+    sent:'Envois', first:'Premier envoi', last:'Dernier envoi', status:'Statut', replied:'Réponse reçue',
+    bounced:'Rebond', unsubscribed:'Désinscrit', reply_at:'Date de réponse', reply:'Dernière réponse',
+    corporate_phone:'Standard', no_call:'Ne pas appeler', was_sent:'E-mail envoyé', email_quality:'Qualité e-mail',
+    email_checked:'Date de vérification', observed:'Date de relevé', inferred:'Secteur déduit'};
+  const importLabelsEn = {...labelsEn, first_name:'First name', last_name:'Last name', campaign:'Campaign',
+    sent:'Sent', first:'First send', last:'Last send', status:'Status', replied:'Replied', bounced:'Bounced',
+    unsubscribed:'Unsubscribed', reply_at:'Reply date', reply:'Latest reply', corporate_phone:'Company phone',
+    no_call:'Do not call', was_sent:'Email sent', email_quality:'Email quality', email_checked:'Verification date',
+    observed:'Observation date', inferred:'Inferred industry'};
+  const statesFr = {reply:'A répondu', sent:'Déjà contacté', blocked:'Désinscrit',
+    bounce:'Rebond', unknown:'Sans historique'};
+  const statesEn = {reply:'Replied', sent:'Contacted', blocked:'Unsubscribed',
+    bounce:'Bounced', unknown:'No history'};
+  const stateLabel = s => T(statesFr[s] || s, statesEn[s] || s);
+  const namesFr = {MA:'Maroc', CH:'Suisse', FR:'France', BE:'Belgique'};
+  const namesEn = {MA:'Morocco', CH:'Switzerland', FR:'France', BE:'Belgium'};
+  const countryLabel = code => Object.hasOwn(namesFr, code) ? T(namesFr[code], namesEn[code]) : code;
+  const stateFilterLabel = s => ({
+    reply: T('A répondu', 'Replied'),
+    sent: T('Contacté sans réponse', 'Contacted, no reply'),
+    blocked: T('Désinscrit', 'Unsubscribed'),
+    bounce: T('Rebond', 'Bounced'),
+    unknown: T('Sans historique', 'No history'),
+  })[s] || s;
+  const qualityFilterLabel = q => ({
+    missing: T('Sans e-mail', 'No email'),
+    estimated: T('E-mail estimé', 'Estimated email'),
+    verified: T('E-mail vérifié', 'Verified email'),
+    inferred: T('Secteur déduit', 'Inferred industry'),
+  })[q] || q;
+  const date = s => s ? new Date(s).toLocaleDateString(loc()) : '—';
+  const fmt = n => Number(n || 0).toLocaleString(loc());
+  const when = s => new Date(s).toLocaleString(loc(), {dateStyle:'short', timeStyle:'short'});
+  // Initials are decorative. Never build them from email or a job title.
+  function monogram(name) {
+    const words = (name || '').match(/[\p{L}\p{M}]+/gu);
+    if (!words) return '';
+    const initials = [words[0], ...(words.length > 1 ? [words.at(-1)] : [])]
+      .map(word => Array.from(word)[0]).join('').toUpperCase();
+    return `<span class="dir-monogram" aria-hidden="true" data-initials="${esc(initials)}"></span>`;
+  }
+  const qualityInfo = c => {
+    if (c.bounced === 'yes') return {label: T('Rebond signalé', 'Bounce reported'), cls: 'dir-qual-bad'};
+    if (!c.email) return {label: T('E-mail absent', 'No email'), cls: 'dir-qual-muted'};
+    if (c.email_quality?.toLowerCase() === 'verified') return {label: T('Vérifié selon la source', 'Verified by source'), cls: 'dir-qual-good'};
+    if (c.email_quality?.toLowerCase() === 'extrapolated') return {label: T('E-mail estimé', 'Estimated email'), cls: 'dir-qual-warn'};
+    return {label: T('E-mail à vérifier', 'Email to verify'), cls: 'dir-qual-neutral'};
+  };
+  const quality = c => qualityInfo(c).label;
+  const starSvg = saved => `<svg class="dir-star-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4 6.1 20.5l1.2-6.5L2.5 9.4l6.6-.9z" fill="${saved ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>`;
+  const opts = body => ({method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  const MULTI_KEYS = ['role', 'city', 'industry'];
+  const ROLE_SUGGESTIONS = [
+    'Responsable maintenance', 'Responsable technique', 'Responsable production',
+    'Responsable des achats', 'Responsable qualité', 'Responsable logistique',
+    'Responsable industriel', 'Responsable méthodes', 'Responsable HSE',
+    'Responsable RH', 'Responsable des ressources humaines', 'DRH',
+    'Directeur d’usine', 'Directrice d’usine', 'Directeur de site', 'Directrice de site',
+    'Directeur technique', 'Directrice technique', 'Directeur industriel',
+    'Directeur de production', 'Directrice de production', 'Directeur de maintenance',
+    'Directeur RH', 'Directeur des ressources humaines', 'Directrice RH', 'Directrice des ressources humaines',
+    'Directeur général', 'Directrice générale', 'Directeur financier', 'Directeur commercial',
+    'Chef de maintenance', 'Chef de projet', 'Ingénieur maintenance', 'Technicien de maintenance',
+    'Plant Manager', 'Plant Director', 'Technical Director', 'Maintenance Manager',
+    'Production Manager', 'HR Manager', 'HR Director', 'Head of HR', 'CEO', 'CFO',
+  ];
+  const normTerm = s => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '').trim().toLowerCase()
+    .replace(/’/g, "'").replace(/\s+/g, ' ');
+  const splitTerms = raw => String(raw ?? '').split(';').map(s => s.trim()).filter(Boolean);
+  let data, editing, pending, revision = 0, scanning = false, previewId = 0;
+  let entity = 'people'; // people | companies
+  let lastScrollY = 0, lastMainScrollTop = 0, initialFields, saving = false;
+  let activeCardId = null, lastOpenedIndex = -1, lastListRevision = 0, lastErrorState = null;
+  let loadingList = false;
+  const inFlightFavs = new Set();
+  let savingDraft = false, savingBookmark = false, editorSession = 0;
+  let activeDraftKind = 'commercial';
+  let draftEdits = {commercial: null, application: null};
+  let multiTerms = {role: [], city: [], industry: []};
+  let cachedRoleTitles = [], roleTitlesLoaded = false, roleSuggestIdx = -1, roleSuggestItems = [];
+  let rolePickerPending = false, roleSuggestTimer = 0;
+  const notice = (msg, error = false) => {
+    const n = el('notice');
+    if (!n) return;
+    n.classList.toggle('dir-error', error);
+    n.textContent = msg;
+  };
+  function combinedTerms(key) {
+    if (key === 'role' && entity === 'companies') return [];
+    const seen = new Set();
+    const out = [];
+    for (const term of [...(multiTerms[key] || []), ...splitTerms(el(key)?.value || '')]) {
+      const id = normTerm(term);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      out.push(term);
+    }
+    return out;
+  }
+  const filters = () => {
+    const raw = Object.fromEntries(new FormData(el('filters')));
+    for (const key of MULTI_KEYS) {
+      if (key === 'role' && entity === 'companies') {
+        delete raw.role;
+      } else {
+        const joined = combinedTerms(key).join('; ');
+        if (joined) raw[key] = joined;
+        else delete raw[key];
+      }
+    }
+    return {...raw, entity, keywords: (el('query')?.value || '').trim()};
+  };
+  function updateEntityTabs() {
+    const peopleBtn = el('tab-people');
+    const compBtn = el('tab-companies');
+    if (peopleBtn) peopleBtn.setAttribute('aria-selected', String(entity === 'people'));
+    if (compBtn) compBtn.setAttribute('aria-selected', String(entity === 'companies'));
+    const roleWrap = el('role-wrap');
+    if (roleWrap) roleWrap.hidden = entity === 'companies';
+    // Retain the previous job title for People without sending an invisible filter.
+    el('role').disabled = entity === 'companies';
+    if (el('role-add')) el('role-add').disabled = entity === 'companies';
+    if (entity === 'companies') closeRoleSuggestions();
+    const meta = el('scope-meta');
+    if (meta) meta.textContent = T('Sur ce PC · 0 € · Aucun appel externe', 'On this PC · €0 · No external calls');
+  }
+  function renderChips() {
+    const wrap = el('active-chips');
+    const more = el('more');
+    const c = filters();
+    const multiFields = [
+      ['role', T('Fonction du contact', 'Contact role')],
+      ['city', T('Ville', 'City')],
+      ['industry', T('Secteur', 'Industry')],
+      ['company', T('Entreprise', 'Company')],
+    ];
+    const chips = [];
+    for (const [key, label] of multiFields) {
+      if (key === 'role' && entity === 'companies') continue;
+      const isMulti = MULTI_KEYS.includes(key);
+      const parts = isMulti ? combinedTerms(key) : splitTerms(c[key] || '');
+      parts.forEach((term, idx) => {
+        const valueHtml = isMulti
+          ? `<button type="button" class="dir-chip-edit" data-dir-edit="${esc(key)}" data-dir-edit-idx="${idx}" title="${esc(T('Modifier ce critère', 'Edit this filter'))}" data-no-i18n>${esc(term)}</button>`
+          : `<span data-no-i18n>${esc(term)}</span>`;
+        chips.push(
+          `<span class="sc-chip">${esc(label)} : ${valueHtml}`
+          + `<button type="button" data-dir-rm="${esc(key)}" data-dir-rm-idx="${idx}" aria-label="${esc(T('Retirer', 'Remove'))} ${esc(label)} ${esc(term)}">×</button></span>`
+        );
+      });
+    }
+    if (c.country) {
+      const label = countryLabel(c.country);
+      chips.push(`<span class="sc-chip">${esc(T('Pays', 'Country'))} : ${esc(label)}<button type="button" data-dir-rm="country" aria-label="${esc(T('Retirer le pays', 'Remove country'))} ${esc(label)}">×</button></span>`);
+    }
+    if (c.keywords) {
+      chips.push(`<span class="sc-chip">${esc(T('Mot-clé', 'Keyword'))} : <span data-no-i18n>${esc(c.keywords)}</span><button type="button" data-dir-rm="keywords" aria-label="${esc(T('Retirer le mot-clé', 'Remove keyword'))}">×</button></span>`);
+    }
+    if (c.saved) {
+      chips.push(`<span class="sc-chip">${esc(T('Ma liste uniquement', 'My list only'))}<button type="button" data-dir-rm="saved" aria-label="${esc(T('Retirer Ma liste uniquement', 'Remove My list only'))}">×</button></span>`);
+    }
+    if (c.state) {
+      chips.push(`<span class="sc-chip">${esc(T('Historique', 'History'))} : ${esc(stateFilterLabel(c.state))}<button type="button" data-dir-rm="state" aria-label="${esc(T('Retirer le filtre historique', 'Remove history filter'))}">×</button></span>`);
+    }
+    if (c.quality) {
+      chips.push(`<span class="sc-chip">${esc(T('Qualité', 'Quality'))} : ${esc(qualityFilterLabel(c.quality))}<button type="button" data-dir-rm="quality" aria-label="${esc(T('Retirer le filtre qualité', 'Remove quality filter'))}">×</button></span>`);
+    }
+    if (c.profile) {
+      chips.push(`<span class="sc-chip">${esc(T('Avec LinkedIn', 'With LinkedIn'))}<button type="button" data-dir-rm="profile" aria-label="${esc(T('Retirer Avec LinkedIn', 'Remove With LinkedIn'))}">×</button></span>`);
+    }
+    if (c.missing) {
+      chips.push(`<span class="sc-chip">${esc(T('Ville ou secteur manquant', 'Missing city or industry'))}<button type="button" data-dir-rm="missing" aria-label="${esc(T('Retirer Ville ou secteur manquant', 'Remove missing city or industry'))}">×</button></span>`);
+    }
+    if (wrap) wrap.innerHTML = chips.join('');
+    const advCount = ['company', 'industry', 'state', 'quality', 'profile', 'missing'].filter(k => Boolean(c[k])).length;
+    if (more) {
+      const sum = more.querySelector('summary');
+      if (sum) sum.textContent = T('Plus de filtres', 'More filters') + (advCount ? ' (' + advCount + ')' : '');
+    }
+  }
+  function removeTermFromKey(key, idx) {
+    const all = combinedTerms(key);
+    const target = Number.isInteger(idx) && idx >= 0 && idx < all.length ? all[idx] : null;
+    if (target === null) {
+      if (MULTI_KEYS.includes(key)) multiTerms[key] = [];
+      const input = el(key);
+      if (input) input.value = '';
+      return null;
+    }
+    const targetNorm = normTerm(target);
+    if (MULTI_KEYS.includes(key)) {
+      multiTerms[key] = multiTerms[key].filter(t => normTerm(t) !== targetNorm);
+    }
+    const input = el('filters').querySelector(`[name="${key}"]`);
+    if (input) {
+      const remaining = splitTerms(input.value).filter(t => normTerm(t) !== targetNorm);
+      input.value = remaining.join('; ');
+    }
+    return target;
+  }
+  function commitInput(key) {
+    const input = el(key);
+    if (!input || !MULTI_KEYS.includes(key)) return;
+    if (key === 'role' && entity === 'companies') return;
+    const incoming = splitTerms(input.value);
+    if (!incoming.length) {
+      input.focus({preventScroll: true});
+      return;
+    }
+    const existing = new Set(multiTerms[key].map(normTerm));
+    for (const term of incoming) {
+      const id = normTerm(term);
+      if (id && !existing.has(id)) {
+        existing.add(id);
+        multiTerms[key].push(term);
+      }
+    }
+    input.value = '';
+    if (key === 'role') closeRoleSuggestions();
+    invalidate();
+    input.focus({preventScroll: true});
+  }
+  function editChip(key, idxStr) {
+    if (!MULTI_KEYS.includes(key)) return;
+    const idx = Number(idxStr);
+    const removed = removeTermFromKey(key, idx);
+    if (removed === null) return;
+    if (key === 'industry' && el('more') && !el('more').open) el('more').open = true;
+    const input = el(key);
+    if (input) {
+      const existingTyped = splitTerms(input.value);
+      input.value = existingTyped.length ? [...existingTyped, removed].join('; ') : removed;
+      invalidate();
+      input.focus({preventScroll: true});
+      const len = input.value.length;
+      input.setSelectionRange?.(len, len);
+    } else {
+      invalidate();
+    }
+  }
+  function closeRoleSuggestions() {
+    clearTimeout(roleSuggestTimer);
+    const box = el('role-suggestions');
+    const input = el('role');
+    if (box) {
+      box.hidden = true;
+      box.replaceChildren();
+    }
+    roleSuggestIdx = -1;
+    roleSuggestItems = [];
+    if (input && input.getAttribute('aria-controls') === 'dir-role-suggestions') {
+      input.setAttribute('aria-controls', 'job-title-list');
+      const jt = document.getElementById('job-title-list');
+      if (!jt || jt.hidden) input.setAttribute('aria-expanded', 'false');
+      input.removeAttribute('aria-activedescendant');
+    }
+  }
+  function roleQuerySegment(input) {
+    const pos = input.selectionStart ?? input.value.length;
+    const start = input.value.slice(0, pos).lastIndexOf(';') + 1;
+    const next = input.value.indexOf(';', pos);
+    const end = next < 0 ? input.value.length : next;
+    return {start, end, query: input.value.slice(start, end)};
+  }
+  function updateRoleSuggestions() {
+    const input = el('role');
+    const box = el('role-suggestions');
+    if (!input || !box || document.activeElement !== input || entity === 'companies') {
+      closeRoleSuggestions();
+      return;
+    }
+    const jt = document.getElementById('job-title-list');
+    if (jt && !jt.hidden) {
+      closeRoleSuggestions();
+      return;
+    }
+    const {query} = roleQuerySegment(input);
+    const q = normTerm(query);
+    if (!q) {
+      closeRoleSuggestions();
+      return;
+    }
+    const used = new Set(multiTerms.role.map(normTerm));
+    const seen = new Set();
+    const matches = [];
+    for (const title of [...ROLE_SUGGESTIONS, ...cachedRoleTitles]) {
+      const id = normTerm(title);
+      if (!id || seen.has(id) || used.has(id)) continue;
+      const hit = id.includes(q) || (q === 'rh' && id.includes('ressources humaines')) || (q === 'hr' && id.includes('human resources'));
+      if (!hit) continue;
+      seen.add(id);
+      matches.push(title);
+      if (matches.length >= 10) break;
+    }
+    if (!matches.length || (matches.length === 1 && normTerm(matches[0]) === q)) {
+      closeRoleSuggestions();
+      return;
+    }
+    roleSuggestItems = matches;
+    box.setAttribute('aria-label', T('Suggestions de fonctions', 'Suggested contact roles'));
+    roleSuggestIdx = -1;
+    box.replaceChildren(...matches.map((title, i) => {
+      const opt = document.createElement('div');
+      opt.setAttribute('role', 'option');
+      opt.setAttribute('aria-selected', 'false');
+      opt.id = 'dir-role-opt-' + i;
+      opt.dataset.roleOpt = String(i);
+      opt.textContent = title;
+      return opt;
+    }));
+    box.hidden = false;
+    input.setAttribute('aria-controls', 'dir-role-suggestions');
+    input.setAttribute('aria-expanded', 'true');
+  }
+  function chooseRoleSuggestion(idx) {
+    const input = el('role');
+    const chosen = roleSuggestItems[idx];
+    if (!input || !chosen) return;
+    const {start, end} = roleQuerySegment(input);
+    const rest = (input.value.slice(0, start) + ';' + input.value.slice(end));
+    const existing = new Set(multiTerms.role.map(normTerm));
+    for (const term of [...splitTerms(rest), chosen]) {
+      const id = normTerm(term);
+      if (id && !existing.has(id)) {
+        existing.add(id);
+        multiTerms.role.push(term);
+      }
+    }
+    input.value = '';
+    closeRoleSuggestions();
+    invalidate();
+    input.focus({preventScroll: true});
+  }
+  async function loadRoleTitlesOnce() {
+    if (roleTitlesLoaded) return;
+    roleTitlesLoaded = true;
+    try {
+      const result = await api('/api/directory/titles', {method: 'POST'});
+      cachedRoleTitles = Array.isArray(result?.titles) ? result.titles : [];
+    } catch { /* Offline or unavailable: static suggestions remain available. */ }
+  }
+  function removeFilter(key, idxStr, restoreFocus = false) {
+    const form = el('filters');
+    if (key === 'keywords') {
+      el('query').value = '';
+    } else if (key === 'country') {
+      el('country').value = '';
+    } else if (key === 'saved') {
+      el('saved').checked = false;
+    } else if (key === 'profile' || key === 'missing') {
+      const cb = form.querySelector(`input[name="${key}"]`);
+      if (cb) cb.checked = false;
+    } else if (['state', 'quality'].includes(key)) {
+      const sel = form.querySelector(`select[name="${key}"]`);
+      if (sel) sel.value = '';
+    } else if (['role', 'city', 'industry', 'company'].includes(key)) {
+      removeTermFromKey(key, Number(idxStr));
+    }
+    invalidate();
+    if (restoreFocus) {
+      const nextBtn = el('active-chips')?.querySelector(`button[data-dir-rm="${key}"]`)
+        || el('active-chips')?.querySelector('button[data-dir-rm]');
+      const fallback = (key === 'keywords' ? el('query') : el(key));
+      if (nextBtn) nextBtn.focus({preventScroll: true});
+      else if (fallback && fallback.offsetParent && !fallback.disabled) fallback.focus({preventScroll: true});
+      else el('more')?.querySelector('summary')?.focus({preventScroll: true});
+    }
+  }
+  function toggleLabel() {
+    const toggle = el('toggle');
+    if (!toggle) return;
+    const expanded = toggle.getAttribute('aria-expanded') === 'true';
+    const {country, keywords, ...rest} = filters();
+    const tag = country ? countryLabel(country) : T('Tous les pays', 'All countries');
+    const count = Object.entries(rest).filter(([k, v]) => k !== 'entity' && Boolean(v)).length;
+    toggle.textContent = (expanded ? T('Masquer les filtres', 'Hide filters') : T('Filtres', 'Filters')) + ' · ' + tag + (count ? ' (+' + count + ')' : '');
+  }
+  if (el('toggle')) {
+    el('toggle').onclick = () => {
+      el('toggle').setAttribute('aria-expanded', String(el('toggle').getAttribute('aria-expanded') !== 'true'));
+      toggleLabel();
+    };
+  }
+  async function request(action, body = {}) {
+    let result;
+    try {
+      result = await api('/api/directory/' + action, opts(body));
+    } catch (err) {
+      const e = new Error('Base locale indisponible (hors ligne).');
+      e.offline = true;
+      throw e;
+    }
+    if (!result) {
+      const e = new Error('Base locale inaccessible. Vérifiez que Lodége Prospection est ouvert.');
+      e.offline = true;
+      throw e;
+    }
+    if (result.success === false) throw new Error(result.message || 'Base locale indisponible.');
+    return result;
+  }
+  function showStateCard(title, detail, actionsHtml = '', isError = false) {
+    el('start').hidden = true;
+    el('pages').hidden = true;
+    el('results-head').hidden = true;
+    el('list').innerHTML = `<div class="dir-empty${isError ? ' dir-state-error' : ''}" role="${isError ? 'alert' : 'status'}">`
+      + `<strong>${escHtml(title)}</strong><p>${escHtml(detail)}</p>`
+      + (actionsHtml ? `<div class="btn-group dir-state-actions">${actionsHtml}</div>` : '')
+      + `</div>`;
+  }
+  function renderErrorState(errState) {
+    const title = errState.offline
+      ? T('Base locale hors ligne ou inaccessible', 'Local database offline or unavailable')
+      : T('Erreur lors de la recherche', 'Search error');
+    const retryLabel = T('Réessayer', 'Retry');
+    const editLabel = T('Modifier les filtres', 'Modify filters');
+    showStateCard(
+      title,
+      errState.message,
+      `<button type="button" class="btn btn-primary btn-sm" id="dir-retry-btn">${esc(retryLabel)}</button>`
+      + `<button type="button" class="btn btn-secondary btn-sm" id="dir-edit-filters-btn">${esc(editLabel)}</button>`,
+      true
+    );
+    if (el('retry-btn')) el('retry-btn').onclick = () => load(errState.page);
+    if (el('edit-filters-btn')) el('edit-filters-btn').onclick = () => invalidate();
+  }
+  function syncActiveRowHighlight() {
+    el('list')?.querySelectorAll('.dir-item').forEach(item => {
+      const match = activeCardId !== null && Number(item.dataset.cardId) === activeCardId;
+      item.classList.toggle('is-active', match);
+      const btn = item.querySelector('.dir-record');
+      if (btn) {
+        if (match) btn.setAttribute('aria-current', 'true');
+        else btn.removeAttribute('aria-current');
+      }
+    });
+  }
+  function focusRecoveryAction() {
+    const fallback = el('list')?.querySelector(
+      '#dir-search-pc, #dir-see-companies, #dir-all-countries, #dir-clear-filters, #dir-modify-filters, #dir-empty-import, #dir-retry-btn'
+    );
+    (fallback || el('search-btn'))?.focus({preventScroll: true});
+  }
+  function focusNearestOrRecovery(targetCardId, fallbackIdx) {
+    if (targetCardId !== null) {
+      const exact = el('list')?.querySelector(`.dir-record[data-card-id="${targetCardId}"]`);
+      if (exact) {
+        exact.focus({preventScroll: true});
+        exact.scrollIntoView?.({block: 'nearest'});
+        return true;
+      }
+    }
+    const rows = el('list')?.querySelectorAll('.dir-record') || [];
+    if (rows.length) {
+      const idx = Math.min(Math.max(0, fallbackIdx), rows.length - 1);
+      rows[idx].focus({preventScroll: true});
+      rows[idx].scrollIntoView?.({block: 'nearest'});
+      return true;
+    }
+    focusRecoveryAction();
+    return false;
+  }
+  function resetAllFiltersAndReload(runSearch = false) {
+    multiTerms = {role: [], city: [], industry: []};
+    el('filters').reset();
+    el('query').value = '';
+    el('country').value = '';
+    closeRoleSuggestions();
+    if (runSearch) load(1);
+    else invalidate();
+  }
+  function placeText(city, code) {
+    return [city, code ? countryLabel(code) : ''].filter(Boolean).join(', ');
+  }
+  function locationLines(c, byCompany) {
+    const work = placeText(c.city, c.country);
+    const hq = placeText(c.company_city, c.company_country);
+    const samePlace = work && hq && normTerm(work) === normTerm(hq);
+    const industry = c.industry
+      ? c.industry + (c.derived_sector ? ' (' + T('déduit', 'inferred') + ')' : '')
+      : '';
+    if (byCompany) {
+      const parts = [];
+      if (hq) parts.push(T('Siège : ', 'HQ: ') + hq);
+      if (work && !samePlace) parts.push(T('Travail : ', 'Work: ') + work);
+      if (!hq && !work) parts.push(T('Localisation non renseignée', 'Location not provided'));
+      return {
+        primary: industry || T('Secteur non renseigné', 'Industry not provided'),
+        secondary: parts.join(' · '),
+      };
+    }
+    const parts = [];
+    if (work) parts.push(work);
+    else if (hq) parts.push(T('Siège : ', 'HQ: ') + hq);
+    if (work && hq && !samePlace) parts.push(T('Siège : ', 'HQ: ') + hq);
+    if (industry) parts.push(industry);
+    return {
+      primary: c.company || '—',
+      secondary: parts.join(' · ') || T('Lieu non renseigné', 'Location not provided'),
+    };
+  }
+  function render(d) {
+    lastErrorState = null;
+    loadingList = false;
+    el('start').hidden = true;
+    el('pages').hidden = !d.total;
+    el('results-head').hidden = false;
+    const audit = d.audit || {};
+    const errors = audit.errors || [];
+    const last = d.last && JSON.parse(d.last.report);
+    const conflict = last?.conflicts || 0;
+    const stale = audit.checked && Date.now() - Date.parse(audit.checked) > 150000;
+    el('audit').classList.toggle('has-error', Boolean(errors.length || stale || conflict));
+    el('audit-title').textContent = (errors.length || conflict ? 'Import à contrôler' : stale ? 'Contrôle en retard' :
+      'Mise à jour automatique') + (audit.checked ? ' · Dernier contrôle le ' + when(audit.checked) : ' · Premier contrôle en cours');
+    el('audit-details').textContent = [
+      'Lodége Prospection contrôle le dossier d’import chaque minute pendant son fonctionnement. Il harmonise les formats et complète le secteur si le nom, le domaine et le pays concordent sans ambiguïté. Vos corrections restent prioritaires.',
+      d.last && 'Dernier fichier · ' + d.last.source + ' · ' + summary(last),
+      conflict && 'Lignes de données en conflit (hors en-tête) · ' + (last.conflict_rows || []).join(', '),
+      audit.changes && 'Dernière intervention automatique · ' + when(audit.changes.checked) + ' · ' + summary(audit.changes),
+      ...errors].filter(Boolean).join('\n');
+    const selected = el('country').value;
+    const countries = {MA:0, ...d.countries};
+    const totalAll = Object.values(countries).reduce((a, b) => a + b, 0);
+    el('country').innerHTML = `<option value="">${esc(T('Tous les pays', 'All countries'))} (${fmt(totalAll)})</option>` +
+      Object.keys(countries).filter(Boolean).map(code =>
+        `<option value="${escHtml(code)}" ${code === 'MA' ? 'selected' : ''}>${escHtml(countryLabel(code))} (${fmt(countries[code])})</option>`).join('');
+    el('country').value = selected;
+    toggleLabel();
+    const byCompany = entity === 'companies';
+    const distinctCompanies = amount(
+      d.companies,
+      T('entreprise distincte', 'distinct company'),
+      T('entreprises distinctes', 'distinct companies')
+    );
+    const recordsCount = amount(d.total, T('fiche', 'record'), T('fiches', 'records'));
+    el('stats').innerHTML =
+      `<span class="dir-count-main"><strong>${byCompany ? amount(d.companies, T('entreprise', 'company'), T('entreprises', 'companies')) : amount(d.total, T('personne', 'person'), T('personnes', 'people'))}</strong></span>`
+      + `<span class="dir-count-sep">·</span>`
+      + `<span>${byCompany ? recordsCount : distinctCompanies}</span>`
+      + (d.replies ? `<span class="dir-count-sep">·</span><span>${fmt(d.replies)} ${esc(d.replies > 1 ? T('réponses', 'replies') : T('réponse', 'reply'))}</span>` : '')
+      + (d.missing ? `<span class="dir-count-sep">·</span><span>${fmt(d.missing)} ${esc(T('à compléter', 'to complete'))}</span>` : '');
+    el('coverage').textContent = d.total && d.missing
+      ? `${T('Ville sur', 'City on')} ${amount(d.cities, T('fiche', 'record'), T('fiches', 'records'))} · ${T('Secteur sur', 'Industry on')} ${fmt(d.industries)}`
+      : '';
+    if (d.total) {
+      const h1 = byCompany ? T('Entreprise et domaine', 'Company & domain') : T('Nom et fonction', 'Name & role');
+      const h2 = byCompany ? T('Secteur et localisation', 'Industry & location') : T('Entreprise et lieu', 'Company & location');
+      const h3 = byCompany ? T('Coordonnées', 'Contact details') : T('Contact et qualité', 'Contact & quality');
+      const h4 = T('Statut et mise à jour', 'Status & updated');
+      const l1 = byCompany ? T('Entreprise', 'Company') : T('Personne', 'Person');
+      const l2 = byCompany ? T('Secteur / lieu', 'Industry / loc.') : T('Entreprise / lieu', 'Company / loc.');
+      const l3 = T('Contact', 'Contact');
+      const l4 = T('Statut', 'Status');
+      el('list').innerHTML =
+        `<div class="dir-row dir-head"><span>${esc(h1)}</span><span>${esc(h2)}</span><span>${esc(h3)}</span><span>${esc(h4)}</span><span class="dir-head-action" aria-hidden="true"></span></div>` +
+        d.items.map((c, i) => {
+          const isCompanyOnly = !c.name && !c.email && !c.linkedin;
+          const mainTitle = byCompany ? (c.company || T('Entreprise sans nom', 'Unnamed company')) : (c.name || c.company || c.email || T('Nom inconnu', 'Unknown name'));
+          const mainSub = byCompany
+            ? [c.domain || T('Domaine non renseigné', 'No domain'), c.name || (isCompanyOnly ? T('Entreprise seule', 'Company only') : '')].filter(Boolean).join(' · ')
+            : (c.title || T('Fonction non renseignée', 'Role not provided'));
+          const loc = locationLines(c, byCompany);
+          const saved = Boolean(c.personal?.saved);
+          const hasDraft = hasAnySavedDraft(c);
+          const savedBadge = saved ? ` <span class="dir-status dir-saved-badge">${esc(T('Ma liste', 'My list'))}</span>` : '';
+          const draftBadge = hasDraft ? ` <span class="dir-status dir-draft-badge">${esc(T('Brouillon', 'Draft'))}</span>` : '';
+          const q = qualityInfo(c);
+          const primaryContact = byCompany ? (c.company_phone || c.email || c.phone || '—') : (c.email || c.phone || '—');
+          const altChannels = [
+            byCompany && c.company_phone && c.email ? c.email : '',
+            !byCompany && c.email && c.phone ? c.phone : '',
+            c.linkedin ? 'LinkedIn' : '',
+          ].filter(Boolean).join(' · ');
+          const noCallBadge = c.no_call === 'yes' ? ` <span class="dir-status dir-flag-bad">${esc(T('Ne pas appeler', 'Do not call'))}</span>` : '';
+          const isActive = activeCardId !== null && c.id === activeCardId;
+          const favName = c.name || c.company || T('cette fiche', 'this record');
+          const favLabel = saved
+            ? T(`Retirer ${favName} de ma liste`, `Remove ${favName} from my list`)
+            : T(`Ajouter ${favName} à ma liste`, `Add ${favName} to my list`);
+          const updatedLabel = c.updated ? T('Màj ', 'Upd ') + date(c.updated) : (c.last ? T('Dernier envoi ', 'Last sent ') + date(c.last) : T('Date inconnue', 'Unknown date'));
+          return `<div class="dir-item${isActive ? ' is-active' : ''}" data-card-id="${c.id}">
+            <button type="button" class="dir-row dir-record" data-i="${i}" data-card-id="${c.id}"${isActive ? ' aria-current="true"' : ''}>
+              <span class="dir-identity"><span class="dir-col-label">${esc(l1)}</span>${monogram(byCompany ? c.company : c.name)}<strong data-no-i18n dir="auto">${escHtml(mainTitle)}</strong>${(savedBadge || draftBadge) ? `<span class="dir-row-badges">${savedBadge}${draftBadge}</span>` : ''}<small class="dir-role-sub" data-no-i18n dir="auto">${escHtml(mainSub)}</small></span>
+              <span class="dir-col-company"><span class="dir-col-label">${esc(l2)}</span><strong class="dir-company-main" data-no-i18n dir="auto">${escHtml(loc.primary)}</strong><small data-no-i18n dir="auto">${escHtml(loc.secondary)}</small></span>
+              <span class="dir-col-contact"><span class="dir-col-label">${esc(l3)}</span><span class="dir-contact-main" data-no-i18n>${escHtml(primaryContact)}</span><small class="dir-contact-meta"><span class="dir-status dir-qual ${q.cls}">${esc(q.label)}</span>${noCallBadge}${altChannels ? ` <span class="dir-alt-channels" data-no-i18n>${escHtml(altChannels)}</span>` : ''}</small></span>
+              <span class="dir-col-status"><span class="dir-col-label">${esc(l4)}</span><b class="dir-status dir-${c.state}">${esc(stateLabel(c.state))}</b><small>${escHtml(updatedLabel)}</small></span>
+            </button>
+            <button type="button" class="dir-row-fav" data-fav-id="${c.id}" aria-pressed="${saved}" aria-label="${esc(favLabel)}" title="${esc(saved ? T('Retirer de ma liste', 'Remove from my list') : T('Ajouter à ma liste', 'Add to my list'))}"${inFlightFavs.has(c.id) ? ' disabled' : ''}>${starSvg(saved)}</button>
+          </div>`;
+        }).join('');
+    } else if (totalAll && el('saved').checked) {
+      const title = d.list_empty ? T('Votre liste est vide', 'Your list is empty')
+        : T('Aucun résultat dans votre liste', 'No matches in your list');
+      const hint = d.local_matches > 0
+        ? amount(d.local_matches, T('fiche', 'record')) + T(' sur ce PC avec les mêmes critères.', ' on this PC with the same filters.')
+        : T('Aucune fiche sur ce PC ne correspond aux autres critères. Modifiez les filtres.', 'No records on this PC match the other criteria. Adjust your filters.');
+      el('list').innerHTML = `<div class="dir-empty" role="status"><strong>${esc(title)}</strong><p>${esc(hint)}</p>`
+        + '<div class="btn-group dir-state-actions">'
+        + (d.local_matches > 0 ? `<button type="button" class="btn btn-primary btn-sm" id="dir-search-pc">${esc(T('Voir les résultats sur ce PC', 'View matches on this PC'))}</button>` : '')
+        + `<button type="button" class="btn btn-secondary btn-sm" id="dir-modify-filters">${esc(T('Modifier les filtres', 'Modify filters'))}</button></div></div>`;
+      if (el('search-pc')) el('search-pc').onclick = () => {
+        el('saved').checked = false;
+        el('search-btn').focus();
+        load(1);
+      };
+      el('modify-filters').onclick = () => el('saved').focus();
+    } else if (d.matching_companies > 0 && entity === 'people') {
+      el('list').innerHTML = `<div class="dir-empty" role="status"><strong>${esc(T('0 personne trouvée pour ces filtres', '0 people found for these filters'))}</strong>`
+        + `<p>${amount(d.matching_companies, T('entreprise', 'company'), T('entreprises', 'companies'))} ${esc(T('avec les autres critères, sans filtre de poste.', 'match the other criteria without the job title filter.'))}</p>`
+        + `<div class="btn-group dir-state-actions">`
+        + `<button type="button" class="btn btn-primary btn-sm" id="dir-see-companies">${esc(T('Voir les entreprises', 'View companies'))}</button>`
+        + `<button type="button" class="btn btn-secondary btn-sm" id="dir-modify-filters">${esc(T('Modifier les filtres', 'Modify filters'))}</button>`
+        + `</div></div>`;
+      if (el('see-companies')) el('see-companies').onclick = () => switchEntity('companies', true);
+      if (el('modify-filters')) el('modify-filters').onclick = () => el('role').focus();
+    } else {
+      const hasCriteria = Boolean(filters().role || filters().keywords || filters().city || filters().industry || filters().company || filters().state || filters().quality || filters().profile || filters().missing || selected);
+      el('list').innerHTML = `<div class="dir-empty" role="status"><strong>${totalAll ? esc(T('Aucun résultat pour ces filtres', 'No results for these filters')) : esc(T('Votre base est prête à recevoir ses premières fiches', 'Your base is ready for its first records'))}</strong>`
+        + `<p>${totalAll ? esc(T('Retirez un filtre ou modifiez vos critères.', 'Remove a filter or adjust your criteria.')) : esc(T('Importez un CSV ou créez une fiche à la main sur ce PC.', 'Import a CSV or create a card manually on this PC.'))}</p>`
+        + (totalAll ? `<div class="btn-group dir-state-actions">`
+          + (selected ? `<button type="button" class="btn btn-secondary btn-sm" id="dir-all-countries">${esc(T('Tous les pays', 'All countries'))}</button>` : '')
+          + (hasCriteria ? `<button type="button" class="btn btn-ghost btn-sm" id="dir-clear-filters">${esc(T('Réinitialiser les filtres', 'Reset filters'))}</button>` : '')
+          + `<button type="button" class="btn btn-ghost btn-sm" id="dir-modify-filters">${esc(T('Modifier les filtres', 'Modify filters'))}</button></div>`
+          : `<div class="btn-group dir-state-actions">`
+          + `<button type="button" class="btn btn-primary btn-sm" id="dir-empty-import">${esc(T('Importer un CSV', 'Import a CSV'))}</button>`
+          + `<button type="button" class="btn btn-secondary btn-sm" id="dir-empty-add">${esc(T('+ Nouvelle fiche', '+ New card'))}</button></div>`)
+        + `</div>`;
+      if (el('all-countries')) el('all-countries').onclick = () => { el('country').value = ''; load(1); };
+      if (el('clear-filters')) el('clear-filters').onclick = () => resetAllFiltersAndReload(false);
+      if (el('modify-filters')) el('modify-filters').onclick = () => (el('role').offsetParent ? el('role') : el('query')).focus();
+      if (el('empty-import')) el('empty-import').onclick = () => openImport();
+      if (el('empty-add')) el('empty-add').onclick = () => edit(null);
+    }
+    el('prev').disabled = d.page <= 1;
+    el('next').disabled = d.page * d.page_size >= d.total;
+    const totalPages = Math.max(1, Math.ceil(d.total / d.page_size));
+    const startIdx = d.total ? (d.page - 1) * d.page_size + 1 : 0;
+    const endIdx = d.total ? startIdx + d.items.length - 1 : 0;
+    el('page').textContent = d.total
+      ? T(`Page ${d.page} / ${totalPages} · ${fmt(startIdx)}–${fmt(endIdx)} sur ${fmt(d.total)}`,
+          `Page ${d.page} / ${totalPages} · ${fmt(startIdx)}–${fmt(endIdx)} of ${fmt(d.total)}`)
+      : `0 / 0`;
+    el('history').textContent = d.last ? T('Dernier import · ', 'Latest import · ') + d.last.source + ' · ' + date(d.last.imported) : '';
+  }
+  async function load(page = 1, {restoreFocus = null, scrollTop = false} = {}) {
+    const rev = ++revision;
+    // A locale change must not replace a pending request or error with the previous page.
+    data = null;
+    el('pages').hidden = true;
+    el('results-head').hidden = true;
+    for (const id of ['stats', 'coverage']) el(id).replaceChildren();
+    loadingList = true;
+    lastErrorState = null;
+    renderChips();
+    el('start').hidden = true;
+    el('list').innerHTML = `<div class="dir-empty" role="status"><strong>${esc(T('Recherche en cours…', 'Searching…'))}</strong><p>${esc(T('Consultation de votre base privée sur ce PC.', 'Checking your private database on this PC.'))}</p></div>`;
+    try {
+      const result = await request('search', {...filters(), page});
+      if (rev === revision) {
+        data = result;
+        if (el('editor').open) lastListRevision = revision;
+        notice('');
+        render(data);
+        if (scrollTop) el('results-head')?.scrollIntoView?.({block: 'nearest'});
+        if (restoreFocus) focusNearestOrRecovery(restoreFocus.cardId, restoreFocus.index);
+      }
+    } catch (e) {
+      if (rev !== revision) return;
+      loadingList = false;
+      notice(e.message, true);
+      lastErrorState = {offline: Boolean(e.offline), message: e.message, page};
+      renderErrorState(lastErrorState);
+    }
+  }
+  function openSaved() {
+    // Explicit search from Contacts. Clear unrelated filters, including the default country.
+    multiTerms = {role: [], city: [], industry: []};
+    el('filters').reset();
+    el('country').value = '';
+    el('saved').checked = true;
+    entity = 'people';
+    updateEntityTabs();
+    queueMicrotask(() => load(1));
+  }
+  function switchEntity(next, runNow = false) {
+    if (entity === next && !runNow) return;
+    entity = next;
+    updateEntityTabs();
+    renderChips();
+    if (runNow) load(1);
+    else invalidate();
+  }
+  function invalidate() {
+    ++revision;
+    data = null;
+    loadingList = false;
+    lastErrorState = null;
+    activeCardId = null;
+    lastOpenedIndex = -1;
+    el('pages').hidden = true;
+    el('results-head').hidden = true;
+    for (const id of ['list', 'stats', 'coverage']) el(id).replaceChildren();
+    el('start').hidden = false;
+    const criteria = filters();
+    const hasFilter = Boolean(criteria.role || criteria.keywords || criteria.saved || criteria.city || criteria.industry || criteria.company || criteria.state || criteria.quality || criteria.profile || criteria.missing);
+    el('example').hidden = hasFilter || entity === 'companies';
+    el('start').querySelector('strong').textContent = hasFilter
+      ? T('Vos critères sont prêts', 'Your criteria are ready')
+      : T('Qui souhaitez-vous trouver ?', 'Who would you like to find?');
+    el('start').querySelector('p').textContent = hasFilter
+      ? T('Cliquez sur Rechercher pour afficher les fiches correspondantes (0 appel externe).', 'Click Search to display matching records (0 external calls).')
+      : T('Choisissez vos critères, puis lancez la recherche. Aucune fiche n’est préchargée.', 'Pick your criteria, then start the search. No records are preloaded.');
+    renderChips();
+    toggleLabel();
+  }
+  const amount = (n, one, many = one + 's') => fmt(n) + ' ' + ((n > 1 || (Number(n) === 0 && window.sellbirdLang?.() === 'en')) ? many : one);
+  const summary = r => [
+    amount(r.added, T('ajout', 'addition')),
+    amount(r.updated, T('mise à jour', 'update'), T('mises à jour', 'updates')),
+    amount(r.corrected || 0, T('correction', 'correction')),
+    amount(r.conflicts, T('conflit écarté', 'conflict skipped'), T('conflits écartés', 'conflicts skipped')),
+  ].join(' · ');
+  const unchanged = r => amount(r.unchanged, T('fiche inchangée', 'unchanged record'), T('fiches inchangées', 'unchanged records'));
+  async function sync(force = false) {
+    if (scanning) return;
+    scanning = true;
+    try {
+      const r = await request('sync');
+      if (r.files || r.errors.length || r.corrected || force) {
+        const msg = [summary(r), ...r.errors].join(' · ');
+        notice(msg, !!r.errors.length);
+        if (force) el('preview').textContent = msg;
+      }
+      if (data) await load(data.page);
+    } catch (e) { notice(e.message, true); if (force) el('preview').textContent = e.message; }
+    finally { scanning = false; }
+  }
+  function cardSummary(c) {
+    const place = (city, country) => [city, countryLabel(country)].filter(Boolean).join(', ');
+    const work = place(c.city, c.country);
+    const hq = place(c.company_city, c.company_country);
+    const rows = [
+      [T('Fonction du contact', 'Contact role'), c.title || (c.name ? T('Non renseignée', 'Not provided') : '')],
+      [T('Entreprise', 'Company'), [c.company, c.domain].filter(Boolean).join(' · ')],
+      [T('Lieu de travail', 'Work location'), work || (!hq ? T('Non renseigné', 'Not provided') : '')],
+      [T('Siège de l’entreprise', 'Company HQ'), hq && normTerm(hq) !== normTerm(work) ? hq : (!work ? hq : '')],
+      [T('E-mail', 'Email'), c.email || T('Non renseigné', 'Not provided')],
+      [T('Fiabilité', 'Reliability'), quality(c) + (c.email_checked ? ' · ' + date(c.email_checked) : '')],
+      [T('Téléphone direct', 'Direct phone'), c.phone || T('Non renseigné', 'Not provided')],
+      [T('Standard', 'Switchboard'), c.company_phone],
+      [T('Origine et mise à jour', 'Source & updated'), [c.source, c.updated ? date(c.updated) : ''].filter(Boolean).join(' · ')],
+    ];
+    const flags = [
+      c.no_call === 'yes' && T('Ne pas appeler', 'Do not call'),
+      c.state === 'blocked' && T('Désinscrit', 'Unsubscribed'),
+      c.state === 'bounce' && T('Rebond signalé', 'Bounce reported'),
+    ].filter(Boolean);
+    const warning = flags.length ? `<strong class="dir-warning dir-summary-alert" role="alert">${esc(flags.join(' · '))}</strong>` : '';
+    return warning + '<dl>' + rows.filter(([, value]) => value).map(([label, value]) =>
+      `<dt>${esc(label)}</dt><dd data-no-i18n dir="auto">${esc(value)}</dd>`).join('') + '</dl>';
+  }
+  function renderEditorBadges(c) {
+    const wrap = el('editor-badges');
+    if (!wrap) return;
+    if (!c) {
+      wrap.innerHTML = '';
+      return;
+    }
+    const pills = [];
+    if (c.personal?.saved) pills.push(`<span class="dir-status dir-saved-badge">${esc(T('Ma liste', 'My list'))}</span>`);
+    if (savedDraftEntry(c, 'commercial').draft) pills.push(`<span class="dir-status dir-draft-badge">${esc(T('Brouillon commercial', 'Sales draft'))}</span>`);
+    if (savedDraftEntry(c, 'application').draft) pills.push(`<span class="dir-status dir-draft-badge">${esc(T('Candidature spontanée', 'Spontaneous application'))}</span>`);
+    if (c.state === 'blocked') pills.push(`<span class="dir-status dir-flag-bad">${esc(T('Désinscrit', 'Unsubscribed'))}</span>`);
+    if (c.no_call === 'yes') pills.push(`<span class="dir-status dir-flag-bad">${esc(T('Ne pas appeler', 'Do not call'))}</span>`);
+    if (c.state === 'bounce') pills.push(`<span class="dir-status dir-qual-bad">${esc(T('Rebond signalé', 'Bounce reported'))}</span>`);
+    wrap.innerHTML = pills.join('');
+  }
+  const fields = () => JSON.stringify([...new FormData(el('form'))]);
+  function savedDraftEntry(card, kind) {
+    const entry = card?.personal?.drafts?.[kind];
+    if (entry && typeof entry === 'object') {
+      return {draft: entry.draft || '', revision: Number(entry.revision || 0)};
+    }
+    if (kind === 'commercial') {
+      return {draft: card?.personal?.draft || '', revision: Number(card?.personal?.revision || 0)};
+    }
+    return {draft: '', revision: 0};
+  }
+  const currentDraftText = kind =>
+    draftEdits[kind] !== null ? draftEdits[kind] : savedDraftEntry(editing, kind).draft;
+  function hasDraftChanges() {
+    if (!editing) return false;
+    for (const kind of ['commercial', 'application']) {
+      const cur = (kind === activeDraftKind && !el('personal').hidden)
+        ? el('draft').value
+        : currentDraftText(kind);
+      if (cur !== savedDraftEntry(editing, kind).draft) return true;
+    }
+    return false;
+  }
+  function hasAnySavedDraft(card) {
+    return Boolean(savedDraftEntry(card, 'commercial').draft || savedDraftEntry(card, 'application').draft);
+  }
+  function updateDraftTabs() {
+    const commBtn = el('draft-kind-commercial');
+    const appBtn = el('draft-kind-application');
+    if (commBtn) commBtn.setAttribute('aria-selected', String(activeDraftKind === 'commercial'));
+    if (appBtn) appBtn.setAttribute('aria-selected', String(activeDraftKind === 'application'));
+    if (el('draft-label')) {
+      el('draft-label').textContent = activeDraftKind === 'application'
+        ? T('Brouillon privé · Candidature spontanée', 'Private draft · Spontaneous application')
+        : T('Brouillon privé · Contact commercial', 'Private draft · Sales outreach');
+    }
+    if (el('draft-hint')) {
+      el('draft-hint').textContent = activeDraftKind === 'application'
+        ? T('Facultatif, modifiable, sans IA ni pièce jointe. Aucun envoi automatique.', 'Optional, editable, no AI or attachment. Nothing is sent automatically.')
+        : T('Facultatif, modifiable, sans IA. Aucun envoi automatique.', 'Optional, editable, no AI. Nothing is sent automatically.');
+    }
+    const warn = el('draft-warning');
+    if (warn) {
+      const flags = [];
+      if (editing?.state === 'blocked') flags.push(T('Contact désinscrit : respectez l’opposition.', 'Unsubscribed contact: respect opt-out.'));
+      if (editing?.no_call === 'yes') flags.push(T('Ne pas appeler.', 'Do not call.'));
+      if (editing?.state === 'bounce') flags.push(T('Rebond e-mail signalé sur cette fiche.', 'Email bounce reported on this record.'));
+      warn.textContent = flags.join(' · ');
+      warn.hidden = !flags.length;
+    }
+  }
+  function buildStarterTemplate(card, kind) {
+    const name = (card?.name || '').trim();
+    const company = (card?.company || '').trim();
+    if (kind === 'application') {
+      return T(
+        `Bonjour${name ? ' ' + name : ''},\n\nJe vous adresse ma candidature spontanée pour rejoindre ${company || 'votre équipe'} en tant que [poste visé].\n[Précisez ce que vous pouvez apporter à l’équipe.]\nSeriez-vous disponible pour un échange ?\n\nBien cordialement,\n[Votre nom]`,
+        `Hello${name ? ' ' + name : ''},\n\nI would like to join ${company || 'your team'} as a [role].\n[Briefly explain what you could contribute.]\nWould you be available for a short conversation?\n\nBest regards,\n[Your name]`
+      );
+    }
+    return T(
+      `Bonjour${name ? ' ' + name : ''},\n\nJe souhaite proposer à ${company || 'votre équipe'} [votre solution et son bénéfice].\nSeriez-vous disponible pour en discuter ?\n\nBien cordialement,\n[Votre nom]`,
+      `Hello${name ? ' ' + name : ''},\n\nI would like to help ${company || 'your team'} [describe the benefit of your solution].\nWould you be available to discuss it?\n\nBest regards,\n[Your name]`
+    );
+  }
+  function switchDraftKind(nextKind, focusTab = false) {
+    if (nextKind !== 'commercial' && nextKind !== 'application') return;
+    if (editing && !el('personal').hidden) {
+      draftEdits[activeDraftKind] = el('draft').value;
+    }
+    activeDraftKind = nextKind;
+    updateDraftTabs();
+    el('draft').value = currentDraftText(activeDraftKind);
+    el('saved-state').textContent = hasDraftChanges()
+      ? T('Modifications non enregistrées · Sur ce PC uniquement', 'Unsaved changes · On this PC only')
+      : T('Sur ce PC uniquement · Aucun envoi', 'On this PC only · No email sent');
+    if (focusTab) el('draft-kind-' + activeDraftKind)?.focus({preventScroll: true});
+    else el('draft').focus({preventScroll: true});
+  }
+  function showMode(mode) {
+    const read = mode === 'read';
+    const modeName = read ? T('Lecture', 'View') : mode === 'draft' ? T('Brouillon', 'Draft') : T('Édition', 'Edit');
+    el('mode').textContent = modeName + ' · ' + T('Base privée', 'Private base');
+    el('actions').hidden = el('summary').hidden = !read;
+    el('back').hidden = read || !editing;
+    el('personal').hidden = mode !== 'draft';
+    el('form').hidden = mode !== 'edit';
+    el('info').hidden = !editing || !read;
+    if (mode === 'draft') {
+      updateDraftTabs();
+      el('draft').value = currentDraftText(activeDraftKind);
+    }
+    el('saved-state').textContent = read
+      ? T('Enregistré sur ce PC · Aucun envoi', 'Saved on this PC · No email sent')
+      : T('Sur ce PC uniquement · Aucun envoi', 'On this PC only · No email sent');
+    el('editor').scrollTop = 0;
+    const target = read ? el('editor-title') : mode === 'draft' ? el('draft') : el('form').elements.namedItem('name');
+    target.focus({preventScroll: true});
+  }
+  function showPersonal() {
+    const saved = !!editing?.personal?.saved;
+    el('bookmark').setAttribute('aria-pressed', String(saved));
+    el('bookmark').textContent = saved ? T('Retirer de ma liste', 'Remove from my list') : T('Ajouter à ma liste', 'Add to my list');
+    el('compose').textContent = hasAnySavedDraft(editing) ? T('Reprendre le brouillon', 'Resume draft') : T('Rédiger un brouillon', 'Write a draft');
+    renderEditorBadges(editing);
+    updateDraftTabs();
+    el('draft').value = currentDraftText(activeDraftKind);
+  }
+  function renderCardText(c) {
+    el('editor-title').textContent = c ? c.name || c.company || T('Fiche privée', 'Private record') : T('Nouvelle fiche', 'New record');
+    el('role-line').textContent = [c?.title, c?.name && c.company].filter(Boolean).join(' · ');
+    renderEditorBadges(c);
+    el('summary').innerHTML = c ? cardSummary(c) : '';
+    const link = safeHref(c?.linkedin);
+    const site = c?.domain ? safeHref('https://' + c.domain) : '';
+    const secondaryMeta = [
+      c?.industry ? `${T('Secteur', 'Industry')} : ${c.industry}` : '',
+      c?.size ? `${T('Effectif', 'Headcount')} : ${c.size}` : '',
+    ].filter(Boolean).join(' · ');
+    el('info').innerHTML = c ? `<p><b>${esc(stateLabel(c.state))}</b>${Number(c.sent) ? ' · ' + amount(c.sent, T('envoi', 'send'), T('envois', 'sends')) : ''}${c.last ? ' · ' + date(c.last) : ''}
+      ${c.campaign ? ' · <span data-no-i18n>' + escHtml(c.campaign) + '</span>' : ''} ${c.status ? ' · <span data-no-i18n>' + escHtml(c.status) + '</span>' : ''}</p>
+      ${secondaryMeta ? `<p class="dir-hint" data-no-i18n>${esc(secondaryMeta)}</p>` : ''}
+      ${c.notes ? '<details><summary>' + esc(T('Notes personnelles', 'Personal notes')) + '</summary><p data-no-i18n>' + esc(c.notes) + '</p></details>' : ''}
+      ${c.reply ? '<details><summary>' + esc(T('Dernière réponse', 'Latest reply')) + ' · ' + date(c.reply_at) + '</summary><p class="dir-reply" data-no-i18n>' + escHtml(c.reply) + '</p></details>' : ''}
+      <p class="dir-hint"><span data-no-i18n>${escHtml(c.source)}</span> · ${esc(T('Mise à jour du ', 'Updated '))}${date(c.updated)}</p>
+      ${c.derived_sector ? '<p class="dir-hint">' + esc(T('Secteur déduit des autres fiches de cette entreprise.', 'Industry inferred from other records for this company.')) + '</p>' : ''}
+      ${c.email && c.domain && !c.email.endsWith('@' + c.domain) ? '<p class="dir-warning">' + esc(T('Le domaine de l’adresse diffère du site de l’entreprise. Vérifiez avant utilisation.', 'Email domain differs from the company website. Verify before use.')) + '</p>' : ''}
+      <div class="dir-info-links">${link ? '<a class="dir-link" href="' + link + '" rel="noopener noreferrer" target="_blank">' + esc(T('Voir LinkedIn ↗', 'View LinkedIn ↗')) + '</a>' : ''}
+      ${site ? '<a class="dir-link" href="' + site + '" rel="noopener noreferrer" target="_blank">' + esc(T('Site web ↗', 'Website ↗')) + '</a>' : ''}</div>` : '';
+  }
+  const fieldTitle = (c, k) => fieldLabel(k) + (c?.locked.includes(k) ? ' · ' + T('corrigé', 'edited') : '');
+  function edit(c, rowIndex = -1) {
+    ++editorSession;
+    savingDraft = savingBookmark = false;
+    el('draft').readOnly = false;
+    activeDraftKind = !savedDraftEntry(c, 'commercial').draft && savedDraftEntry(c, 'application').draft
+      ? 'application' : 'commercial';
+    draftEdits = {commercial: null, application: null};
+    editing = c;
+    activeCardId = c?.id ?? null;
+    lastOpenedIndex = rowIndex >= 0 ? rowIndex : (c && data?.items ? data.items.findIndex(x => x.id === c.id) : -1);
+    lastListRevision = revision;
+    lastScrollY = window.scrollY;
+    lastMainScrollTop = document.querySelector('.main')?.scrollTop || 0;
+    syncActiveRowHighlight();
+    showPersonal();
+    const form = el('form');
+    form.querySelector('.dir-error').textContent = '';
+    renderCardText(c);
+    form.querySelector('.dir-fields').innerHTML = Object.keys(labelsFr).map(k => {
+      const val = escHtml(c ? c[k] : k === 'country' ? el('country').value : '');
+      const input = k === 'notes' ? `<textarea class="form-input" name="notes" maxlength="30000">${val}</textarea>` :
+        `<input class="form-input" name="${k}" maxlength="512" value="${val}">`;
+      return `<label><span data-no-i18n>${esc(fieldTitle(c, k))}</span>${input}</label>`;
+    }).join('');
+    initialFields = fields();
+    el('editor').showModal();
+    showMode(c ? 'read' : 'edit');
+  }
+  el('edit').onclick = () => { if (!saving) showMode('edit'); };
+  el('compose').onclick = () => { if (!saving) showMode('draft'); };
+  if (el('draft-kind-commercial')) el('draft-kind-commercial').onclick = () => switchDraftKind('commercial');
+  if (el('draft-kind-application')) el('draft-kind-application').onclick = () => switchDraftKind('application');
+  document.querySelectorAll('.dir-draft-tabs [role="tab"]').forEach(tab => {
+    tab.addEventListener('keydown', event => {
+      if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+        event.preventDefault();
+        switchDraftKind(activeDraftKind === 'commercial' ? 'application' : 'commercial', true);
+      }
+    });
+  });
+  el('draft').addEventListener('input', () => {
+    if (editing) draftEdits[activeDraftKind] = el('draft').value;
+    el('saved-state').textContent = hasDraftChanges()
+      ? T('Modifications non enregistrées · Sur ce PC uniquement', 'Unsaved changes · On this PC only')
+      : T('Sur ce PC uniquement · Aucun envoi', 'On this PC only · No email sent');
+  });
+  if (el('draft-template')) {
+    el('draft-template').onclick = () => {
+      if (!editing || el('draft').readOnly) return;
+      if (el('draft').value.trim() && !window.confirm(T('Remplacer le texte actuel par le modèle court ?', 'Replace current text with the short template?'))) {
+        return;
+      }
+      const text = buildStarterTemplate(editing, activeDraftKind);
+      el('draft').value = text;
+      draftEdits[activeDraftKind] = text;
+      el('saved-state').textContent = T('Modèle inséré (non enregistré) · Modifiable', 'Template inserted (unsaved) · Editable');
+      el('draft').focus({preventScroll: true});
+    };
+  }
+  function hasChanges() {
+    return el('editor').open && (fields() !== initialFields || hasDraftChanges());
+  }
+  function allowClose() {
+    return !saving && (!hasChanges() || window.confirm(T('Abandonner les modifications non enregistrées ?', 'Discard unsaved changes?')));
+  }
+  window.addEventListener('beforeunload', event => {
+    if (saving || hasChanges()) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+  });
+  el('back').onclick = () => {
+    if (!allowClose()) return;
+    el('form').reset();
+    el('form').querySelector('.dir-error').textContent = '';
+    draftEdits = {commercial: null, application: null};
+    showPersonal();
+    showMode('read');
+  };
+  el('editor').oncancel = event => { if (!allowClose()) event.preventDefault(); };
+  // A background WebView2 can defer the dialog's close event until the next paint.
+  // Track the actual open state so that focus and session cleanup also work while hidden.
+  new MutationObserver(() => {
+    if (el('editor').open) return;
+    ++editorSession;
+    savingDraft = savingBookmark = false;
+    el('draft').readOnly = false;
+    draftEdits = {commercial: null, application: null};
+    const closedCard = editing;
+    const savedIndex = lastOpenedIndex;
+    const listUnchanged = revision === lastListRevision;
+    editing = null;
+    window.scrollTo(0, lastScrollY);
+    const main = document.querySelector('.main');
+    if (main) main.scrollTop = lastMainScrollTop;
+    syncActiveRowHighlight();
+    if (!closedCard) {
+      el('add')?.focus({preventScroll: true});
+    } else if (!listUnchanged) {
+      el('search-btn')?.focus({preventScroll: true});
+    } else {
+      focusNearestOrRecovery(activeCardId, savedIndex);
+    }
+  }).observe(el('editor'), {attributes: true, attributeFilter: ['open']});
+  function ensurePersonalShape(card) {
+    const prev = card.personal || {};
+    return {
+      card_id: card.id,
+      saved: Number(prev.saved || 0),
+      draft: prev.draft || '',
+      revision: Number(prev.revision || 0),
+      bookmark_revision: Number(prev.bookmark_revision ?? prev.revision ?? 0),
+      drafts: {
+        commercial: {...(prev.drafts?.commercial || {draft: prev.draft || '', revision: Number(prev.revision || 0)})},
+        application: {...(prev.drafts?.application || {draft: '', revision: 0})},
+      },
+    };
+  }
+  async function saveFavorite() {
+    const card = editing;
+    const session = editorSession;
+    if (!card || savingBookmark) return;
+    const targetSaved = !card.personal?.saved;
+    const prevRev = Number(card.personal?.bookmark_revision ?? card.personal?.revision ?? 0);
+    savingBookmark = true;
+    el('saved-state').textContent = T('Enregistrement…', 'Saving…');
+    try {
+      const result = await request('personal', {
+        id: card.id, updated: card.updated, revision: prevRev, saved: targetSaved,
+      });
+      const prev = ensurePersonalShape(card);
+      card.personal = {...prev, saved: result.saved ? 1 : 0, bookmark_revision: result.revision};
+      if (data && el('saved').checked && !result.saved && session === editorSession && editing?.id === card.id) {
+        await load(data.page);
+      } else if (data && session === editorSession) {
+        render(data);
+      }
+      if (session === editorSession && editing?.id === card.id && el('editor').open) {
+        showPersonal();
+        el('saved-state').textContent = hasDraftChanges()
+          ? T('Liste mise à jour · Brouillon non enregistré', 'List updated · Unsaved draft')
+          : T('Enregistré sur ce PC · Aucun envoi', 'Saved on this PC · No email sent');
+      }
+    } catch (e) {
+      if (session === editorSession && editing?.id === card.id && el('editor').open) {
+        el('saved-state').textContent = e.message;
+      }
+    } finally {
+      if (session === editorSession) savingBookmark = false;
+    }
+  }
+  async function saveDraft() {
+    const card = editing;
+    const session = editorSession;
+    const kind = activeDraftKind;
+    if (!card || savingDraft) return;
+    const text = el('draft').value;
+    const draftRev = savedDraftEntry(card, kind).revision;
+    savingDraft = true;
+    el('draft').readOnly = true;
+    el('saved-state').textContent = T('Enregistrement…', 'Saving…');
+    try {
+      const result = await request('personal', {
+        id: card.id, updated: card.updated, draft_kind: kind, draft: text, draft_revision: draftRev,
+      });
+      const prev = ensurePersonalShape(card);
+      prev.drafts[kind] = {draft: text, revision: result.draft_revision};
+      card.personal = {
+        ...prev,
+        draft: kind === 'commercial' ? text : prev.drafts.commercial.draft,
+        revision: typeof result.revision === 'number' ? result.revision : prev.revision,
+      };
+      if (session === editorSession && editing?.id === card.id && el('editor').open) {
+        if (activeDraftKind === kind && el('draft').value === text) draftEdits[kind] = null;
+        else if (draftEdits[kind] === text) draftEdits[kind] = null;
+        showPersonal();
+        if (data) render(data);
+        if (!el('personal').hidden && activeDraftKind === kind && !hasDraftChanges()) showMode('read');
+        el('saved-state').textContent = hasDraftChanges()
+          ? T('Enregistré sur ce PC · Un autre brouillon reste à enregistrer', 'Saved on this PC · Another draft is unsaved')
+          : T('Enregistré sur ce PC · Aucun envoi', 'Saved on this PC · No email sent');
+      }
+    } catch (e) {
+      if (session === editorSession && editing?.id === card.id && el('editor').open) {
+        el('saved-state').textContent = e.message;
+      }
+    } finally {
+      if (session === editorSession) {
+        savingDraft = false;
+        el('draft').readOnly = false;
+      }
+    }
+  }
+  el('bookmark').onclick = () => saveFavorite();
+  el('save-personal').onclick = () => saveDraft();
+  el('form').onsubmit = async event => {
+    event.preventDefault();
+    const form = el('form');
+    if (saving || form.hidden) return;
+    const card = Object.fromEntries(new FormData(form));
+    saving = form.inert = true;
+    try {
+      await request('save', {id: editing?.id || 0, updated: editing?.updated, card});
+      notice('');
+      if (data) await load(data.page);
+      el('editor').close();
+      if (!el('notice').classList.contains('dir-error')) notice(T('Fiche enregistrée sur ce PC.', 'Record saved on this PC.'));
+    } catch (e) { form.querySelector('.dir-error').textContent = e.message; }
+    finally { saving = form.inert = false; }
+  };
+  el('add').onclick = () => edit(null);
+  if (el('tab-people')) el('tab-people').onclick = () => switchEntity('people');
+  if (el('tab-companies')) el('tab-companies').onclick = () => switchEntity('companies');
+  if (el('active-chips')) {
+    el('active-chips').onclick = event => {
+      const editBtn = event.target.closest('button[data-dir-edit]');
+      if (editBtn) {
+        editChip(editBtn.dataset.dirEdit, editBtn.dataset.dirEditIdx);
+        return;
+      }
+      const btn = event.target.closest('button[data-dir-rm]');
+      if (btn) removeFilter(btn.dataset.dirRm, btn.dataset.dirRmIdx, true);
+    };
+  }
+  for (const key of MULTI_KEYS) {
+    const addBtn = el(key + '-add');
+    if (addBtn) addBtn.onclick = () => commitInput(key);
+    const input = el(key);
+    if (!input) continue;
+    input.addEventListener('keydown', event => {
+      if (event.isComposing) return;
+      if (key === 'role') {
+        const box = el('role-suggestions');
+        const jt = document.getElementById('job-title-list');
+        if (box && !box.hidden) {
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            if (roleSuggestIdx >= 0) box.children[roleSuggestIdx]?.setAttribute('aria-selected', 'false');
+            roleSuggestIdx = event.key === 'ArrowDown'
+              ? (roleSuggestIdx + 1) % roleSuggestItems.length
+              : (roleSuggestIdx < 1 ? roleSuggestItems.length - 1 : roleSuggestIdx - 1);
+            const activeOpt = box.children[roleSuggestIdx];
+            if (activeOpt) {
+              activeOpt.setAttribute('aria-selected', 'true');
+              input.setAttribute('aria-activedescendant', activeOpt.id);
+              activeOpt.scrollIntoView({block: 'nearest'});
+            }
+            return;
+          }
+          if (event.key === 'Enter' && roleSuggestIdx >= 0) {
+            event.preventDefault();
+            chooseRoleSuggestion(roleSuggestIdx);
+            return;
+          }
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            closeRoleSuggestions();
+            return;
+          }
+        } else if (jt && !jt.hidden && event.key === 'Enter' && input.getAttribute('aria-activedescendant')) {
+          rolePickerPending = true;
+          queueMicrotask(() => {
+            if (rolePickerPending) {
+              rolePickerPending = false;
+              if (input.value.trim()) commitInput('role');
+            }
+          });
+        }
+      }
+      if (event.key === 'Backspace' && !input.value && multiTerms[key].length) {
+        event.preventDefault();
+        input.value = multiTerms[key].pop();
+        invalidate();
+        const len = input.value.length;
+        input.setSelectionRange?.(len, len);
+      }
+    });
+  }
+  if (el('role')) {
+    el('role').addEventListener('focus', () => { loadRoleTitlesOnce(); });
+    el('role').addEventListener('input', () => {
+      clearTimeout(roleSuggestTimer);
+      roleSuggestTimer = setTimeout(updateRoleSuggestions, 0);
+    });
+    el('role').addEventListener('blur', () => {
+      clearTimeout(roleSuggestTimer);
+      closeRoleSuggestions();
+    });
+  }
+  if (el('role-suggestions')) {
+    el('role-suggestions').addEventListener('mousedown', event => event.preventDefault());
+    el('role-suggestions').addEventListener('click', event => {
+      const opt = event.target.closest('[data-role-opt]');
+      if (opt) chooseRoleSuggestion(Number(opt.dataset.roleOpt));
+    });
+  }
+  document.addEventListener('click', event => {
+    const opt = event.target.closest?.('#job-title-list [role="option"]');
+    if (opt && document.activeElement === el('role')) {
+      queueMicrotask(() => {
+        if (el('role')?.value.trim()) commitInput('role');
+      });
+    }
+  });
+  async function toggleCardFavorite(card, triggerEl = null) {
+    if (!card || inFlightFavs.has(card.id)) return;
+    const listRev = revision;
+    const idx = data?.items ? data.items.findIndex(x => x.id === card.id) : -1;
+    const targetSaved = !card.personal?.saved;
+    const prevRev = Number(card.personal?.bookmark_revision ?? card.personal?.revision ?? 0);
+    inFlightFavs.add(card.id);
+    if (triggerEl) triggerEl.disabled = true;
+    try {
+      const result = await request('personal', {
+        id: card.id, updated: card.updated, revision: prevRev, saved: targetSaved,
+      });
+      const prev = ensurePersonalShape(card);
+      card.personal = {...prev, saved: result.saved ? 1 : 0, bookmark_revision: result.revision};
+      if (editing?.id === card.id && el('editor').open) showPersonal();
+      if (listRev !== revision || !data) return;
+      if (el('saved').checked && !result.saved) {
+        const nextCandidate = data.items[idx + 1]?.id ?? data.items[idx - 1]?.id ?? null;
+        inFlightFavs.delete(card.id);
+        await load(data.page, {restoreFocus: {cardId: nextCandidate, index: idx}});
+      } else {
+        inFlightFavs.delete(card.id);
+        render(data);
+        el('list')?.querySelector(`.dir-row-fav[data-fav-id="${card.id}"]`)?.focus({preventScroll: true});
+      }
+      notice(result.saved
+        ? T('Ajouté à votre liste privée sur ce PC.', 'Added to your private list on this PC.')
+        : T('Retiré de votre liste privée.', 'Removed from your private list.'));
+    } catch (e) {
+      if (listRev === revision) notice(e.message, true);
+    } finally {
+      inFlightFavs.delete(card.id);
+      const liveBtn = el('list')?.querySelector(`.dir-row-fav[data-fav-id="${card.id}"]`);
+      if (liveBtn) liveBtn.disabled = false;
+      if (triggerEl && triggerEl.isConnected) triggerEl.disabled = false;
+    }
+  }
+  el('list').onclick = event => {
+    const fav = event.target.closest('button[data-fav-id]');
+    if (fav && data?.items) {
+      event.stopPropagation();
+      const card = data.items.find(c => c.id === Number(fav.dataset.favId));
+      if (card) toggleCardFavorite(card, fav);
+      return;
+    }
+    const row = event.target.closest('button[data-i]');
+    if (row && data?.items) {
+      const idx = Number(row.dataset.i);
+      edit(data.items[idx], idx);
+    }
+  };
+  el('prev').onclick = () => load(data.page - 1, {scrollTop: true});
+  el('next').onclick = () => load(data.page + 1, {scrollTop: true});
+  el('filters').oninput = el('query').oninput = invalidate;
+  el('filters').onreset = () => {
+    multiTerms = {role: [], city: [], industry: []};
+    el('query').value = '';
+    closeRoleSuggestions();
+    queueMicrotask(invalidate);
+  };
+  el('example').onclick = () => {
+    el('filters').reset();
+    multiTerms = {role: [], city: [], industry: []};
+    entity = 'people';
+    updateEntityTabs();
+    el('role').value = 'Responsable maintenance';
+    el('country').value = 'MA';
+    invalidate();
+    el('search-btn').focus();
+  };
+  el('query').onkeydown = event => {
+    if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); load(1); }
+  };
+  el('filters').onsubmit = event => { event.preventDefault(); load(); };
+  if (el('search-btn')) el('search-btn').onclick = () => load(1);
+  let importing = false, previewReport = null, doneReport = null;
+  let loadedFile = null, inspectData = null, columnMapping = [];
+  let previewError = '';
+  const IMPORT_GROUPS = [
+    {fr: 'Personne', en: 'Person', keys: ['name', 'first_name', 'last_name', 'title']},
+    {fr: 'Entreprise', en: 'Company', keys: ['company', 'domain', 'industry', 'size', 'inferred']},
+    {fr: 'Lieu de travail (poste)', en: 'Work location (role)', keys: ['city', 'country']},
+    {fr: 'Siège de l’entreprise', en: 'Company HQ', keys: ['company_city', 'company_country']},
+    {fr: 'Coordonnées', en: 'Contact details', keys: ['email', 'email_quality', 'email_checked', 'phone', 'company_phone', 'corporate_phone', 'linkedin']},
+    {fr: 'Suivi et oppositions', en: 'History & opt-outs', keys: ['notes', 'campaign', 'status', 'sent', 'was_sent', 'first', 'last', 'replied', 'reply_at', 'reply', 'bounced', 'unsubscribed', 'no_call', 'observed']},
+  ];
+  const importTargetLabel = k => T(importLabels[k] || k, importLabelsEn[k] || k);
+  function setImportStep(step) {
+    el('import-steps')?.querySelectorAll('li').forEach(li => {
+      const n = Number(li.dataset.step);
+      if (n < step) {
+        li.setAttribute('data-state', 'done');
+        li.removeAttribute('aria-current');
+      } else if (n === step) {
+        li.removeAttribute('data-state');
+        li.setAttribute('aria-current', 'step');
+      } else {
+        li.removeAttribute('data-state');
+        li.removeAttribute('aria-current');
+      }
+    });
+    if (el('mapping-panel')) el('mapping-panel').hidden = step !== 2;
+    if (el('preview-actions')) el('preview-actions').hidden = step !== 3;
+    el('import-file-step')?.querySelectorAll('.dir-hint, #dir-template').forEach(node => {
+      node.hidden = step !== 1;
+    });
+    if (el('import-done')) el('import-done').hidden = step !== 4;
+    if (el('back-columns')) el('back-columns').hidden = !(step === 3 && inspectData && !inspectData.known);
+    if (el('import-file-step')) el('import-file-step').hidden = step === 4;
+    if (el('preview')) el('preview').hidden = step === 4 || step === 2;
+  }
+  function resetImportWizard() {
+    ++previewId;
+    loadedFile = inspectData = pending = previewReport = doneReport = null;
+    columnMapping = [];
+    previewError = '';
+    if (el('file')) el('file').value = '';
+    if (el('mapping-list')) el('mapping-list').replaceChildren();
+    if (el('mapping-errors')) el('mapping-errors').textContent = '';
+    if (el('preview')) {
+      el('preview').classList.remove('dir-error');
+      el('preview').textContent = '';
+    }
+    if (el('done-summary')) el('done-summary').replaceChildren();
+    if (el('confirm')) el('confirm').disabled = true;
+    setImportStep(1);
+  }
+  function validateColumnMapping(mapping) {
+    const issues = [];
+    const positions = new Map();
+    mapping.forEach((target, idx) => {
+      if (!target) return;
+      if (!positions.has(target)) positions.set(target, []);
+      positions.get(target).push(idx);
+    });
+    for (const [, idxs] of positions.entries()) {
+      if (idxs.length > 1) {
+        for (const idx of idxs) {
+          issues.push({
+            column: idx,
+            message: T(
+              'Plusieurs colonnes pointent vers le même champ. Choisissez une seule colonne ou sélectionnez Ignorer.',
+              'Multiple columns map to the same field. Choose one column or select Ignore.'
+            ),
+          });
+        }
+      }
+    }
+    if (positions.has('name') && (positions.has('first_name') || positions.has('last_name'))) {
+      for (const k of ['name', 'first_name', 'last_name']) {
+        for (const idx of (positions.get(k) || [])) {
+          issues.push({
+            column: idx,
+            message: T(
+              'N’associez pas Nom complet en même temps que Prénom ou Nom de famille.',
+              'Do not map Full name together with First name or Last name.'
+            ),
+          });
+        }
+      }
+    }
+    if (positions.has('company_phone') && positions.has('corporate_phone')) {
+      for (const k of ['company_phone', 'corporate_phone']) {
+        for (const idx of (positions.get(k) || [])) {
+          issues.push({
+            column: idx,
+            message: T(
+              'Choisissez une seule colonne pour le standard de l’entreprise.',
+              'Choose only one column for the company phone.'
+            ),
+          });
+        }
+      }
+    }
+    const hasId = ['company', 'name', 'first_name', 'last_name'].some(k => positions.has(k));
+    if (!hasId) {
+      issues.push({
+        column: null,
+        message: T(
+          'Associez au moins une colonne Entreprise, Nom complet, Prénom ou Nom de famille.',
+          'Map at least one Company, Full name, First name or Last name column.'
+        ),
+      });
+    } else if (!positions.has('company') && !positions.has('email') && !positions.has('linkedin')) {
+      issues.push({
+        column: null,
+        message: T(
+          'Pour identifier une personne sans entreprise, associez aussi une colonne E-mail ou Lien LinkedIn.',
+          'To identify a person without a company, also map an Email or LinkedIn URL column.'
+        ),
+      });
+    }
+    return issues;
+  }
+  function updateMappingValidationUI() {
+    const issues = validateColumnMapping(columnMapping);
+    const byCol = new Map();
+    const general = [];
+    for (const issue of issues) {
+      if (issue.column === null) general.push(issue.message);
+      else if (!byCol.has(issue.column)) byCol.set(issue.column, issue.message);
+    }
+    if (el('mapping-errors')) el('mapping-errors').textContent = general.join(' ');
+    el('mapping-list')?.querySelectorAll('.dir-map-row').forEach(row => {
+      const idx = Number(row.dataset.colIdx);
+      const err = byCol.get(idx) || '';
+      row.classList.toggle('has-issue', Boolean(err));
+      const errEl = row.querySelector('.dir-map-err');
+      const select = row.querySelector('select');
+      select.setAttribute('aria-invalid', String(Boolean(err)));
+      if (err) select.setAttribute('aria-describedby', 'dir-map-error-' + idx);
+      else select.removeAttribute('aria-describedby');
+      if (errEl) {
+        errEl.textContent = err;
+        errEl.hidden = !err;
+      }
+    });
+    if (el('run-preview')) el('run-preview').disabled = issues.length > 0;
+    return issues;
+  }
+  function renderMappingList() {
+    const list = el('mapping-list');
+    if (!list || !inspectData) return;
+    list.replaceChildren();
+    inspectData.columns.forEach((col, idx) => {
+      const row = document.createElement('div');
+      row.className = 'dir-map-row';
+      row.dataset.colIdx = String(idx);
+
+      const src = document.createElement('div');
+      src.className = 'dir-map-source';
+      const head = document.createElement('div');
+      head.className = 'dir-map-header';
+      head.setAttribute('data-no-i18n', '');
+      head.textContent = `${T('Col.', 'Col.')} ${idx + 1} · ${col.header || T('(sans titre)', '(untitled)')}`;
+      const sample = document.createElement('div');
+      sample.className = 'dir-map-sample';
+      sample.setAttribute('data-no-i18n', '');
+      sample.textContent = col.sample
+        ? `${T('Exemple : ', 'Sample: ')}${col.sample}`
+        : T('Aucun exemple non vide', 'No non-empty sample');
+      src.append(head, sample);
+
+      const tgt = document.createElement('label');
+      tgt.className = 'dir-map-target';
+      const tgtSpan = document.createElement('span');
+      tgtSpan.textContent = T('Champ de destination', 'Target field');
+      const sel = document.createElement('select');
+      sel.className = 'form-input';
+      sel.dataset.colIdx = String(idx);
+      sel.setAttribute('aria-label', `${T('Correspondance pour colonne', 'Mapping for column')} ${idx + 1}: ${col.header}`);
+
+      const optIgnore = document.createElement('option');
+      optIgnore.value = '';
+      optIgnore.textContent = T('— Ignorer cette colonne —', '— Ignore this column —');
+      sel.append(optIgnore);
+      for (const group of IMPORT_GROUPS) {
+        const og = document.createElement('optgroup');
+        og.label = T(group.fr, group.en);
+        for (const key of group.keys) {
+          const opt = document.createElement('option');
+          opt.value = key;
+          opt.textContent = importTargetLabel(key);
+          og.append(opt);
+        }
+        sel.append(og);
+      }
+      sel.value = columnMapping[idx] || '';
+      sel.onchange = () => {
+        ++previewId;
+        columnMapping[idx] = sel.value;
+        pending = previewReport = null;
+        previewError = '';
+        if (el('confirm')) el('confirm').disabled = true;
+        if (el('preview')) {
+          el('preview').classList.remove('dir-error');
+          el('preview').textContent = '';
+        }
+        updateMappingValidationUI();
+      };
+      tgt.append(tgtSpan, sel);
+
+      const err = document.createElement('p');
+      err.id = 'dir-map-error-' + idx;
+      err.className = 'dir-map-err';
+      err.hidden = true;
+      row.append(src, tgt, err);
+      list.append(row);
+    });
+    updateMappingValidationUI();
+  }
+  function buildStatsHtml(r, isDone = false) {
+    const cards = [
+      [r.rows, T('Lignes de données', 'Data rows')],
+      [r.added, T('Ajouts', 'Additions')],
+      [r.updated, T('Mises à jour', 'Updates')],
+      [r.unchanged, T('Inchangées', 'Unchanged')],
+      [r.conflicts, T('Conflits écartés', 'Conflicts skipped')],
+    ];
+    const html = `<div class="dir-preview-grid">${cards.map(([val, lbl]) =>
+      `<div class="dir-preview-stat"><strong>${fmt(val)}</strong><span>${esc(lbl)}</span></div>`
+    ).join('')}</div>`;
+    const emailParts = [
+      `${T('Sans e-mail', 'Missing email')} : ${fmt(r.without_email)}`,
+      `${T('E-mails estimés', 'Estimated emails')} : ${fmt(r.estimated)}`,
+      typeof r.verified === 'number' ? `${T('Vérifiés selon la source', 'Verified by source')} : ${fmt(r.verified)}` : '',
+    ].filter(Boolean).join(' · ');
+    const lines = [
+      isDone ? '' : (Array.isArray(r.recognized)
+        ? `${T('Colonnes associées', 'Mapped columns')} · ${r.recognized.map(k => importTargetLabel(k)).join(', ')}`
+        : ''),
+      !isDone && r.ignored ? amount(r.ignored, T('colonne ignorée', 'ignored column'), T('colonnes ignorées', 'ignored columns'))
+        + ' · ' + inspectData.columns.filter((_, i) => !columnMapping[i]).slice(0, 5)
+          .map(c => c.header || '#' + (c.index + 1)).join(', ') + (r.ignored > 5 ? '…' : '') : '',
+      `${T('Maroc', 'Morocco')} : ${fmt(r.ma)} · ${T('Déjà contactés', 'Contacted')} : ${fmt(r.sent)} · ${T('Réponses', 'Replies')} : ${fmt(r.replied)}`,
+      emailParts,
+      r.corrected ? amount(r.corrected, T('secteur complété', 'industry inferred'), T('secteurs complétés', 'industries inferred')) : '',
+      r.conflict_rows?.length
+        ? `${T('Lignes en conflit (hors en-tête)', 'Conflicting rows (excluding header)')} · ${r.conflict_rows.join(', ')}`
+        : '',
+    ].filter(Boolean).map(l => `<div>${esc(l)}</div>`).join('');
+    const unchangedNote = `<p class="dir-preview-note">${esc(T(
+      'Une fiche inchangée ne prouve pas un doublon : les données sont déjà identiques ou protégées par vos corrections.',
+      'An unchanged record does not prove a duplicate: data is already identical or protected by your edits.'
+    ))}</p>`;
+    return html + lines + unchangedNote;
+  }
+  function renderImportPreview(r) {
+    const box = el('preview');
+    if (!box) return;
+    box.classList.remove('dir-error');
+    if (r.known) {
+      box.textContent = T(
+        'Ce fichier a déjà été importé (empreinte identique). Choisissez un autre CSV ou fermez cette fenêtre.',
+        'This file has already been imported (identical fingerprint). Choose another CSV or close this window.'
+      );
+      return;
+    }
+    box.innerHTML = buildStatsHtml(r, false);
+  }
+  function renderImportDone(r) {
+    const box = el('done-summary');
+    if (!box) return;
+    if (r.known) {
+      box.textContent = T('Ce fichier a déjà été importé. Aucune nouvelle fiche ajoutée.',
+        'This file has already been imported. No new records added.');
+      return;
+    }
+    box.innerHTML = `<p class="dir-done-title">${esc(T(
+      'Import terminé sur ce PC · Aucun transfert vers le catalogue partagé.',
+      'Import complete on this PC · Never transferred to the shared catalog.'
+    ))}</p>` + buildStatsHtml(r, true);
+  }
+  async function runImportPreview(expectedId = null) {
+    if (!loadedFile) return;
+    const issues = updateMappingValidationUI();
+    if (issues.length) {
+      setImportStep(2);
+      const firstCol = issues.find(i => i.column !== null)?.column;
+      if (firstCol !== undefined) el('mapping-list')?.querySelector(`select[data-col-idx="${firstCol}"]`)?.focus();
+      return;
+    }
+    const id = expectedId ?? ++previewId;
+    const mappingSnapshot = [...columnMapping];
+    const body = {...loadedFile, mapping: mappingSnapshot};
+    pending = previewReport = null;
+    previewError = '';
+    el('confirm').disabled = true;
+    setImportStep(3);
+    el('preview').classList.remove('dir-error');
+    el('preview').textContent = T('Vérification sur votre PC…', 'Checking on your PC…');
+    try {
+      const r = await request('preview', body);
+      if (previewId !== id) return;
+      previewReport = r;
+      renderImportPreview(r);
+      if (r.known) return;
+      pending = body;
+      el('confirm').disabled = r.known || !(r.added + r.updated);
+      el('preview-actions').scrollIntoView({block: 'nearest'});
+    } catch (e) {
+      if (previewId !== id) return;
+      previewError = e.message;
+      el('preview').classList.add('dir-error');
+      el('preview').textContent = e.message;
+      el('confirm').disabled = true;
+    }
+  }
+  async function openImport() {
+    resetImportWizard();
+    el('copy').disabled = true;
+    el('copy').textContent = T('Copier le chemin', 'Copy path');
+    el('folder').textContent = T('Lecture du chemin…', 'Loading folder…');
+    el('uploader').showModal();
+    el('uploader').scrollTop = 0;
+    try {
+      const {inbox} = await request('metadata');
+      el('folder').textContent = inbox;
+      el('copy').disabled = !inbox;
+    } catch (e) { el('folder').textContent = e.message; }
+  }
+  el('uploader').oncancel = event => { if (importing) event.preventDefault(); };
+  new MutationObserver(() => {
+    if (!el('uploader').open) resetImportWizard();
+  }).observe(el('uploader'), {attributes:true, attributeFilter:['open']});
+  el('file').onchange = async () => {
+    const id = ++previewId;
+    const file = el('file').files[0];
+    setImportStep(1);
+    el('mapping-list').replaceChildren();
+    loadedFile = inspectData = pending = previewReport = doneReport = null;
+    columnMapping = [];
+    previewError = '';
+    el('confirm').disabled = true;
+    el('preview').classList.remove('dir-error');
+    if (!file) {
+      el('preview').textContent = '';
+      setImportStep(1);
+      return;
+    }
+    el('preview').textContent = T('Analyse des colonnes sur votre PC…', 'Analyzing columns on your PC…');
+    try {
+      if (!/\.csv$/i.test(file.name)) throw new Error(T('Choisissez un fichier CSV pour cette base privée.', 'Choose a CSV file for your private base.'));
+      if (file.size > 8388608) throw new Error(T('Fichier trop volumineux (8 Mo maximum).', 'File too large (8 MB maximum).'));
+      const raw = await file.arrayBuffer();
+      if (previewId !== id) return;
+      let text, encoding = 'utf-8';
+      // Keep the BOM and the original encoding so the watched folder sees the same bytes.
+      try { text = new TextDecoder(encoding, {fatal:true, ignoreBOM:true}).decode(raw); }
+      catch {
+        encoding = 'windows-1252';
+        text = new TextDecoder(encoding).decode(raw);
+      }
+      const body = {filename: file.name, text, encoding, modified: file.lastModified / 1000};
+      const info = await request('inspect', body);
+      if (previewId !== id) return;
+      loadedFile = body;
+      inspectData = info;
+      if (info.known) {
+        setImportStep(3);
+        previewReport = {known: true};
+        renderImportPreview(previewReport);
+        return;
+      }
+      columnMapping = info.columns.map(c => c.detected || '');
+      renderMappingList();
+      if (info.auto_ready) {
+        await runImportPreview(id);
+      } else {
+        el('preview').textContent = '';
+        setImportStep(2);
+        const firstIssueCol = info.issues.find(i => i.column !== null)?.column;
+        const focusSel = firstIssueCol !== undefined
+          ? el('mapping-list')?.querySelector(`select[data-col-idx="${firstIssueCol}"]`)
+          : el('mapping-list')?.querySelector('select');
+        focusSel?.focus();
+      }
+    } catch (e) {
+      if (previewId !== id) return;
+      previewError = e.message;
+      el('preview').classList.add('dir-error');
+      el('preview').textContent = e.message;
+      setImportStep(1);
+    }
+  };
+  if (el('mapping-reset')) {
+    el('mapping-reset').onclick = () => {
+      if (!inspectData) return;
+      ++previewId;
+      pending = previewReport = null;
+      previewError = '';
+      columnMapping = inspectData.columns.map(c => c.detected || '');
+      renderMappingList();
+    };
+  }
+  if (el('run-preview')) el('run-preview').onclick = () => runImportPreview();
+  if (el('back-columns')) {
+    el('back-columns').onclick = () => {
+      if (!inspectData || importing) return;
+      ++previewId;
+      pending = previewReport = null;
+      previewError = '';
+      el('confirm').disabled = true;
+      el('preview').classList.remove('dir-error');
+      el('preview').textContent = '';
+      setImportStep(2);
+      el('mapping-list')?.querySelector('select')?.focus();
+    };
+  }
+  el('confirm').onclick = async () => {
+    if (!pending || importing || scanning) return;
+    importing = el('sync').disabled = el('confirm').disabled = el('file').disabled = true;
+    if (el('back-columns')) el('back-columns').disabled = true;
+    try {
+      const r = await request('import', pending);
+      doneReport = r;
+      pending = null;
+      invalidate();
+      setImportStep(4);
+      renderImportDone(r);
+      notice(r.known ? el('done-summary').textContent : T('Import sur ce PC · ', 'Imported on this PC · ') + summary(r) + ' · ' + unchanged(r)
+        + T('. Cliquez sur Rechercher pour voir les fiches correspondant à vos critères.', '. Click Search to see matching records.'));
+      el('done-search')?.focus({preventScroll: true});
+    } catch (e) {
+      previewError = e.message;
+      el('preview').classList.add('dir-error');
+      el('preview').textContent = e.message;
+      el('confirm').disabled = false;
+    } finally {
+      importing = el('sync').disabled = el('file').disabled = false;
+      if (el('back-columns')) el('back-columns').disabled = false;
+    }
+  };
+  if (el('done-search')) {
+    el('done-search').onclick = () => {
+      el('uploader').close();
+      el('search-btn')?.focus({preventScroll: true});
+    };
+  }
+  if (el('done-another')) {
+    el('done-another').onclick = () => {
+      resetImportWizard();
+      el('file')?.focus({preventScroll: true});
+    };
+  }
+  el('template').onclick = () => {
+    const a = document.createElement('a');
+    a.download = 'modele-lodege-prospection.csv';
+    a.href = URL.createObjectURL(new Blob(['\ufeffNom complet;Poste;Entreprise;Domaine;Effectif;Pays;Ville;Secteur;E-mail;Téléphone;LinkedIn;Notes\r\n'], {type: 'text/csv'}));
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  };
+  el('copy').onclick = async () => {
+    try { await navigator.clipboard.writeText(el('folder').textContent); el('copy').textContent = T('Chemin copié', 'Path copied'); }
+    catch { el('preview').textContent = T('Sélectionnez le chemin puis copiez-le avec Ctrl+C.', 'Select the path and copy it with Ctrl+C.'); }
+  };
+  el('sync').onclick = async () => {
+    resetImportWizard();
+    el('file').disabled = el('sync').disabled = true;
+    try { await sync(true); }
+    finally { el('file').disabled = el('sync').disabled = false; }
+  };
+  el('check').onclick = () => sync(true);
+  document.querySelectorAll('#dir-content [data-close]').forEach(b => b.onclick = () => {
+    const modal = b.closest('dialog');
+    if (modal === el('editor') ? allowClose() : !importing) modal.close();
+  });
+  document.addEventListener('sellbird-language-change', () => {
+    updateEntityTabs();
+    renderChips();
+    toggleLabel();
+    if (data) render(data);
+    else if (lastErrorState) renderErrorState(lastErrorState);
+    else if (loadingList) {
+      el('list').innerHTML = `<div class="dir-empty" role="status"><strong>${esc(T('Recherche en cours…', 'Searching…'))}</strong><p>${esc(T('Consultation de votre base privée sur ce PC.', 'Checking your private database on this PC.'))}</p></div>`;
+    }
+    else if (!el('start').hidden) {
+      const criteria = filters();
+      const hasFilter = Boolean(criteria.role || criteria.keywords || criteria.saved || criteria.city || criteria.industry || criteria.company || criteria.state || criteria.quality || criteria.profile || criteria.missing);
+      el('start').querySelector('strong').textContent = hasFilter
+        ? T('Vos critères sont prêts', 'Your criteria are ready')
+        : T('Qui souhaitez-vous trouver ?', 'Who would you like to find?');
+      el('start').querySelector('p').textContent = hasFilter
+        ? T('Cliquez sur Rechercher pour afficher les fiches correspondantes (0 appel externe).', 'Click Search to display matching records (0 external calls).')
+        : T('Choisissez vos critères, puis lancez la recherche. Aucune fiche n’est préchargée.', 'Pick your criteria, then start the search. No records are preloaded.');
+    }
+    if (el('uploader').open) {
+      if (inspectData) renderMappingList();
+      if (previewReport) renderImportPreview(previewReport);
+      else if (previewError) {
+        el('preview').classList.add('dir-error');
+        el('preview').textContent = previewError;
+      }
+      if (doneReport) renderImportDone(doneReport);
+    }
+    if (el('editor').open) {
+      const expanded = [...el('info').querySelectorAll('details')].map(d => d.open);
+      renderCardText(editing);
+      el('info').querySelectorAll('details').forEach((d, i) => { d.open = !!expanded[i]; });
+      for (const field of el('form').elements) {
+        if (field.name) field.closest('label').querySelector('span').textContent = fieldTitle(editing, field.name);
+      }
+      const formMode = !el('form').hidden;
+      const draftMode = !el('personal').hidden;
+      el('bookmark').textContent = editing?.personal?.saved ? T('Retirer de ma liste', 'Remove from my list') : T('Ajouter à ma liste', 'Add to my list');
+      el('compose').textContent = hasAnySavedDraft(editing) ? T('Reprendre le brouillon', 'Resume draft') : T('Rédiger un brouillon', 'Write a draft');
+      updateDraftTabs();
+      el('mode').textContent = (draftMode ? T('Brouillon', 'Draft') : formMode ? T('Édition', 'Edit') : T('Lecture', 'View')) + ' · ' + T('Base privée', 'Private base');
+      el('saved-state').textContent = (draftMode || formMode)
+        ? T('Sur ce PC uniquement · Aucun envoi', 'On this PC only · No email sent')
+        : T('Enregistré sur ce PC · Aucun envoi', 'Saved on this PC · No email sent');
+    }
+  });
+  updateEntityTabs();
+  renderChips();
+  // Never auto-load contact rows on open or on a 15-second timer (plan rule).
+  return {openSaved, openImport, open: () => { if (window.sellbirdProspection) window.sellbirdProspection.open(); }};
+})();

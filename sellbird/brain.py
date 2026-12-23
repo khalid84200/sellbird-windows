@@ -110,6 +110,7 @@ class Brain:
         self.state = state
         self.transport = transport
         self.config = brain_config or BrainConfig()
+        self.enabled = getattr(self.config, "enabled", True)
         self.provider = self.config.provider
         self.model = self.config.model
         self.codex = None
@@ -125,6 +126,9 @@ class Brain:
         self._usage_limited_until = 0.0
         self._usage_pause_recorded = False
         self._status_synced = False
+        if not self.enabled:
+            self.quota = None
+            return
         if self.provider == "codex":
             from sellbird.codex import CodexClient, CodexQuotaClient
             self.codex = CodexClient(
@@ -147,6 +151,8 @@ class Brain:
     @property
     def paused_reason(self) -> str:
         """Why calls are currently being skipped ("" when they aren't)."""
+        if not self.enabled:
+            return "AI is disabled."
         transport_paused = str(getattr(self.transport, "paused_reason", "") or "") \
             if self.transport is not None else ""
         if transport_paused:
@@ -171,6 +177,8 @@ class Brain:
         PROVIDER_RECHECK_SECONDS, so a persistent problem doesn't start
         runtimes every heartbeat.
         """
+        if not self.enabled:
+            return self.paused_reason
         if self.provider == "antigravity":
             return await self._antigravity_preflight()
         if self.provider != "codex":
@@ -328,6 +336,8 @@ class Brain:
         ``agent``/``task`` label the call in the usage_events ledger so the
         dashboard can attribute tokens and cost to specific work.
         """
+        if not self.enabled:
+            return ""
         if self.transport is not None:
             return await self._think_transport(prompt, expect_json=expect_json,
                                                timeout=timeout, agent=agent, task=task)
@@ -793,6 +803,8 @@ class Brain:
         user's own interactive work. Fallback when those are unavailable:
         Sellbird's own call counter for this provider against max_daily_calls.
         """
+        if not self.enabled:
+            return False
         await self._expire_usage_pause()
         if time.monotonic() < self._usage_limited_until:
             # Codex said the plan is out of usage: an unreadable quota must

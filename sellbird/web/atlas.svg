@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 256" fill="none">
+  <!-- Decorative atlas for the blank search. Points are an illustration, not results. -->
+  <defs>
+    <radialGradient id="air">
+      <stop stop-color="#bd45ff" stop-opacity=".84"/><stop offset=".52" stop-color="#8629ff" stop-opacity=".56"/>
+      <stop offset="1" stop-color="#3725e9" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="corona">
+      <stop offset=".55" stop-color="#630fff" stop-opacity="0"/>
+      <stop offset=".69" stop-color="#8835ff" stop-opacity=".47"/>
+      <stop offset=".75" stop-color="#e869ff" stop-opacity=".92"/>
+      <stop offset=".77" stop-color="#faf2ff"/>
+      <stop offset=".785" stop-color="#d945ff" stop-opacity=".84"/>
+      <stop offset=".85" stop-color="#8628ff" stop-opacity=".36"/>
+      <stop offset="1" stop-color="#4f21ef" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="night" cx=".27" cy=".23" r=".79">
+      <stop stop-color="#542d9b"/><stop offset=".46" stop-color="#231e63"/>
+      <stop offset=".89" stop-color="#0b0b29"/><stop offset=".96" stop-color="#220e64"/><stop offset="1" stop-color="#8324de"/>
+    </radialGradient>
+    <linearGradient id="trim" x2=".87" y2=".4">
+      <stop stop-color="#7d63fb"/><stop offset=".3" stop-color="#e3d5ff"/><stop offset=".6" stop-color="#a946fc"/>
+      <stop offset=".79" stop-color="#7245dc"/><stop offset="1" stop-color="#efb4ff"/>
+    </linearGradient>
+    <linearGradient id="route">
+      <stop stop-color="#8f7bff"/><stop offset=".48" stop-color="#f5f0ff"/><stop offset="1" stop-color="#fa85ff"/>
+    </linearGradient>
+    <radialGradient id="beacon">
+      <stop stop-color="#ffffff"/><stop offset=".18" stop-color="#ffdfff"/>
+      <stop offset=".48" stop-color="#f03bff" stop-opacity=".81"/><stop offset="1" stop-color="#9b07ff" stop-opacity="0"/>
+    </radialGradient>
+    <g id="port">
+      <circle r="15" fill="url(#beacon)"/><circle r="4.4" stroke="#f9cfff" stroke-width=".7"/>
+      <circle r="2.1" fill="#fff5d4"/>
+    </g>
+    <g id="star">
+      <circle r="7" fill="url(#beacon)" opacity=".7"/>
+      <path d="M0-6 1-1 5 0 1 1 0 6-1 1-5 0-1-1Z" fill="#fff1d6"/>
+    </g>
+    <clipPath id="disc"><circle r="87"/></clipPath>
+    <pattern id="dots" width="3.2" height="3.2" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r=".82" fill="#d8c3ff"/>
+    </pattern>
+    <g id="meridian" stroke="url(#trim)" stroke-width=".7">
+      <path d="M-170 0H170M0-121V121" opacity=".55"/>
+      <path d="M-154-2H154M-154 2H154" opacity=".16"/>
+      <path d="M-112 0l7-3 7 3-7 3ZM112 0l-7-3-7 3 7 3Z" fill="#d783a8"/>
+    </g>
+  </defs>
+  <g transform="translate(246 127)">
+    <ellipse rx="202" ry="140" fill="url(#air)"/>
+    <circle r="114" fill="url(#corona)" opacity=".96"/>
+    <g fill="url(#trim)" opacity=".6">
+      <path d="M-243 70C-187 59-156 48-126 8Q-96-34-78-44C-127-16-116 36-243 70Z"/>
+      <path d="M-158 26C-105 5-129-72-22-99C-102-82-116-13-158 26Z"/>
+      <path d="M8 95C105 75 112 14 199-35C136 12 99 96 8 95Z"/>
+    </g>
+    <g stroke="url(#trim)">
+      <circle r="92" stroke-width="1.1"/>
+      <circle r="98" stroke-width="4" stroke-dasharray=".65 2.557" opacity=".65"/>
+      <circle r="99" stroke-width="8" stroke-dasharray=".9 24.99" opacity=".86"/>
+      <circle r="105" stroke-width=".5"/>
+      <circle r="119" stroke-width=".6" stroke-dasharray="2 7" opacity=".5"/>
+      <ellipse rx="194" ry="37" transform="rotate(-18)" stroke-width=".85"/>
+      <ellipse rx="187" ry="33" transform="rotate(-18)" stroke-width=".6" opacity=".5"/>
+      <ellipse rx="141" ry="69" transform="rotate(25)" stroke-width=".65" opacity=".65"/>
+      <path d="M-238 43Q-143-95 68 3T210-16M-220 41Q-137-90 68 9T205 6" stroke-width=".6" opacity=".43"/>
+    </g>
+    <use href="#meridian"/>
+    <circle r="87" fill="url(#night)" stroke="url(#trim)" stroke-width="1.1"/>
+    <g clip-path="url(#disc)">
+      <g stroke="#dc93c3" stroke-width=".5" opacity=".56">
+        <ellipse rx="77" ry="87"/><ellipse rx="58" ry="87"/><ellipse rx="32" ry="87"/>
+        <path d="M0-87V87M-87 0H87M-87-23Q0-7 87-23M-82-44Q0-16 82-44M-73-62Q0-28 73-62M-56-75Q0-41 56-75M-87 23Q0 7 87 23M-82 44Q0 16 82 44M-73 62Q0 28 73 62M-56 75Q0 41 56 75"/>
+      </g>
+      <g fill="url(#dots)" stroke="#eca59c" stroke-width=".48" opacity=".8" stroke-linejoin="round">
+        <path d="M-24-29-6-34 4-31 3-26 17-24 18-27 37-20 45-4 55-6 51 3 43 12 42 26 34 34 35 41 29 46 22 58 11 60 7 52 7 47 1 36 4 29-3 21-1 14-8 8-17 9-20 5-32 5-40-6-38-15Z"/>
+        <path d="M-21-37-24-44-15-44-13-49-17-51-4-56 1-62 9-59 6-53 18-55 15-62 9-63 9-70 20-76 26-69 39-68 52-73 80-52 88-30 79-15 75-5 68-1 62-10 51-17 61-8 49-4 37-19 44-18 34-23 27-31 17-31 15-36 7-41 12-34 8-35 0-43-8-42-12-36Z"/>
+        <path d="M-88-34-73-35-69-30-73-23-66-15-71-15-80-23-89-24ZM-85-11-74-8-68-4-57-5-55 0-40 6-46 16-49 27-57 31-59 43-64 45-66 60-72 48-72 24-82 17-86 5Z"/>
+        <path d="M-28-63-21-59-19-53-24-52ZM-33-58-29-59-29-55-33-54ZM-66-80-34-80-44-70-56-65Z"/>
+      </g>
+      <g stroke="url(#route)" stroke-width="1.15">
+        <path d="M-25-27Q-11-71 17-48Q48-45 63-13M-25-27Q-66-64-79-26M-25-27Q21-30 28 14Q20 28 17 50M-25-27Q-56-16-57 10"/>
+        <path d="M-25-27Q27-55 63-13M-57 10Q-21 0 17 50M-79-26Q-61-22-57 10" stroke-dasharray="2 3"/>
+      </g>
+      <use href="#port" x="17" y="-48"/><use href="#port" x="63" y="-13"/>
+      <use href="#port" x="-79" y="-26"/><use href="#port" x="28" y="14"/>
+      <use href="#port" x="-57" y="10"/><use href="#port" x="17" y="50"/>
+      <g transform="translate(-25 -27)">
+        <circle r="24" fill="url(#beacon)"/><circle r="14" stroke="#ffcba4" opacity=".5"/>
+        <path d="M0-13 9 0 0 13-9 0Z" fill="#e426ff" stroke="#fff5ff" stroke-width="1.3"/>
+        <path d="M0-12-8 0 0-2Z" fill="#ffffff"/><path d="M0-12 8 0 0-2Z" fill="#ff9bff"/>
+        <path d="M0 12-8 0 0-2Z" fill="#6621e8"/>
+      </g>
+    </g>
+    <g transform="rotate(-18)" stroke="url(#route)">
+      <path d="M-194 0A194 37 0 0 0 194 0" stroke-width="1.05"/>
+      <path d="M-187 0A187 33 0 0 0 187 0" stroke-width=".5"/>
+      <use href="#star" x="125" y="28"/>
+    </g>
+    <use href="#star" x="-147" y="-27"/><use href="#star" x="89" y="-75"/>
+    <use href="#star" transform="translate(-91 74) scale(.64)"/>
+    <use href="#star" transform="translate(125 39) scale(.66)"/>
+    <use href="#star" transform="translate(-182 51) scale(.58)"/>
+  </g>
+</svg>

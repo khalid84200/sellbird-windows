@@ -18,7 +18,7 @@ $flags = @(
     '/CURRENTUSER', '/SP-', '/LANG=french', '/VERYSILENT', '/SUPPRESSMSGBOXES',
     '/NORESTART', '/CLOSEAPPLICATIONS', '/NORESTARTAPPLICATIONS', '/NOFORCECLOSEAPPLICATIONS'
 )
-$appDigest = (Get-FileHash -LiteralPath (Join-Path $repo 'dist/Sellbird/Sellbird.exe')).Hash
+$appDigest = (Get-FileHash -LiteralPath (Join-Path $repo 'dist/Sellbird/Lodége Prospection.exe')).Hash
 $vendorManifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'windows_codex_assets.json') -Raw |
     ConvertFrom-Json -AsHashtable
 
@@ -42,10 +42,15 @@ function Get-InstalledApp([string]$ExpectedVersion, [string]$ExpectedDirectory) 
     if ($record.DisplayVersion -ne $ExpectedVersion -or $record.InstallLocation.TrimEnd('\') -ine $ExpectedDirectory) {
         throw "The installation registration does not match $ExpectedVersion at $ExpectedDirectory."
     }
-    $app = Join-Path $ExpectedDirectory 'Sellbird.exe'
+    $fileName = if ($ExpectedVersion -eq $Version) { 'Lodége Prospection.exe' } else { 'Sellbird.exe' }
+    $app = Join-Path $ExpectedDirectory $fileName
     if ($ExpectedVersion -eq $Version) {
         if ((Get-FileHash -LiteralPath $app).Hash -ine $appDigest) {
-            throw 'The installed executable differs from the compiled Sellbird.exe.'
+            throw 'The installed executable differs from the compiled Lodége Prospection.exe.'
+        }
+        $info = (Get-Item -LiteralPath $app).VersionInfo
+        if ($info.ProductName -ne 'Lodége Prospection' -or $info.ProductVersion -ne $Version) {
+            throw 'Installed executable identity mismatch.'
         }
         foreach ($name in $vendorManifest.Keys) {
             $installed = Join-Path $ExpectedDirectory "_internal/sellbird/vendor/$name"

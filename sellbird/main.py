@@ -292,6 +292,9 @@ async def heartbeat(stop_event: asyncio.Event | None = None):
             raise
         logger.error(f"Cannot start — configuration error:\n{e}")
         return
+    if not getattr(config.brain, "enabled", True):
+        logger.info("AI is disabled. Prospecting is available in the dashboard.")
+        return
     env = load_env()
     state = StateManager()
     brain = Brain(state, config.brain)

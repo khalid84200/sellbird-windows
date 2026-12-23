@@ -3,6 +3,8 @@
 
 import hashlib
 import json
+import re
+from PyInstaller.utils.win32 import versioninfo as vi
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
@@ -66,18 +68,40 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", "matplotlib", "scipy", "numpy"],
+    excludes=["tkinter", "matplotlib", "scipy", "numpy", "catalog_service", "psycopg", "psycopg_binary", "authlib"],
     noarchive=False,
 )
 
 pyz = PYZ(a.pure)
+
+# Keep the executable's Windows properties in sync with the Setup.
+brand = "Lodége Prospection"
+iss = (ROOT / "installer" / "sellbird.iss").read_text(encoding="utf-8-sig")
+version = re.search(r'^#define MyAppVersion "(\d+\.\d+\.\d+)"', iss, re.M)[1]
+numbers = (*map(int, version.split(".")), 0)
+properties = vi.VSVersionInfo(
+    ffi=vi.FixedFileInfo(filevers=numbers, prodvers=numbers, fileType=1),
+    kids=[
+        vi.StringFileInfo([vi.StringTable("040C04B0", [
+            vi.StringStruct("CompanyName", "Lodége"),
+            vi.StringStruct("FileDescription", brand),
+            vi.StringStruct("ProductName", brand),
+            vi.StringStruct("OriginalFilename", brand + ".exe"),
+            vi.StringStruct("FileVersion", version),
+            vi.StringStruct("ProductVersion", version),
+        ])]),
+        vi.VarFileInfo([vi.VarStruct("Translation", [1036, 1200])]),
+    ],
+)
 
 exe = EXE(
     pyz,
     a.scripts,
     [],
     exclude_binaries=True,
-    name="Sellbird",
+    name=brand,
+    version=properties,
+    icon=str(ROOT / "sellbird" / "web" / "lodege_prospection_logo.png"),
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

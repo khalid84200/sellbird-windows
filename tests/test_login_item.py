@@ -26,6 +26,12 @@ from sellbird.desktop.login_item import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _english_cli_locale(monkeypatch):
+    """Isolate expected English CLI strings from the host OS locale."""
+    monkeypatch.setenv("SELLBIRD_LANG", "en")
+
+
 class FakeRunner:
     """Records every call; answers with a configurable CompletedProcess."""
 

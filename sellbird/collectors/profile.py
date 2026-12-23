@@ -875,11 +875,13 @@ class ProfileCollector:
         if self._client:
             await self._client.aclose()
 
-    async def _get(self, url: str) -> str:
+    async def _get(self, url: str, *, same_host: str = "") -> str:
         try:
             resp = await self._client.get(url)
         except (httpx.HTTPError, ValueError) as e:
             logger.debug(f"fetch failed {url}: {e}")
+            return ""
+        if same_host and (resp.url.host or "").lower().removeprefix("www.") != same_host:
             return ""
         if resp.status_code in (200, 202, 403, 429, 503) and looks_like_challenge(
                 resp.text or "", resp.status_code):
@@ -892,7 +894,7 @@ class ProfileCollector:
             return ""
         return resp.text
 
-    async def _resolve_site(self, domain: str) -> tuple[str, str]:
+    async def _resolve_site(self, domain: str, *, same_host: str = "") -> tuple[str, str]:
         """Return (working base url, homepage html), or ("", "") if none work.
 
         Tries https/http and bare/www variants — a plain https guess marks
@@ -903,12 +905,27 @@ class ProfileCollector:
             f"https://{domain}", f"https://www.{domain}",
             f"http://{domain}", f"http://www.{domain}",
         ):
-            html = await self._get(base)
+            html = await self._get(base, same_host=same_host) if same_host else await self._get(base)
             if html:
                 return base, html
             if domain.lower().removeprefix("www.") in self.challenged:
                 break       # every variant lands on the same challenge
         return "", ""
+
+    async def public_people(self, domain: str) -> tuple[bool, list[dict]]:
+        """Read names and roles from a company's own homepage and team links."""
+        from sellbird.collectors.people import find_people, menu_links
+
+        host = domain.lower().removeprefix("www.")
+        base, home = await self._resolve_site(host, same_host=host)
+        if not home:
+            return False, []
+        pages = [(base, home)]
+        for url in menu_links(home, base, limit=3):
+            html = await self._get(url, same_host=host)
+            if html and html != home:
+                pages.append((url, html))
+        return True, find_people(pages, host, site_name_from_html(home, host))
 
     async def _first_present(self, site: str, paths) -> tuple[str, str]:
         """Return (url, html) for the first path that returns content."""

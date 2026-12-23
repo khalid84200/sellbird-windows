@@ -1,17 +1,12 @@
 <p align="center">
-  <a href="https://github.com/khalid84200/sellbird-windows">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/brand/sellbird-wordmark-white.svg">
-      <img src="docs/brand/sellbird-wordmark.svg" alt="Sellbird for Windows" width="300">
-    </picture>
-  </a>
+  <img src="sellbird/web/lodege_prospection_logo.png" width="88" alt="Lodége Prospection">
 </p>
 
-<h1 align="center">Sellbird for Windows — Open-Source AI Cold Email & Outreach App (Installer .exe, FR / EN)</h1>
+<h1 align="center">Lodége Prospection pour Windows</h1>
 
 <p align="center">
-  <strong>Native Windows desktop edition of Sellbird with 1-click <code>.exe</code> installer, French &amp; English UI, and Google Antigravity / Gemini support.</strong><br>
-  <em>Édition Windows native de Sellbird (open-source) avec installateur <code>.exe</code>, interface Français / Anglais et support Antigravity / Gemini pour automatiser votre prospection B2B par e-mail.</em>
+  Recherchez des entreprises et des contacts, importez une liste privée et préparez vos brouillons avec ou sans IA.<br>
+  Search contacts and companies, import a private list and draft messages with or without AI.
 </p>
 
 <p align="center">
@@ -28,20 +23,20 @@
   <img alt="Languages: FR / EN" src="https://img.shields.io/badge/UI-Fran%C3%A7ais%20%7C%20English-244b62">
 </p>
 
-<p align="center">
-Sellbird finds companies that need what you sell, finds the person who decides, checks their email address, writes each one a personal cold email, sends it and handles the replies.
-It runs locally on your Windows PC, and by default nothing goes out until you approve it.
-</p>
-
 > **Based on [ethanplusai/sellbird](https://github.com/ethanplusai/sellbird) (AGPL-3.0).** Contributions, translations, and bug reports are welcome via [Issues](https://github.com/khalid84200/sellbird-windows/issues) and Pull Requests.
 
-## Windows Edition & Installer (EN / FR)
+## Installer et démarrer
 
-- **Windows Installer (`Sellbird-Setup-0.5.7.exe`)**. The installer supports per-user and all-users installations in French and English. [Download the Windows installer](https://github.com/khalid84200/sellbird-windows/releases/download/v0.5.7-windows/Sellbird-Setup-0.5.7.exe)
-- **French & English UI / Interface bilingue**: Built-in **FR / EN** switcher in the top bar (auto-detects French Windows systems).
-- **Native Windows Desktop App**: Runs Sellbird in a dedicated desktop window with system tray integration (`sellbird/desktop/win_app.py`).
-- **Gemini or Codex**. Choose the AI engine under **Set up → Sending and keys → AI engine**. Codex uses the bundled CLI and supports signing in with your ChatGPT plan.
-- **Windows updates**. The per-user desktop installation checks GitHub for newer stable versions. Choose **Install update** under **Set up → Engine → Windows update** to approve a silent installation. Stop the Sellbird engine before installing an update.
+[Code signing policy](docs/code-signing.md) · [Vérifier la signature et l’empreinte du Setup Windows](docs/code-signing.md#contrôle-local)
+
+- [Versions Windows publiées](https://github.com/khalid84200/sellbird-windows/releases/latest). À partir de la version 0.5.21, choisir le fichier `Lodege-Prospection-Setup-X.Y.Z.exe`. Les versions antérieures portent le nom historique du projet. Un second nom de téléchargement assure la compatibilité des anciens programmes de mise à jour. Un seul installateur suffit.
+- Fermer le programme, puis installer la mise à jour au même emplacement. Les raccourcis ouvrent **Lodége Prospection**. Sur un PC mis à niveau, le dossier peut conserver son ancien nom.
+- Dans **Prospection → Sur ce PC**, importer un CSV privé ou créer une fiche. Rechercher par poste, ville ou pays. « Ma liste uniquement » limite la recherche aux fiches enregistrées dans votre sélection.
+- Dans **Configuration**, régler la messagerie ou l’IA si nécessaire. L’accès au catalogue commun nécessite un serveur configuré et une équipe autorisée. Le pilote hébergé reste en préparation.
+
+## Windows edition
+
+Choose the **Lodége Prospection** installer from the [latest published Windows release](https://github.com/khalid84200/sellbird-windows/releases/latest). Keep the existing installation directory when upgrading. Use **Prospection → On this PC** for private CSV import, search and drafts. The **FR / EN** switch is in the top bar. AI and mailbox connections are optional for these tasks. Shared search requires an authorized account and a configured catalog service.
 
 ### Building the Windows Installer from source
 
@@ -60,9 +55,15 @@ Use Python 3.12.10 x64 and Inno Setup 6.7.3 to match the Windows build workflow.
 ### Maintaining the Windows edition
 
 - In GitHub Actions, run **Synchronize official Sellbird** in **preview** mode to check the current merge without writing a branch or issue. **Sync** mode updates a single conflict issue or opens a draft pull request. Review the French translation report and wait for the test matrix before merging with **Create a merge commit**.
-- Run **Build and qualify Sellbird Windows** on `main` with the full Windows merge SHA and the official Sellbird SHA. The next workflow tests the same Setup in an interactive Windows session and attaches it to a release draft. Use the build run ID to retry **Qualify desktop and prepare Windows release draft** with the same installer.
+- Run **Build and qualify Lodege Prospection Windows** on `main` with the full Windows merge SHA and the official Sellbird SHA. The next workflow tests the same Setup in an interactive Windows session and attaches it to a release draft. Use the build run ID to retry **Qualify desktop and prepare Windows release draft** with the same installer.
 - After the pilot and retry checks, set the repository Actions variable `SELLBIRD_WEEKLY_SYNC` to `true` to enable synchronization on Mondays at 08:17 UTC. Keep the default workflow token read-only and enable GitHub Actions pull request creation on the fork. A workflow opened by the Actions bot can require a maintainer to approve its tests.
 
+
+---
+
+## Documentation du projet d’origine
+
+Les sections suivantes décrivent le projet amont Sellbird et ses intégrations. Pour l’édition Windows de Lodége Prospection, suivre les indications ci-dessus.
 
 **New releases, features and the roadmap go out first on X: [follow @sellbirdagent](https://x.com/sellbirdagent).**
 

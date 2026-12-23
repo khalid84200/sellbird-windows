@@ -17,29 +17,48 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from sellbird.msix_identity import detect_windows_process_identity
+
 
 logger = logging.getLogger(__name__)
 REPOSITORY = "khalid84200/sellbird-windows"
 LATEST_RELEASE_URL = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F3D9E2A-6C4B-4D1E-9B8A-2E7F4A1C5D3E}_is1"
 VERSION = r"(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}"
-INSTALLER_NAME = re.compile(rf"Sellbird-Setup-({VERSION})\.exe")
+PRODUCT_EXE = "Lodége Prospection.exe"
+SETUP_PREFIX = "Lodege-Prospection-Setup-"
+LEGACY_PREFIX = "Sellbird-Setup-"
+INSTALLER_NAME = re.compile(rf"(?:{SETUP_PREFIX}|{LEGACY_PREFIX})({VERSION})\.exe")
 MAX_INSTALLER_SIZE = 1024 * 1024 * 1024
 CHECK_INTERVAL = 3600
 RETRY_INTERVAL = 900
 DOWNLOAD_HOSTS = {"release-assets.githubusercontent.com", "objects.githubusercontent.com"}
-HEADERS = {"User-Agent": "Sellbird Windows updates", "Accept-Encoding": "identity"}
-CHECK_FAILED = "Could not check for a Sellbird update. Try again later."
+HEADERS = {"User-Agent": "Lodege Prospection Windows updates", "Accept-Encoding": "identity"}
+CHECK_FAILED = "Could not check for a Lodége Prospection update. Try again later."
 NO_UPDATE = "This update is no longer available. Check for the latest version."
-ENGINE_RUNNING = "Stop the Sellbird engine before installing the update."
-INSTALLING = "A Sellbird update is already starting."
+ENGINE_RUNNING = "Stop the Lodége Prospection engine before installing the update."
+INSTALLING = "A Lodége Prospection update is already starting."
 DOWNLOAD_FAILED = "The installer could not be downloaded or verified. Try again."
 LAUNCH_FAILED = "The Windows installer could not be started."
 SETUP_FAILED = "The Windows installer did not finish. Try again."
 RESTART_REQUIRED = "The update needs a Windows restart."
-STARTING = "The Windows installer is starting. Sellbird will reopen after the update."
-UNSUPPORTED = "Sellbird updates are available in the installed Windows app."
+STARTING = "The Windows installer is starting. Lodége Prospection will reopen after the update."
+UNSUPPORTED = "Lodége Prospection updates are available in the installed Windows app."
+STORE_MANAGED = "Direct updates are unavailable for this packaged app."
+IDENTITY_UNCERTAIN = "Could not confirm the Windows installation channel. Direct updates are disabled."
 BAD_VERSION = "The selected version is invalid."
+
+
+def _direct_update_block_reason() -> str | None:
+    """Return a user-facing reason when direct GitHub/Inno updates must not run."""
+    if sys.platform != "win32":
+        return None
+    identity = detect_windows_process_identity()
+    if identity.status == "packaged":
+        return STORE_MANAGED
+    if not identity.allows_direct_update:
+        return IDENTITY_UNCERTAIN
+    return None
 
 
 def _version_key(version: str) -> tuple[int, ...]:
@@ -53,8 +72,10 @@ class Installation:
 
 
 def installed_copy() -> Installation | None:
-    """Read the registered per-user installation only if it is this executable."""
+    """Read the registered per-user installation only if it is this classic executable."""
     if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return None
+    if _direct_update_block_reason() is not None:
         return None
     import winreg
 
@@ -66,7 +87,7 @@ def installed_copy() -> Installation | None:
             folder, _ = winreg.QueryValueEx(key, "InstallLocation")
         if isinstance(version, str) and isinstance(folder, str) and re.fullmatch(VERSION, version):
             directory = Path(folder).resolve(strict=True)
-            if executable == directory / "Sellbird.exe":
+            if executable in (directory / PRODUCT_EXE, directory / "Sellbird.exe"):
                 return Installation(version, directory)
     except (OSError, ValueError):
         pass
@@ -93,7 +114,9 @@ def eligible_release(data: dict, current: str) -> Release | None:
     version = match[1]
     if _version_key(version) <= _version_key(current):
         return None
-    name = f"Sellbird-Setup-{version}.exe"
+    # Only historical releases use the old asset as their primary installer.
+    prefix = LEGACY_PREFIX if _version_key(version) < (0, 5, 21) else SETUP_PREFIX
+    name = f"{prefix}{version}.exe"
     url = f"https://github.com/{REPOSITORY}/releases/download/{tag}/{name}"
     assets = data.get("assets")
     matches = [asset for asset in assets
@@ -106,6 +129,13 @@ def eligible_release(data: dict, current: str) -> Release | None:
             or type(size) is not int or not 0 < size <= MAX_INSTALLER_SIZE
             or not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest)):
         raise ValueError("Invalid Windows installer metadata")
+    if prefix == SETUP_PREFIX:
+        alias = f"{LEGACY_PREFIX}{version}.exe"
+        legacy = [a for a in assets if isinstance(a, dict) and a.get("name") == alias]
+        if legacy and (len(legacy) != 1 or legacy[0].get("state") != "uploaded"
+                       or legacy[0].get("browser_download_url") != url.removesuffix(name) + alias
+                       or legacy[0].get("size") != size or legacy[0].get("digest") != digest):
+            raise ValueError("The compatibility installer differs from the primary installer")
     return Release(version, name, url, size, digest[7:].lower())
 
 
@@ -194,8 +224,8 @@ class WindowsUpdate:
         self._setup_message = ""
         self._next_check = 0.0
         self._check_lock = asyncio.Lock()
-        if directory.resolve() == directory and directory.is_dir():
-            for path in directory.glob("Sellbird-Setup-*.exe"):
+        if _direct_update_block_reason() is None and directory.resolve() == directory and directory.is_dir():
+            for path in directory.glob("*-Setup-*.exe"):
                 match = INSTALLER_NAME.fullmatch(path.name)
                 if match and _version_key(match[1]) <= _version_key(installation.version):
                     try:
@@ -205,6 +235,8 @@ class WindowsUpdate:
 
     @classmethod
     def for_desktop(cls) -> WindowsUpdate | None:
+        if _direct_update_block_reason() is not None:
+            return None
         installation = installed_copy()
         appdata = os.environ.get("LOCALAPPDATA")
         if installation and appdata:
@@ -216,6 +248,16 @@ class WindowsUpdate:
         return httpx.AsyncClient(headers=HEADERS, follow_redirects=False, timeout=20.0, trust_env=False)
 
     async def check(self, *, refresh: bool = False) -> dict:
+        block = _direct_update_block_reason()
+        if block is not None:
+            self.release = None
+            return {
+                "supported": False,
+                "current": self.installation.version,
+                "available": None,
+                "installing": False,
+                "message": block,
+            }
         if self._process is not None:
             result = self._process.poll()
             if result is not None:
@@ -251,6 +293,9 @@ class WindowsUpdate:
         }
 
     async def install(self, version, sha256, *, engine_running) -> dict:
+        block = _direct_update_block_reason()
+        if block is not None:
+            return {"success": False, "message": block}
         if (not isinstance(version, str) or not re.fullmatch(VERSION, version)
                 or not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256)):
             return {"success": False, "message": BAD_VERSION}
@@ -271,6 +316,9 @@ class WindowsUpdate:
             if (self.message or not release or release != offered
                     or release.version != version or release.sha256 != sha256):
                 return {"success": False, "message": self.message or NO_UPDATE}
+            block = _direct_update_block_reason()
+            if block is not None:
+                return {"success": False, "message": block}
             try:
                 async with asyncio.timeout(900):
                     async with self._client() as client:
@@ -280,11 +328,17 @@ class WindowsUpdate:
                 return {"success": False, "message": DOWNLOAD_FAILED}
             if engine_running():
                 return {"success": False, "message": ENGINE_RUNNING}
+            block = _direct_update_block_reason()
+            if block is not None:
+                return {"success": False, "message": block}
             if installed_copy() != self.installation:
                 return {"success": False, "message": NO_UPDATE}
             if not _matches_installer_version(installer, release.version):
                 installer.unlink(missing_ok=True)
                 return {"success": False, "message": DOWNLOAD_FAILED}
+            block = _direct_update_block_reason()
+            if block is not None:
+                return {"success": False, "message": block}
             try:
                 self._process = _launch(installer)
             except OSError as error:

@@ -21,7 +21,9 @@ FAKE_KEY = "pc_live_example_not_a_real_key"
 
 @pytest.fixture(autouse=True)
 def no_network(monkeypatch):
-    """Fail any test that would ask Precleared for a real key."""
+    """Fail any test that would ask Precleared for a real key and isolate expected English CLI copy."""
+    monkeypatch.setenv("SELLBIRD_LANG", "en")
+
     def refuse(*args, **kwargs):
         raise AssertionError("setup tried to reach Precleared")
 

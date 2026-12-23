@@ -56,6 +56,54 @@ def channel(tmp_path, monkeypatch):
     return updater, release, config, events, launch
 
 
+def branded_release():
+    tag = "v0.5.21-windows"
+    base = f"https://github.com/{updates.REPOSITORY}/releases/download/{tag}/"
+    assets = []
+    for prefix in ("Lodege-Prospection", "Sellbird"):
+        name = f"{prefix}-Setup-0.5.21.exe"
+        assets.append(dict(published_release()["assets"][0], name=name, browser_download_url=base + name))
+    return dict(published_release(), tag_name=tag, assets=assets)
+
+
+def test_new_installer_is_canonical_even_with_identical_compatibility_copy():
+    data = branded_release()
+    for current in ("0.5.8", "0.5.20"):
+        release = updates.eligible_release(data, current)
+        assert release.name == "Lodege-Prospection-Setup-0.5.21.exe"
+        assert release.sha256 == DIGEST
+    assert updates.eligible_release(data, "0.5.21") is None
+    data["assets"].pop()
+    assert updates.eligible_release(data, "0.5.20").name.startswith("Lodege-")
+
+
+@pytest.mark.parametrize("change", ["legacy_only", "other_hash", "url", "duplicate"])
+def test_rejects_missing_or_conflicting_compatibility_release(change):
+    data = branded_release()
+    assets = data["assets"]
+    if change == "legacy_only":
+        del assets[0]
+    elif change == "other_hash":
+        assets[1]["digest"] = "sha256:" + "0" * 64
+    elif change == "url":
+        assets[0]["browser_download_url"] = assets[1]["browser_download_url"]
+    else:
+        assets.append(assets[1])
+    with pytest.raises(ValueError):
+        updates.eligible_release(data, "0.5.20")
+
+
+def test_update_cache_only_cleans_known_obsolete_installers(tmp_path):
+    old = tmp_path / "Sellbird-Setup-0.5.20.exe"
+    current = tmp_path / "Lodege-Prospection-Setup-0.5.21.exe"
+    unrelated = tmp_path / "Other-Setup-0.5.20.exe"
+    newer = tmp_path / "Lodege-Prospection-Setup-0.5.22.exe"
+    for path in (old, current, unrelated, newer):
+        path.touch()
+    updates.WindowsUpdate(updates.Installation("0.5.21", tmp_path), tmp_path)
+    assert set(tmp_path.iterdir()) == {unrelated, newer}
+
+
 def test_ignores_older_equal_or_prerelease():
     release = published_release()
     assert updates.eligible_release(release, "0.5.8") is None

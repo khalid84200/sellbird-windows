@@ -326,6 +326,8 @@ class FallbackCrawler:
 def brain_section(brain_config: BrainConfig) -> dict:
     """The ``brain:`` block to write back, so retraining keeps the choice."""
     section = {"provider": brain_config.provider}
+    if not brain_config.enabled:
+        section["enabled"] = False
     if brain_config.model:
         section["model"] = brain_config.model
     if brain_config.reasoning_effort:

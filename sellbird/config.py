@@ -713,6 +713,8 @@ class BrainConfig(BaseModel):
     your own Claude Code / Codex settings are never read or changed.
     """
 
+    # Existing profiles without this flag keep their chosen engine.
+    enabled: bool = True
     provider: str = "claude"
     model: str = ""  # empty = the provider's own default
     reasoning_effort: str = ""  # codex only; empty = model default

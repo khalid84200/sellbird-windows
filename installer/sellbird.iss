@@ -1,16 +1,21 @@
-; Inno Setup script for Sellbird (Windows Antigravity Edition)
-#define MyAppName "Sellbird"
-#define MyAppVersion "0.5.8"
-#define MyAppPublisher "Sellbird Windows Antigravity Edition"
+﻿; Inno Setup script for Sellbird (Windows Antigravity Edition)
+#define MyAppName "Lodége Prospection"
+#define MyAppVersion "0.5.22"
+#define MyAppPublisher "Lodége"
 #define MyAppURL "https://github.com/khalid84200/sellbird-windows"
-#define MyAppExeName "Sellbird.exe"
+#define MyAppExeName "Lodége Prospection.exe"
+#define PreviousExe "Sellbird.exe"
 
 [Setup]
 AppId={{8F3D9E2A-6C4B-4D1E-9B8A-2E7F4A1C5D3E}
 SetupMutex=SellbirdWindowsSetup,Global\SellbirdWindowsSetup
 AppName={#MyAppName}
+UninstallDisplayIcon={app}\{#MyAppExeName}
 AppVersion={#MyAppVersion}
 VersionInfoVersion={#MyAppVersion}
+VersionInfoProductName={#MyAppName}
+VersionInfoCompany={#MyAppPublisher}
+VersionInfoDescription={#MyAppName}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
@@ -23,7 +28,7 @@ LicenseFile=..\LICENSE
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=output
-OutputBaseFilename=Sellbird-Setup-{#MyAppVersion}
+OutputBaseFilename=Lodege-Prospection-Setup-{#MyAppVersion}
 Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
@@ -38,8 +43,18 @@ Name: "french"; MessagesFile: "compiler:Languages\French.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
+[InstallDelete]
+; Remove stale PyInstaller runtime files from previous versions so old directories
+; (e.g. websockets/) cannot shadow modules inside the new PYZ bundle during upgrade.
+; User data lives in %APPDATA%\sellbird (or SELLBIRD_HOME), never in {app}\_internal.
+Type: filesandordirs; Name: "{app}\_internal"
+
 [Files]
 Source: "..\dist\Sellbird\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+; Existing pinned links, logon items and MCP clients can still point to the old path.
+; Use the very same new binary only on an upgrade, never install two shortcuts.
+Source: "..\dist\Sellbird\{#MyAppExeName}"; DestDir: "{app}"; DestName: "{#PreviousExe}"; Flags: ignoreversion; Check: FileExists(ExpandConstant('{app}\{#PreviousExe}'))
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
@@ -51,10 +66,10 @@ Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChang
 Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Check: IsSellbirdUpdate; Flags: nowait postinstall skipifnotsilent runasoriginaluser
 
 [CustomMessages]
-english.ForceCloseSellbird=Sellbird is still running from the installation folder. Save any work you can. Do you want to force it to close so the update can continue?
-french.ForceCloseSellbird=Sellbird fonctionne toujours depuis le dossier d’installation. Enregistrez votre travail si possible. Voulez-vous forcer sa fermeture pour poursuivre la mise à jour ?
-english.SellbirdStillRunning=The installed copy of Sellbird is still running. Close it, then run the installer again.
-french.SellbirdStillRunning=La copie installée de Sellbird est toujours en cours d’exécution. Fermez-la, puis relancez l’installateur.
+english.ForceCloseSellbird=Lodége Prospection is still running from the installation folder. Save any work you can. Do you want to force it to close so the update can continue?
+french.ForceCloseSellbird=Lodége Prospection fonctionne toujours depuis le dossier d’installation. Enregistrez votre travail si possible. Voulez-vous forcer sa fermeture pour poursuivre la mise à jour ?
+english.SellbirdStillRunning=The installed copy of Lodége Prospection is still running. Close it, then run the installer again.
+french.SellbirdStillRunning=La copie installée de Lodége Prospection est toujours en cours d’exécution. Fermez-la, puis relancez l’installateur.
 
 [Code]
 const
@@ -122,7 +137,7 @@ begin
   Result := 1;
 end;
 
-procedure FindInstalledSellbirdProcesses(const TargetPath: String;
+procedure FindInstalledSellbirdProcesses(const TargetPath, PreviousPath: String;
   var Processes: TSellbirdProcesses);
 var
   Locator, Services, Candidates, Candidate: Variant;
@@ -135,7 +150,7 @@ begin
   try
     Locator := CreateOleObject('WbemScripting.SWbemLocator');
     Services := Locator.ConnectServer('.', 'root\cimv2');
-    Candidates := Services.ExecQuery('SELECT ProcessId FROM Win32_Process WHERE Name = "{#MyAppExeName}"');
+    Candidates := Services.ExecQuery('SELECT ProcessId FROM Win32_Process WHERE Name = "{#MyAppExeName}" OR Name = "{#PreviousExe}"');
     for I := 0 to Candidates.Count - 1 do
     begin
       Candidate := Candidates.ItemIndex(I);
@@ -154,7 +169,8 @@ begin
         SetLength(ProcessPath, 32768);
         PathLength := Length(ProcessPath);
         if not QueryFullProcessImageName(CandidateProcess.Handle, 0, ProcessPath, PathLength) then Continue;
-        if CompareStringOrdinal(ProcessPath, PathLength, TargetPath, Length(TargetPath), True) <> StringEqual then Continue;
+        if (CompareStringOrdinal(ProcessPath, PathLength, TargetPath, Length(TargetPath), True) <> StringEqual)
+          and (CompareStringOrdinal(ProcessPath, PathLength, PreviousPath, Length(PreviousPath), True) <> StringEqual) then Continue;
         ProcessCount := GetArrayLength(Processes);
         SetArrayLength(Processes, ProcessCount + 1);
         Processes[ProcessCount] := CandidateProcess;
@@ -180,7 +196,7 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  TargetPath: String;
+  TargetPath, PreviousPath: String;
   Processes: TSellbirdProcesses;
   CloseCallback: LongWord;
   CloseTimeout: DWORD;
@@ -190,9 +206,10 @@ begin
   Result := '';
   if HasSetupSwitch('/NOCLOSEAPPLICATIONS') then Exit;
   TargetPath := ExpandConstant('{app}\{#MyAppExeName}');
-  if not FileExists(TargetPath) then Exit;
+  PreviousPath := ExpandConstant('{app}\{#PreviousExe}');
+  if not FileExists(TargetPath) and not FileExists(PreviousPath) then Exit;
 
-  FindInstalledSellbirdProcesses(TargetPath, Processes);
+  FindInstalledSellbirdProcesses(TargetPath, PreviousPath, Processes);
   if GetArrayLength(Processes) = 0 then Exit;
   try
     CloseCallback := CreateCallback(@RequestWindowClose);

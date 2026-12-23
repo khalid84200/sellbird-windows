@@ -1116,6 +1116,16 @@ class OpenStreetMap(DiscoveryProvider):
         "panader": ['shop=bakery'],
         "clinica": ['amenity=clinic'],
         "clínica": ['amenity=clinic'],
+        # Food and drink
+        "restaurant": ['amenity=restaurant'],
+        "cafe": ['amenity=cafe'],
+        "café": ['amenity=cafe'],
+        "coffee": ['amenity=cafe'],
+        # Turkish terms
+        "restoran": ['amenity=restaurant'],
+        "lokanta": ['amenity=restaurant'],
+        "meyhane": ['amenity=restaurant', 'amenity=bar'],
+        "kafe": ['amenity=cafe'],
     }
 
     def _tags(self, term: str) -> list[str]:
@@ -1185,8 +1195,25 @@ class OpenStreetMap(DiscoveryProvider):
             raise RuntimeError("Could not reach any Overpass mirror.")
         r.raise_for_status()
 
+        # Overpass reports refusals (bans, runtime errors) with a 200 and an
+        # "error" or "remark" field instead of elements, and some mirrors
+        # answer with an HTML page. Either way there is no answer here, and
+        # returning [] would pass it off as an empty market.
+        try:
+            data = r.json()
+        except ValueError:
+            raise RuntimeError(
+                "Overpass answered with something other than JSON (often a "
+                "mirror's error page). Re-run later or use a paid provider.")
+        if not isinstance(data, dict):
+            raise RuntimeError("Overpass answered with unexpected JSON.")
+        problem = data.get("error") or (
+            data.get("remark") if "error" in str(data.get("remark") or "").lower() else "")
+        if problem:
+            raise RuntimeError(f"Overpass refused the query: {str(problem)[:200]}")
+
         out = []
-        for el in r.json().get("elements") or []:
+        for el in data.get("elements") or []:
             tags = el.get("tags") or {}
             name = tags.get("name") or ""
             if not name:
@@ -1532,6 +1559,7 @@ class DiscoveryReport:
     run_id: str = ""
     errors: list[str] = field(default_factory=list)
     stopped: str = ""
+    company_ids: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict:
         return {
@@ -1654,7 +1682,8 @@ def preset_problem(preset: str, provider_key: str, config=None) -> str | None:
 
 
 def build_queries(config, cities: list[str] | None = None,
-                  depth: int = 30, limit: int = 100, preset: str = "") -> list[DiscoveryQuery]:
+                  depth: int = 30, limit: int = 100, preset: str = "",
+                  *, industries: list[str] | None = None) -> list[DiscoveryQuery]:
     """Turn the configured ICP into a concrete query list.
 
     One query per (industry or keyword variant x city). Coordinates come from
@@ -1663,7 +1692,7 @@ def build_queries(config, cities: list[str] | None = None,
     into its search; a non-local one only uses cities you pass.
     """
     icp = config.icp
-    terms = list(icp.industries) or [config.product.name]
+    terms = industries or list(icp.industries) or [config.product.name]
     spec = PRESETS.get(preset) if preset else None
     if spec:
         templates = preset_templates(spec)
@@ -1838,6 +1867,7 @@ async def run_discovery(
                         else:
                             report.known_companies += 1
                         company_ids[ident] = company_id
+                        report.company_ids.append(company_id)
                     company_id = company_ids[ident]
                     phrase = biz.keyword or query.keyword()
                     for code, value in zip(RANK_CODES, _rank_tuple(biz)):
