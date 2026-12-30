@@ -49,9 +49,9 @@ def test_manual_file_matches_watched_bytes(browser, tmp_path, client, encoding):
         page.route("**/api/directory/preview", send)
         page.route("**/api/directory/import", send)
         page.goto(ORIGIN + "/#directory")
-        page.locator("#dir-import").click()
-        page.locator("#import-local").click()
-        page.locator("#dir-file").set_input_files({"name":"test.csv","mimeType":"text/csv","buffer":raw})
+        with page.expect_file_chooser() as picker:
+            page.locator("#sc-open-import-btn").click()
+        picker.value.set_files({"name":"test.csv","mimeType":"text/csv","buffer":raw})
         confirm = page.locator("#dir-confirm")
         expect(confirm).to_be_enabled()
         assert replies[0]["digest"] == hashlib.sha256(raw).hexdigest()
@@ -63,6 +63,45 @@ def test_manual_file_matches_watched_bytes(browser, tmp_path, client, encoding):
         path = Path(dashboard.DB_PATH).with_name(directory.FILE)
         assert directory.ingest(path, raw, "auto.csv")["known"]
         assert directory.search(path, {})["items"][0]["city"] == "Kénitra"
+    finally:
+        page.close()
+
+
+def test_excel_direct_picker_cancel_and_reselect(browser, tmp_path, client):
+    from sellbird.import_parser import build_xlsx_bytes
+    raw = build_xlsx_bytes({"Contacts": [["First Name", "Email"], ["Test", "one@example.test"]]})
+    workbook = {"name": "contacts.xlsx", "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "buffer": raw}
+    page = browser.new_page(viewport={"width": 1093, "height": 614})
+    try:
+        _, _, _, external = _mount(page, tmp_path)
+        requests = []
+
+        def analyze(route):
+            requests.append(route.request.url.removeprefix(ORIGIN))
+            response = client.post(requests[-1], json=route.request.post_data_json)
+            route.fulfill(status=response.status_code, json=response.json())
+
+        page.route("**/api/imports/batch/**", analyze)
+        page.goto(ORIGIN + "/#directory")
+        page.evaluate("sellbirdI18n.setLang('fr')")
+        with page.expect_file_chooser() as picker:
+            page.locator("#sc-open-import-btn").press("Enter")
+        assert picker.value.is_multiple()
+        assert ".xlsx" in picker.value.element.get_attribute("accept")
+        picker.value.set_files([])
+        expect(page.locator("#import-choice")).to_be_hidden()
+        expect(page.locator("#dir-uploader")).to_be_hidden()
+        assert not requests
+        for button in ("#sc-open-import-btn", "#dir-import"):
+            with page.expect_file_chooser() as picker:
+                page.locator(button).click()
+            picker.value.set_files(workbook)
+            expect(page.locator(".ib-file-meta")).to_contain_text("Excel (.xlsx)")
+            expect(page.locator("[data-ib-commit-only]")).to_be_disabled()
+            page.keyboard.press("Escape")
+            expect(page.locator("#dir-uploader")).to_be_hidden()
+        assert requests == ["/api/imports/batch/analyze"] * 2
+        assert not external
     finally:
         page.close()
 
@@ -91,9 +130,9 @@ def test_mapping_accessibility_and_keyboard_at_200_percent(browser, tmp_path):
         _, calls, _, external = _mount(page, tmp_path)
         page.goto(ORIGIN + "/#directory")
         page.evaluate("sellbirdI18n.setLang('fr'); document.documentElement.style.fontSize='200%'")
-        page.locator("#dir-import").press("Enter")
-        page.locator("#import-local").press("Enter")
-        page.locator("#dir-file").set_input_files({
+        with page.expect_file_chooser() as picker:
+            page.locator("#sc-open-import-btn").press("Enter")
+        picker.value.set_files({
             "name": "sample.csv", "mimeType": "text/csv",
             "buffer": b"Company,Email,Email\nAtlas,atlas@qa.test,autre@qa.test\n",
         })

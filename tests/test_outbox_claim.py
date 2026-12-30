@@ -232,6 +232,20 @@ async def test_a_stuck_email_is_surfaced_even_with_no_mailbox_connected(state):
 
 
 @pytest.mark.asyncio
+async def test_cancel_scheduled_mail_preserves_pause_and_other_messages(state):
+    pid = await seed_prospect(state, status="contacted")
+    await state.set_setting("sending_paused", "paused from dashboard")
+    target = await _approved(state, pid)
+    other = await _approved(state, pid, step=3)
+    assert await state.reject_outbox_item(target) == 1
+    assert await state.reject_outbox_item(target) == 0
+    assert (await state.get_outbox_item(target))["status"] == "rejected"
+    assert not await state.claim_outbox_item(target)
+    assert (await state.get_outbox_item(other))["status"] == "approved"
+    assert await state.get_setting("sending_paused") == "paused from dashboard"
+
+
+@pytest.mark.asyncio
 async def test_reject_never_touches_mail_already_sending_or_sent(state):
     pid = await seed_prospect(state, status="contacted")
     sending = await _approved(state, pid)

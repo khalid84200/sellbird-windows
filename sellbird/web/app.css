@@ -603,6 +603,30 @@ tr.clickable { cursor: pointer; }
 table.nowrap td { white-space: nowrap; }
 table.nowrap td .cell-stack { white-space: normal; max-width: 34ch; overflow-wrap: anywhere; }
 table.nowrap td .cell-main, table.nowrap td .cell-sub { overflow-wrap: anywhere; }
+table.companies-table { table-layout: fixed; width: 100%; min-width: 0; }
+table.companies-table .col-company { width: 29%; }
+table.companies-table .col-fit { width: 13%; }
+table.companies-table .col-status { width: 13%; overflow: hidden; text-overflow: ellipsis; }
+table.companies-table .col-industry { width: 16%; overflow: hidden; text-overflow: ellipsis; }
+table.companies-table .col-industry .tag { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+table.companies-table .col-location { width: 13%; overflow: hidden; text-overflow: ellipsis; }
+table.companies-table .col-contacts { width: 8%; text-align: right; }
+table.companies-table .col-added { width: 8%; }
+table.companies-table td .cell-stack { max-width: none; overflow: hidden; }
+table.companies-table td .cell-main,
+table.companies-table td .cell-sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+table.companies-table th, table.companies-table td { padding-block: 10px; padding-inline: 8px; }
+@media (max-width: 1120px) {
+  table.companies-table { min-width: 0; font-size: 12.5px; }
+  table.companies-table th, table.companies-table td { padding-block: 8px; padding-inline: 6px; }
+  table.companies-table .col-company { width: 28%; }
+  table.companies-table .col-fit { width: 13%; }
+  table.companies-table .col-status { width: 13%; }
+  table.companies-table .col-industry { width: 15%; }
+  table.companies-table .col-location { width: 13%; }
+  table.companies-table .col-contacts { width: 9%; }
+  table.companies-table .col-added { width: 9%; }
+}
 td a { text-decoration: none; }
 @media (hover: hover) { td a:hover { text-decoration: underline; } }
 .cell-main { font-weight: 500; color: var(--text); }
@@ -739,7 +763,7 @@ details[open] > summary::before { rotate: 45deg; }
 .sig-group-head p { font-size: var(--fs-ui); color: var(--text-2); margin-top: 2px; max-width: 68ch; text-wrap: pretty; }
 .sig-row { display: flex; gap: var(--sp-4); align-items: flex-start; padding: var(--sp-4) var(--sp-5); }
 .sig-row + .sig-row { border-top: 1px solid var(--line); }
-.sig-row.rejected .sig-main { opacity: 0.55; }
+.sig-row.rejected .sig-main { opacity: 1; }
 .sig-row .sig-main { flex: 1; min-width: 0; }
 .sig-row .sig-label { font-size: var(--fs-body); font-weight: 500; }
 .sig-row .sig-code { font-family: var(--mono); font-size: 11px; color: var(--text-3); margin-left: 8px; }
@@ -2190,6 +2214,15 @@ th.num .sortbtn { flex-direction: row-reverse; }
 .contact-result .contact-status .row-acts { margin-top: var(--sp-2); justify-content: flex-start; }
 .contact-result .stage-move { max-width: 10rem; }
 .contact-result .s a { color: var(--accent); text-decoration: underline; }
+#signals-back { margin-bottom: 14px; }
+#control-help:not([hidden]) {
+  display: block; position: fixed; z-index: 100000; pointer-events: none;
+  box-sizing: border-box; width: max-content; max-width: min(320px, 100vw - 16px);
+  padding: 10px 14px; border: 1px solid #a68be2; border-radius: 9px;
+  background: #211b38; color: #faf8ff; box-shadow: 0 5px 16px #08051a33;
+  text-align: left; font: 500 0.93rem/1.5 system-ui, sans-serif; text-shadow: none;
+  white-space: normal; overflow-wrap: anywhere;
+}
 @media (max-width: 800px) {
   .w .row.contact-result { grid-template-columns: auto minmax(0, 1fr); }
   .contact-details, .contact-status { grid-column: 2; }

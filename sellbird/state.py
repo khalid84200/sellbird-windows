@@ -2219,6 +2219,7 @@ class StateManager:
                 cursor = await db.execute(
                     "UPDATE outbox SET status = 'approved', approved_by = 'you', error = '', "
                     "updated_at = ? WHERE status = 'pending_review' "
+                    "AND COALESCE(provider, '') <> 'manual_draft' "
                     "AND COALESCE(error, '') NOT LIKE ?",
                     (_utcnow().isoformat(), HELD_FOR_REVIEW + "%"),
                 )

@@ -37,14 +37,19 @@ from sellbird.import_parser import (
     parse_import_file,
 )
 from sellbird.secrets import SecretStore
+from sellbird.selection_handoff import SELECTION_HANDOFF_STORE, SelectionHandoffError
 from sellbird.shared_catalog import (
+    OFFICIAL_LODEGE_CATALOG_URL,
     SharedCatalogClient,
     SharedCatalogConfig,
     SharedCatalogError,
     SharedCatalogTransportError,
     SharedCatalogValidationError,
+    activate_official_lodege_config,
+    resolve_official_lodege_profile,
     save_admin_catalog_config,
     suggest_local_roles,
+    validate_trial_criteria,
 )
 from sellbird.sqlite_transition import (
     cancel_sqlite_transition,
@@ -58,7 +63,7 @@ from sellbird.workspace_home import current_home
 router = APIRouter()
 
 _CLIENTS_LOCK = threading.Lock()
-_CLIENTS: dict[tuple[str, bool, str, int, str], SharedCatalogClient] = {}
+_CLIENTS: dict[tuple[str, bool, str, int, str, bool], SharedCatalogClient] = {}
 
 
 def _ok(data: dict[str, Any]) -> JSONResponse:
@@ -93,19 +98,45 @@ def _yours_alone(request: Request) -> JSONResponse | None:
     return None
 
 
+def _resolve_distribution_dir(request: Request) -> Path | None:
+    dist_dir = getattr(request.app.state, "shared_catalog_distribution_dir", None)
+    return Path(dist_dir) if dist_dir is not None else None
+
+
+def _profile_flags(request: Request, cfg: SharedCatalogConfig) -> dict[str, Any]:
+    dist_dir = _resolve_distribution_dir(request)
+    official = resolve_official_lodege_profile(distribution_dir=dist_dir)
+    is_custom = bool(cfg.enabled and cfg.service_url and cfg.service_url != OFFICIAL_LODEGE_CATALOG_URL)
+    google_cid = cfg.google_oauth_client_id or ("" if is_custom else str(official.get("google_oauth_client_id") or ""))
+    has_firebase = bool(cfg.firebase_web_key or (not is_custom and cfg.config_source != "env" and official["available"]))
+    return {
+        "official_profile_url": OFFICIAL_LODEGE_CATALOG_URL,
+        "official_profile_available": bool(official["available"]),
+        "is_official_profile": bool(
+            cfg.enabled and cfg.service_url == OFFICIAL_LODEGE_CATALOG_URL and cfg.gateway_auth
+        ),
+        "has_custom_config": is_custom,
+        "signup_available": has_firebase,
+        "google_auth_available": bool(google_cid and has_firebase),
+    }
+
+
 def _resolve_config(request: Request) -> SharedCatalogConfig:
     explicit = getattr(request.app.state, "shared_catalog_config", None)
     if isinstance(explicit, SharedCatalogConfig):
         return explicit
     home = _resolve_home(request)
-    return SharedCatalogConfig.resolve(profile_root=home.root)
+    return SharedCatalogConfig.resolve(profile_root=home.root, distribution_dir=_resolve_distribution_dir(request))
 
 
 def _clear_cached_clients_for(home_root: Path) -> None:
     resolved = str(home_root.resolve())
     with _CLIENTS_LOCK:
         for k in [key for key in _CLIENTS if key[0] == resolved]:
-            _CLIENTS.pop(k).clear_search_context()
+            cli = _CLIENTS.pop(k)
+            cli.clear_search_context()
+            if cli._scope_key:
+                SELECTION_HANDOFF_STORE.purge_scope(cli._scope_key)
 
 
 def _resolve_home(request: Request):
@@ -122,7 +153,7 @@ def _get_client(request: Request) -> SharedCatalogClient:
         return app_client
 
     backend_id = id(home.secret_backend) if home.secret_backend is not None else 0
-    cache_key = (str(home.root.resolve()), cfg.enabled, cfg.service_url, backend_id, cfg.firebase_web_key)
+    cache_key = (str(home.root.resolve()), cfg.enabled, cfg.service_url, backend_id, cfg.firebase_web_key, cfg.gateway_auth)
     with _CLIENTS_LOCK:
         client = _CLIENTS.get(cache_key)
         if client is None:
@@ -161,18 +192,22 @@ async def shared_catalog_status(request: Request):
         status = await asyncio.to_thread(client.status)
         if client.config.firebase_web_key:
             status["auth_mode"] = "firebase"
+            status["gateway_auth"] = bool(client.config.gateway_auth)
+        status.update(_profile_flags(request, client.config))
         return _ok(status)
     except SharedCatalogTransportError as exc:
+        payload = {
+            "success": False,
+            "enabled": True,
+            "authenticated": False,
+            "state_kind": "service_down",
+            "error": "service_down",
+            "service_url": client.service_url,
+            "message": str(exc),
+        }
+        payload.update(_profile_flags(request, client.config))
         return JSONResponse(
-            {
-                "success": False,
-                "enabled": True,
-                "authenticated": False,
-                "state_kind": "service_down",
-                "error": "service_down",
-                "service_url": client.service_url,
-                "message": str(exc),
-            },
+            payload,
             status_code=503,
             headers={"Cache-Control": "no-store"},
         )
@@ -187,11 +222,48 @@ async def shared_catalog_get_config(request: Request):
     if refused:
         return refused
     cfg = _resolve_config(request)
+    payload = {
+        "enabled": bool(cfg.enabled),
+        "service_url": cfg.service_url if cfg.enabled else "",
+        "config_source": cfg.config_source,
+    }
+    payload.update(_profile_flags(request, cfg))
+    return _ok(payload)
+
+
+@router.post("/api/shared-catalog/config/official")
+async def shared_catalog_activate_official_config(request: Request):
+    """Explicitly activate the official Lodége Gateway profile (zero secrets returned or persisted)."""
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    home = _resolve_home(request)
+    dist_dir = _resolve_distribution_dir(request)
+    try:
+        current = _resolve_config(request)
+        if current.config_source == "env" or (current.enabled and current.service_url != OFFICIAL_LODEGE_CATALOG_URL):
+            raise SharedCatalogValidationError(
+                "Un autre serveur est configuré. Vérifiez la destination dans Configuration.",
+                code="catalog_config_conflict",
+            )
+        cfg = activate_official_lodege_config(home.root, distribution_dir=dist_dir)
+    except SharedCatalogError as exc:
+        return _error_response(exc)
+    if hasattr(request.app.state, "shared_catalog_config"):
+        request.app.state.shared_catalog_config = cfg
+    if hasattr(request.app.state, "shared_catalog_client"):
+        request.app.state.shared_catalog_client = None
+    _clear_cached_clients_for(home.root)
     return _ok(
         {
-            "enabled": bool(cfg.enabled),
-            "service_url": cfg.service_url if cfg.enabled else "",
+            "enabled": True,
+            "service_url": cfg.service_url,
             "config_source": cfg.config_source,
+            "auth_mode": "firebase",
+            "gateway_auth": True,
+            "is_official_profile": True,
+            "authenticated": False,
+            **_profile_flags(request, cfg),
         }
     )
 
@@ -224,6 +296,24 @@ async def shared_catalog_save_config(request: Request):
     )
 
 
+def _maybe_auto_activate_official(request: Request) -> SharedCatalogClient:
+    """Activate official Lodége profile if unconfigured and available, never overwriting custom servers."""
+    home = _resolve_home(request)
+    dist_dir = _resolve_distribution_dir(request)
+    cfg = _resolve_config(request)
+    app_client = getattr(request.app.state, "shared_catalog_client", None)
+    if not cfg.enabled and not isinstance(app_client, SharedCatalogClient) and cfg.config_source != "env":
+        official = resolve_official_lodege_profile(distribution_dir=dist_dir)
+        if official["available"]:
+            cfg = activate_official_lodege_config(home.root, distribution_dir=dist_dir)
+            if hasattr(request.app.state, "shared_catalog_config"):
+                request.app.state.shared_catalog_config = cfg
+            if hasattr(request.app.state, "shared_catalog_client"):
+                request.app.state.shared_catalog_client = None
+            _clear_cached_clients_for(home.root)
+    return _get_client(request)
+
+
 @router.post("/api/shared-catalog/login/firebase")
 async def shared_catalog_login_firebase(request: Request):
     refused = _yours_alone(request)
@@ -232,9 +322,105 @@ async def shared_catalog_login_firebase(request: Request):
     body = await _json_body(request)
     if set(body) != {"email", "password", "service_url"}:
         return _refuse("Identifiants requis.", error_code="invalid_credentials")
+    try:
+        client = _maybe_auto_activate_official(request)
+        if not body.get("service_url"):
+            body["service_url"] = client.service_url
+        return _ok(await asyncio.to_thread(client.login_firebase, **body))
+    except SharedCatalogError as exc:
+        return _error_response(exc)
+
+
+@router.post("/api/shared-catalog/account/signup")
+async def shared_catalog_account_signup(request: Request):
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    body = await _json_body(request)
+    if not {"email", "password"} <= set(body):
+        return _refuse("Adresse e-mail et mot de passe requis.", error_code="invalid_credentials")
+    try:
+        client = _maybe_auto_activate_official(request)
+        svc_url = str(body.get("service_url") or client.service_url).strip()
+        return _ok(await asyncio.to_thread(
+            client.signup_firebase,
+            email=str(body.get("email") or ""),
+            password=str(body.get("password") or ""),
+            service_url=svc_url,
+        ))
+    except SharedCatalogError as exc:
+        return _error_response(exc)
+
+
+@router.post("/api/shared-catalog/account/resend-verification")
+async def shared_catalog_account_resend_verification(request: Request):
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    body = await _json_body(request)
+    client = _get_client(request)
+    svc_url = str(body.get("service_url") or client.service_url).strip()
+    try:
+        return _ok(await asyncio.to_thread(
+            client.resend_firebase_verification,
+            email=str(body.get("email") or ""),
+            service_url=svc_url,
+        ))
+    except SharedCatalogError as exc:
+        return _error_response(exc)
+
+
+@router.post("/api/shared-catalog/account/verify-and-connect")
+async def shared_catalog_account_verify_and_connect(request: Request):
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    body = await _json_body(request)
+    client = _get_client(request)
+    svc_url = str(body.get("service_url") or client.service_url).strip()
+    try:
+        return _ok(await asyncio.to_thread(
+            client.complete_firebase_verification,
+            email=str(body.get("email") or ""),
+            service_url=svc_url,
+        ))
+    except SharedCatalogError as exc:
+        return _error_response(exc)
+
+
+@router.post("/api/shared-catalog/login/google/start")
+async def shared_catalog_google_login_start(request: Request):
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    body = await _json_body(request)
+    open_browser = bool(body.get("open_browser", True))
+    try:
+        client = _maybe_auto_activate_official(request)
+        return _ok(await asyncio.to_thread(client.start_google_browser_login, open_browser=open_browser))
+    except SharedCatalogError as exc:
+        return _error_response(exc)
+
+
+@router.post("/api/shared-catalog/login/google/callback")
+async def shared_catalog_google_login_callback(request: Request):
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    body = await _json_body(request)
+    code = str(body.get("code") or "").strip()
+    state = str(body.get("state") or "").strip()
+    redirect_uri = str(body.get("redirect_uri") or "").strip()
+    if not code or not state or not redirect_uri:
+        return _refuse("code, state, and redirect_uri are required.", 400, error_code="validation_error")
     client = _get_client(request)
     try:
-        return _ok(await asyncio.to_thread(client.login_firebase, **body))
+        return _ok(await asyncio.to_thread(
+            client.complete_google_login,
+            code=code,
+            state=state,
+            redirect_uri=redirect_uri,
+        ))
     except SharedCatalogError as exc:
         return _error_response(exc)
 
@@ -296,6 +482,27 @@ async def shared_catalog_select_team(request: Request):
         return _error_response(exc)
 
 
+def _logout_or_cleanup_response(res: dict[str, Any]) -> JSONResponse:
+    incomplete = bool(res.get("cleanup_pending") or not res.get("persistence_ok", True))
+    payload = dict(res)
+    if incomplete:
+        payload["success"] = False
+        payload["error"] = "logout_incomplete"
+        if not payload.get("persistence_ok", True):
+            payload["message"] = (
+                "La session est bloquée en mémoire, mais l’état de déconnexion n’a pas pu être enregistré "
+                "sur le disque ni entièrement supprimé du coffre Windows."
+            )
+        else:
+            payload["message"] = (
+                "Déconnexion locale partielle : certaines références du coffre Windows n’ont pas encore pu être "
+                "supprimées. La reprise silencieuse est bloquée. Terminez le nettoyage après déverrouillage."
+            )
+        return JSONResponse(payload, status_code=503, headers={"Cache-Control": "no-store"})
+    payload["success"] = True
+    return _ok(payload)
+
+
 @router.post("/api/shared-catalog/logout")
 async def shared_catalog_logout(request: Request):
     refused = _yours_alone(request)
@@ -303,7 +510,21 @@ async def shared_catalog_logout(request: Request):
         return refused
     client = _get_client(request)
     try:
-        return _ok(await asyncio.to_thread(client.logout))
+        res = await asyncio.to_thread(client.logout)
+        return _logout_or_cleanup_response(res)
+    except SharedCatalogError as exc:
+        return _error_response(exc)
+
+
+@router.post("/api/shared-catalog/cleanup")
+async def shared_catalog_cleanup(request: Request):
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    client = _get_client(request)
+    try:
+        res = await asyncio.to_thread(client.complete_pending_cleanup)
+        return _logout_or_cleanup_response(res)
     except SharedCatalogError as exc:
         return _error_response(exc)
 
@@ -315,6 +536,77 @@ async def shared_catalog_clear_search(request: Request):
         return refused
     client = _get_client(request)
     return _ok(client.clear_search_context())
+
+
+@router.post("/api/shared-catalog/selection/prepare")
+async def shared_catalog_selection_prepare(request: Request):
+    """Store an opaque temporary snapshot of selected person cards (zero PII returned)."""
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    body = await _json_body(request)
+    action = str(body.get("action") or "create_campaign").strip()
+    refs = body.get("refs")
+    if not isinstance(refs, list):
+        return _refuse("refs must be a list.", 400, error_code="empty_selection")
+    filters = body.get("filters") if isinstance(body.get("filters"), dict) else {}
+    fallback_items = body.get("items") if isinstance(body.get("items"), list) else None
+    client = _get_client(request)
+    try:
+        res = await asyncio.to_thread(
+            client.prepare_selection_handoff,
+            action=action,
+            refs=[str(r) for r in refs],
+            filters=filters,
+            fallback_items=fallback_items,
+        )
+        return _ok(res)
+    except SelectionHandoffError as exc:
+        return _refuse(str(exc), exc.status_code, error_code=exc.code)
+    except SharedCatalogError as exc:
+        return _error_response(exc)
+
+
+@router.get("/api/shared-catalog/selection/{handoff_id}")
+async def shared_catalog_selection_peek(handoff_id: str, request: Request):
+    """Return non-PII status of a temporary selection handoff."""
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    client = _get_client(request)
+    return _ok(client.peek_selection_handoff(handoff_id))
+
+
+@router.post("/api/shared-catalog/selection/{handoff_id}/consume")
+async def shared_catalog_selection_consume(handoff_id: str, request: Request):
+    """Consume a temporary selection handoff strictly once after auth confirmation."""
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    client = _get_client(request)
+    try:
+        res = await asyncio.to_thread(client.consume_selection_handoff, handoff_id)
+        if res.get("action") == "add_to_list" and res.get("missing_server_ids"):
+            res["server_contract_missing"] = True
+            res["missing_fields"] = ["person_id"]
+            res["notice"] = (
+                "Ces fiches issues de l’aperçu découverte ne peuvent pas encore être ajoutées directement "
+                "à une liste d’équipe. Vous pouvez toutefois créer une campagne dès maintenant ou enregistrer "
+                "ces contacts dans votre carnet privé."
+            )
+        return _ok(res)
+    except SharedCatalogError as exc:
+        return _error_response(exc)
+
+
+@router.delete("/api/shared-catalog/selection/{handoff_id}")
+async def shared_catalog_selection_cancel(handoff_id: str, request: Request):
+    """Cancel a pending selection handoff."""
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    client = _get_client(request)
+    return _ok(client.cancel_selection_handoff(handoff_id))
 
 
 @router.post("/api/shared-catalog/contributions/prepare")
@@ -354,6 +646,54 @@ async def shared_catalog_contribute(request: Request):
                 expected_team_id=str(expected_team_id) if expected_team_id else None,
             )
         )
+    except SharedCatalogError as exc:
+        return _error_response(exc)
+
+
+@router.post("/api/shared-catalog/trial/search")
+async def shared_catalog_trial_search(request: Request):
+    """Strict anonymous visitor search on POST /trial/search (auto-activates official profile on first real search)."""
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    body = await _json_body(request)
+    try:
+        clean_criteria = validate_trial_criteria(body)
+    except SharedCatalogError as exc:
+        return _error_response(exc)
+
+    home = _resolve_home(request)
+    dist_dir = _resolve_distribution_dir(request)
+    cfg = _resolve_config(request)
+    app_client = getattr(request.app.state, "shared_catalog_client", None)
+    if not cfg.enabled and not isinstance(app_client, SharedCatalogClient):
+        official = resolve_official_lodege_profile(distribution_dir=dist_dir)
+        if cfg.config_source == "env":
+            return _refuse(
+                "Le catalogue Lodége est désactivé par votre configuration locale.",
+                404,
+                error_code="official_profile_not_packaged",
+            )
+        if not official["available"]:
+            return _refuse(
+                "La recherche Lodége n’est pas encore activée dans cette version. Consultez Mes contacts ou importez un fichier.",
+                404,
+                error_code="official_profile_not_packaged",
+            )
+        try:
+            cfg = activate_official_lodege_config(home.root, distribution_dir=dist_dir)
+        except SharedCatalogError as exc:
+            return _error_response(exc)
+        if hasattr(request.app.state, "shared_catalog_config"):
+            request.app.state.shared_catalog_config = cfg
+        if hasattr(request.app.state, "shared_catalog_client"):
+            request.app.state.shared_catalog_client = None
+        _clear_cached_clients_for(home.root)
+
+    client = _get_client(request)
+    try:
+        result = await asyncio.to_thread(client.trial_search, clean_criteria)
+        return _ok(result)
     except SharedCatalogError as exc:
         return _error_response(exc)
 
@@ -842,7 +1182,10 @@ async def shared_catalog_cancel_import_batch(batch_id: str, request: Request):
         return refused
     client = _get_client(request)
     try:
-        return _ok(await asyncio.to_thread(client.cancel_import_batch, batch_id))
+        body = await _json_body(request)
+        return _ok(await asyncio.to_thread(
+            client.cancel_import_batch, batch_id, expected_team_id=body.get("expected_team_id")
+        ))
     except SharedCatalogError as exc:
         return _error_response(exc)
 
@@ -915,13 +1258,53 @@ async def shared_catalog_blank_template(ext: str, request: Request, kind: str = 
 
 
 @router.get("/api/shared-catalog/lists")
-async def shared_catalog_list_lists(request: Request):
+async def shared_catalog_list_lists(
+    request: Request,
+    q: str = Query(default="", max_length=120),
+    sort: str = Query(default="date_desc", max_length=24),
+    page: int | None = Query(default=None, ge=1),
+    page_size: int | None = Query(default=None, ge=1, le=100),
+):
     refused = _yours_alone(request)
     if refused:
         return refused
     client = _get_client(request)
     try:
-        return _ok(await asyncio.to_thread(client.list_team_lists))
+        return _ok(
+            await asyncio.to_thread(
+                client.list_team_lists,
+                query=q.strip() or None,
+                sort=sort if sort in ("date_desc", "name_asc", "count_desc") else None,
+                page=page,
+                page_size=page_size,
+            )
+        )
+    except SharedCatalogError as exc:
+        return _error_response(exc)
+
+
+@router.get("/api/shared-catalog/lists/{list_id}/items")
+async def shared_catalog_get_list_items(
+    list_id: str,
+    request: Request,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=25, ge=1, le=100),
+    entity_type: str = Query(default="", max_length=16),
+):
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    client = _get_client(request)
+    try:
+        return _ok(
+            await asyncio.to_thread(
+                client.get_team_list_items,
+                list_id,
+                page=page,
+                page_size=page_size,
+                entity_type=entity_type if entity_type in ("company", "person") else None,
+            )
+        )
     except SharedCatalogError as exc:
         return _error_response(exc)
 
@@ -935,9 +1318,17 @@ async def shared_catalog_create_list(request: Request):
     name = str(body.get("name") or "").strip()
     if not name:
         return _refuse("Le nom de la liste est requis.", 400, error_code="validation_error")
+    expected_team_id = str(body.get("expected_team_id") or "").strip()
+    if not expected_team_id:
+        return _refuse(
+            "Équipe attendue obligatoire (expected_team_id). Actualisez les listes avant de réessayer.",
+            400,
+            error_code="expected_team_mismatch",
+        )
     client = _get_client(request)
     try:
-        return _ok(await asyncio.to_thread(client.create_team_list, name))
+        return _ok(await asyncio.to_thread(client.create_team_list, name,
+                                           expected_team_id=expected_team_id))
     except SharedCatalogError as exc:
         return _error_response(exc)
 
@@ -952,11 +1343,19 @@ async def shared_catalog_add_list_items(list_id: str, request: Request):
     entity_ids = body.get("entity_ids")
     if entity_type not in ("company", "person") or not isinstance(entity_ids, list) or not entity_ids:
         return _refuse("entity_type et entity_ids sont requis.", 400, error_code="validation_error")
+    expected_team_id = str(body.get("expected_team_id") or "").strip()
+    if not expected_team_id:
+        return _refuse(
+            "Équipe attendue obligatoire (expected_team_id). Actualisez les listes avant de réessayer.",
+            400,
+            error_code="expected_team_mismatch",
+        )
     client = _get_client(request)
     try:
         return _ok(
             await asyncio.to_thread(
-                client.add_items_to_team_list, list_id, entity_type, [str(x) for x in entity_ids]
+                client.add_items_to_team_list, list_id, entity_type, [str(x) for x in entity_ids],
+                expected_team_id=expected_team_id,
             )
         )
     except SharedCatalogError as exc:

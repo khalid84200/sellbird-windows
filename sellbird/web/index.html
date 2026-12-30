@@ -103,6 +103,41 @@
 
 <div id="screen-nav"></div>
 
+<div class="section-head prospection-head" id="prospection-head" hidden>
+  <div class="prospection-head-main">
+    <div class="prospection-title-row">
+      <h1 tabindex="-1">Prospection</h1>
+      <div class="sb-scope" role="group" aria-label="Source de recherche" data-en-aria-label="Search source">
+        <button type="button" id="scope-shared" aria-pressed="true" aria-controls="sc-workspace" data-en="Search Lodége">Rechercher dans Lodége</button>
+        <button type="button" id="sc-history" hidden data-en="My discoveries">Mes découvertes</button>
+        <button type="button" id="scope-local" aria-pressed="false" aria-controls="private-space" data-en="My contacts">Mes contacts</button>
+        <button type="button" id="scope-external" aria-pressed="false" aria-controls="discover" onclick="goTab('discover')" data-en="External sources">Sources externes</button>
+        <button type="button" id="prospection-signals-link" aria-pressed="false" aria-controls="signals" onclick="goTab('signals')" data-en="Signals">Signaux</button>
+        <span class="sb-off-badge" data-en="No AI">Sans IA</span>
+      </div>
+    </div>
+  </div>
+  <div class="page-actions" id="prospection-head-actions">
+    <button type="button" class="btn btn-primary btn-sm" id="sc-connect-lodege-btn" data-no-i18n hidden>Se connecter</button>
+    <span id="shared-actions" class="page-actions">
+      <button type="button" class="btn btn-secondary btn-sm" id="sc-open-lists-btn" disabled data-en="Team lists">Listes de mon équipe</button>
+      <button type="button" class="btn btn-secondary btn-sm" id="sc-open-activity-btn" disabled data-en="Team activity">Activité de mon équipe</button>
+      <button type="button" class="btn btn-secondary btn-sm" id="sc-manual-btn" data-en="+ Manual entry">+ Saisie manuelle</button>
+      <button type="button" class="btn btn-secondary btn-sm" id="sc-open-import-btn" data-open-import-wizard data-en="Import files · Excel, CSV">Importer un fichier · Excel, CSV</button>
+      <button type="button" id="sc-import-options" class="btn btn-secondary btn-sm" data-import-options aria-haspopup="dialog" aria-controls="import-choice" aria-label="Options d’import et partage en équipe" data-en-aria-label="Import options and team sharing" title="Options d’import et partage en équipe" data-en-title="Import options and team sharing"><svg class="icon" aria-hidden="true" style="transform:rotate(90deg)"><use href="#i-chevron"/></svg></button>
+    </span>
+    <span id="private-actions" class="page-actions" hidden>
+      <button type="button" class="btn btn-secondary btn-sm" id="dir-add" data-en="+ New card">+ Nouvelle fiche</button>
+      <button type="button" class="btn btn-secondary btn-sm" id="dir-import" data-open-import-wizard><svg class="icon premium-icon" aria-hidden="true"><use href="#i-download"/></svg><span data-en="Import file(s)">Importer un fichier</span></button>
+      <button type="button" id="dir-import-options" class="btn btn-secondary btn-sm" data-import-options aria-haspopup="dialog" aria-controls="import-choice" aria-label="Options d’import et partage en équipe" data-en-aria-label="Import options and team sharing" title="Options d’import et partage en équipe" data-en-title="Import options and team sharing"><svg class="icon" aria-hidden="true" style="transform:rotate(90deg)"><use href="#i-chevron"/></svg></button>
+    </span>
+    <span id="external-actions" class="page-actions" hidden>
+      <button type="button" class="btn btn-secondary btn-sm" onclick="goFix('settings','discover-settings-card')" data-en="Manage providers in Set up">Gérer les fournisseurs</button>
+      <button type="button" class="btn btn-ghost btn-sm" onclick="showTargetContacts()" data-en="Filter saved contacts">Filtrer les contacts enregistrés</button>
+    </span>
+  </div>
+</div>
+
 <!-- Today: what needs a human -->
 <div id="today" class="section active">
   <div class="section-head">
@@ -112,7 +147,7 @@
     </div>
     <div class="page-actions today-quick-actions">
       <a class="btn btn-primary" id="dir-home" href="#directory" onclick="goTab('directory');return false">Ma base de prospection</a>
-      <button type="button" class="btn btn-secondary" id="dir-home-import" onclick="openPrivateImportFromToday()">Import a CSV</button>
+      <button type="button" class="btn btn-secondary" id="dir-home-import" onclick="openPrivateImportFromToday()" data-en="Import Excel or CSV">Importer Excel ou CSV</button>
     </div>
   </div>
 
@@ -346,14 +381,14 @@
 </div>
 
 <div id="signals" class="section">
+  <button type="button" id="signals-back" class="btn btn-secondary btn-sm" onclick="returnFromSignals()" data-en="← Back">← Retour</button>
   <div class="section-head">
     <div>
-      <h1 tabindex="-1">Signals</h1>
-      <p>Your agent suggests signals from what you sell. You confirm which ones count.
-         Nothing is collected until you do.</p>
+      <h2 tabindex="-1" data-en="Signals">Signaux</h2>
+      <p data-en="A signal is a clue about a company, such as a missing website. Choose which clues to collect on future searches.">Un signal est un indice sur une entreprise, par exemple l’absence de site web. Choisissez les indices à relever lors de vos prochaines recherches.</p>
     </div>
     <div class="page-actions">
-      <button type="button" class="btn btn-secondary btn-sm" onclick="copyPrompt(SIGNALS_PROMPT)">Ask your agent to suggest signals</button>
+      <button type="button" id="signals-copy" class="btn btn-secondary btn-sm" onclick="copyPrompt(SIGNALS_PROMPT)" data-en="Copy instructions for my agent">Copier la consigne pour mon agent</button>
     </div>
   </div>
   <div id="signals-summary"></div>
@@ -370,31 +405,6 @@
 </div>
 
 <div id="directory" class="section">
-  <div class="section-head prospection-head">
-    <div class="prospection-head-main">
-      <div class="prospection-title-row">
-        <h1 tabindex="-1">Prospection</h1>
-        <div class="sb-scope" role="group" aria-label="Source de recherche" data-en-aria-label="Search source">
-          <button type="button" id="scope-local" aria-pressed="false" aria-controls="private-space" data-en="On this PC">Sur ce PC</button>
-          <button type="button" id="scope-shared" aria-pressed="true" aria-controls="sc-workspace" data-en="Shared catalog">Catalogue partagé</button>
-          <button type="button" id="scope-external" aria-pressed="false" onclick="goTab('discover')" data-en="External sources">Sources externes</button>
-          <span class="sb-off-badge" data-en="No AI">Sans IA</span>
-        </div>
-      </div>
-    </div>
-    <div class="page-actions" id="prospection-head-actions">
-      <a class="btn btn-ghost btn-sm" id="prospection-signals-link" href="#signals" onclick="goTab('signals');return false"><svg class="icon premium-icon" aria-hidden="true"><use href="#i-signals"/></svg><span data-en="Signals">Signaux</span></a>
-      <span id="shared-actions" class="page-actions">
-        <button type="button" class="btn btn-secondary btn-sm" id="sc-manual-btn" data-en="+ Manual entry">+ Saisie manuelle</button>
-        <button type="button" class="btn btn-secondary btn-sm" id="sc-open-import-btn" data-open-import-wizard data-en="Import a base">Importer une base</button>
-      </span>
-      <span id="private-actions" class="page-actions" hidden>
-        <button type="button" class="btn btn-secondary btn-sm" id="dir-add" data-en="+ New card">+ Nouvelle fiche</button>
-        <button type="button" class="btn btn-secondary btn-sm" id="dir-import" data-open-import-wizard><svg class="icon premium-icon" aria-hidden="true"><use href="#i-download"/></svg><span data-en="Import">Importer</span></button>
-      </span>
-    </div>
-  </div>
-
   <!-- Collaborative Shared Catalog Workspace -->
   <div id="sc-workspace" class="sc-workspace">
     <div class="sc-bar">
@@ -406,6 +416,7 @@
         <select class="form-input sc-team-select" id="sc-team-select" aria-label="Équipe active" data-en-aria-label="Active team" hidden></select>
         <div class="sc-session-buttons">
           <button type="button" class="btn btn-primary btn-sm" id="sc-login-btn" data-en="Sign in" hidden>Se connecter</button>
+          <button type="button" class="btn btn-primary btn-sm" id="sc-cleanup-btn" data-en="Finish cleanup" hidden>Terminer le nettoyage</button>
           <button type="button" class="btn btn-secondary btn-sm" id="sc-refresh-btn" data-en="Refresh">Actualiser</button>
           <button type="button" class="btn btn-ghost btn-sm" id="sc-go-settings-btn" data-en="Settings">Réglages</button>
           <button type="button" class="btn btn-ghost btn-sm" id="sc-logout-btn" data-en="Sign out" hidden>Déconnexion</button>
@@ -470,12 +481,13 @@
           <div class="sc-field">
             <label for="sc-search-mode" data-en="Sources">Sources</label>
             <select class="form-input sc-mode-select" id="sc-search-mode" aria-label="Sources de recherche" data-en-aria-label="Search sources">
-              <option value="internal" selected data-en="Catalog only">Catalogue uniquement</option>
+              <option value="internal" selected data-en="Lodége database only">Base Lodége uniquement</option>
               <option value="auto" data-en="Complete for free">Compléter gratuitement</option>
             </select>
-            <small id="sc-mode-hint" data-en="Validated catalog only · €0 · No external calls.">Catalogue validé uniquement · 0 € · Aucun appel externe.</small>
+            <small id="sc-mode-hint" data-en="Search existing Lodége records for free without checking other websites.">Recherche gratuite parmi les fiches déjà disponibles dans Lodége, sans consulter d’autres sites.</small>
             <button type="button" class="dir-link sc-cfg-sources-link" onclick="goFix('settings','sc-settings-catalog-card')" data-en="Configure sources">Configurer les sources</button>
           </div>
+          <button type="submit" class="btn btn-primary sc-search-submit" id="sc-search-bottom" disabled data-en="Search">Rechercher</button>
         </form>
       </div>
 
@@ -495,13 +507,29 @@
         <div class="sc-banner sc-collection-box" id="sc-collection-summary" hidden></div>
         <div class="sc-banner" id="sc-banner" role="status"></div>
 
-        <div class="sc-sel-bar" id="sc-selection-bar" hidden>
-          <strong id="sc-sel-count">0 sélectionné(s)</strong>
-          <div class="sc-actions-group">
+        <!-- Gemini 09: Current-page quality review bar (read-only, distinct from global team conflicts) -->
+        <div class="sc-review-bar" id="sc-review-bar" role="region" aria-label="Fiches à vérifier sur cette page" data-en-aria-label="Records to review on this page" hidden>
+          <div class="sc-review-controls">
+            <button type="button" class="btn btn-secondary btn-sm" id="sc-review-toggle" aria-pressed="false"></button>
+            <select class="form-input sc-review-reason" id="sc-review-reason" aria-label="Motif à vérifier" data-en-aria-label="Review reason" hidden></select>
+            <button type="button" class="btn btn-ghost btn-sm" id="sc-review-refresh-conflicts-btn" data-en="Check conflicts">Vérifier les conflits</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="sc-review-team-conflicts-btn" data-en="Team conflicts">Conflits d’équipe</button>
+          </div>
+          <div class="sc-review-strip" id="sc-review-team-conflicts-strip" role="status" aria-live="polite" hidden></div>
+        </div>
+
+        <div class="sc-sel-bar is-sticky" id="sc-selection-bar" role="region" aria-label="Actions sur la sélection" data-en-aria-label="Selection actions" hidden>
+          <div class="sc-sel-left">
+            <label class="sc-select-all-label"><input type="checkbox" id="sc-select-all-visible"> <span data-en="Select all visible">Tout sélectionner</span></label>
+            <strong id="sc-sel-count" aria-live="polite">0 sélectionné(s)</strong>
+            <button type="button" class="btn btn-ghost btn-sm" id="sc-clear-selection-btn" data-en="Deselect">Désélectionner</button>
+          </div>
+          <div class="sc-actions-group sc-sel-actions">
+            <button type="button" class="btn btn-primary btn-sm" id="sc-create-campaign-btn" disabled data-en="Create a campaign" title="Préparer une campagne modifiable à partir des personnes sélectionnées" data-en-title="Prepare an editable campaign from selected people">Créer une campagne</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="sc-add-crm-btn" disabled data-en="Save to my contacts">Enregistrer dans mes contacts</button>
             <select class="form-input" id="sc-target-list-select" aria-label="Liste existante" data-en-aria-label="Existing list" style="width:auto"></select>
-            <input class="form-input" id="sc-new-list-input" maxlength="80" placeholder="ou nouvelle liste…" data-en-placeholder="or new list…" style="width:170px">
+            <input class="form-input" id="sc-new-list-input" maxlength="80" placeholder="ou nouvelle liste…" data-en-placeholder="or new list…" style="width:160px">
             <button type="button" class="btn btn-secondary btn-sm" id="sc-add-list-btn" disabled data-en="Add to list">Ajouter à la liste</button>
-            <button type="button" class="btn btn-primary btn-sm" id="sc-add-crm-btn" disabled data-en="Save to my contacts">Enregistrer dans mes contacts</button>
           </div>
         </div>
 
@@ -527,7 +555,7 @@
             <button type="button" class="sc-tab" id="dir-tab-companies" role="tab" data-dir-entity="companies" aria-selected="false"><svg class="icon premium-icon" aria-hidden="true"><use href="#i-companies"/></svg><span data-en="Companies">Entreprises</span></button>
           </div>
           <label class="dir-check dir-saved-inline" title="Afficher uniquement les fiches ajoutées à votre liste privée sur ce PC." data-en-title="Show only records added to your private list on this PC."><input type="checkbox" name="saved" id="dir-saved"> <span data-en="My list only">Ma liste uniquement</span></label>
-          <span class="dir-scope-meta" id="dir-scope-meta" data-en="On this PC · €0 · No external calls">Sur ce PC · 0 € · Aucun appel externe</span>
+          <span class="dir-scope-meta" id="dir-scope-meta" data-en="Saved contacts only">Vos contacts enregistrés uniquement</span>
           <button type="reset" class="dir-link dir-reset-btn" data-en="Reset">Réinitialiser</button>
         </div>
 
@@ -646,8 +674,8 @@
         </form>
       </dialog>
       <dialog class="modal" id="dir-uploader" aria-labelledby="dir-uploader-title">
-        <div class="dir-line"><h2 id="dir-uploader-title" data-en="Import on this PC">Importer sur ce PC</h2><button type="button" class="dir-link" data-close data-en="Close">Fermer</button></div>
-        <p class="dir-import-dest" data-en="Private base · On this PC only · Never transferred to the shared catalog">Base privée · Sur ce PC uniquement · Aucun transfert vers le catalogue partagé</p>
+        <div class="dir-line"><h2 id="dir-uploader-title" data-en="Import into My contacts">Importer dans Mes contacts</h2><button type="button" class="dir-link" data-close data-en="Close">Fermer</button></div>
+        <p class="dir-import-dest" id="dir-import-dest" data-no-i18n></p>
         <ol class="dir-import-steps" id="dir-import-steps" aria-label="Étapes d’import" data-en-aria-label="Import steps">
           <li data-step="1" aria-current="step"><span data-en="1. File">1. Fichier</span></li>
           <li data-step="2"><span data-en="2. Columns">2. Colonnes</span></li>
@@ -655,10 +683,17 @@
           <li data-step="4"><span data-en="4. Summary">4. Bilan</span></li>
         </ol>
         <div id="dir-import-file-step">
-          <input type="file" id="dir-file" accept=".csv,text/csv" aria-label="Choisir le CSV" data-en-aria-label="Choose CSV file">
-          <p class="dir-hint" data-en="CSV format up to 8 MB (20,000 rows max). Matching uses email or LinkedIn. Conflicts are skipped. No column rename needed in Excel.">Format CSV jusqu’à 8 Mo (20 000 lignes max). Le rapprochement utilise l’e-mail ou LinkedIn. Les conflits sont écartés. Aucun renommage nécessaire dans Excel.</p>
+          <label class="dir-line"><input type="checkbox" id="dir-batch-single">
+            <span data-en="Analyze a single CSV for duplicates and compare with Lodége">Analyser les doublons et comparer avec Lodége même pour un seul CSV</span>
+          </label>
+          <div class="ib-dropzone-slim" id="dir-dropzone">
+            <input type="file" id="dir-file" multiple accept=".csv,.xlsx,.txt,.tsv,text/csv,text/plain" aria-label="Choisir un ou plusieurs fichiers" data-en-aria-label="Choose one or more files">
+            <span class="dir-hint" data-en="Drop one or more Excel (.xlsx), CSV, TXT or TSV files here.">Déposez ici un ou plusieurs fichiers Excel (.xlsx), CSV, TXT ou TSV.</span>
+          </div>
+          <p class="dir-hint" data-en="Single CSV up to 8 MB (20,000 rows max) or multi-file batch up to 25 files (30 MB total). Matching uses email or LinkedIn. Conflicts are held for review.">CSV unitaire jusqu’à 8 Mo (20 000 lignes max) ou lot de 25 fichiers (30 Mo max). Le rapprochement utilise l’e-mail ou LinkedIn. Les conflits sont soumis à arbitrage.</p>
           <button type="button" class="dir-link" id="dir-template" data-en="Download blank CSV template">Télécharger un modèle CSV vierge</button>
         </div>
+        <div id="dir-batch-panel" hidden></div>
         <div id="dir-mapping-panel" hidden>
           <div class="dir-line dir-map-head">
             <h3 data-en="Check column mapping">Vérifier les colonnes</h3>
@@ -679,10 +714,12 @@
         <div id="dir-import-done" class="dir-import-done" hidden>
           <div id="dir-done-summary" role="status" data-no-i18n></div>
           <div class="btn-group">
-            <button type="button" class="btn btn-primary btn-sm" id="dir-done-search" data-en="Back to prospecting">Revenir à la prospection</button>
-            <button type="button" class="btn btn-secondary btn-sm" id="dir-done-another" data-en="Import another file">Importer un autre fichier</button>
+            <button type="button" class="btn btn-primary btn-sm" id="dir-done-campaign" data-en="Prepare a campaign">Préparer une campagne</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="dir-done-search" data-en="Back to prospecting">Revenir à la prospection</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="dir-done-another" data-en="Import another file">Importer un autre fichier</button>
           </div>
         </div>
+        <div id="dir-folder-tools">
         <hr>
         <h3 data-en="Private folder on this PC">Dossier privé sur ce PC</h3>
         <p data-en="Files placed here stay strictly private on your computer and are never published automatically.">Les fichiers déposés ici restent strictement privés sur votre poste et ne sont jamais publiés automatiquement.</p>
@@ -692,6 +729,7 @@
           <button class="btn btn-secondary btn-sm" id="dir-sync" data-en="Refresh">Actualiser</button>
         </div>
         <p id="dir-history" class="dir-hint"></p>
+        </div>
       </dialog>
     </div>
   </section>
@@ -699,16 +737,7 @@
 
 <!-- Discover: external sources search with explicit cost confirmation -->
 <div id="discover" class="section">
-  <div class="section-head">
-    <div>
-      <h1 tabindex="-1">Find prospects</h1>
-      <p>External search only. Choose source, estimate cost and confirm before any request.</p>
-    </div>
-    <div class="page-actions">
-      <button type="button" class="btn btn-secondary btn-sm" onclick="goFix('settings','discover-settings-card')">Manage providers in Set up</button>
-      <button type="button" class="btn btn-ghost btn-sm" onclick="showTargetContacts()">Filter saved contacts</button>
-    </div>
-  </div>
+  <p class="disc-sub-note" data-en="External search only. Choose source, estimate cost and confirm before any request.">Recherche externe uniquement. Choisissez la source, estimez le coût et confirmez avant tout appel.</p>
 
   <div class="card disc-compact-card" id="discover-criteria" oninput="invalidateDiscoveryEstimate()">
     <div class="disc-grid-primary">
@@ -784,6 +813,7 @@
       <a class="lookfor" id="people-signals" href="#signals" onclick="goTab('signals');return false"><span>Looking for</span><svg class="icon chev" aria-hidden="true"><use href="#i-chevron"/></svg></a>
       <button type="button" class="btn btn-secondary btn-sm" id="contacts-private-list" data-en="My list on this PC">Ma liste sur ce PC</button>
       <button type="button" class="btn btn-primary btn-sm" id="contacts-import-base" data-en="Import a base" data-open-import-wizard>Importer une base</button>
+      <button type="button" id="contacts-import-options" class="btn btn-secondary btn-sm" data-import-options aria-haspopup="dialog" aria-controls="import-choice" aria-label="Options d’import et partage en équipe" data-en-aria-label="Import options and team sharing" title="Options d’import et partage en équipe" data-en-title="Import options and team sharing"><svg class="icon" aria-hidden="true" style="transform:rotate(90deg)"><use href="#i-chevron"/></svg></button>
       <button type="button" class="btn btn-ghost btn-sm" data-en="Export my original data" data-restitute-team-data>Restituer mes données d’origine</button>
     </div>
   </div>
@@ -825,7 +855,8 @@
   </form>
   <div class="contact-bar">
     <label class="contact-check"><input id="contact-select-page" type="checkbox" onchange="selectContactPage(this.checked)" disabled> <span>Select this page</span></label>
-    <div aria-live="polite"><strong id="contact-selected">0</strong> <span>Selected contacts</span></div>
+    <label class="contact-check"><input id="contact-hide-contacted" type="checkbox" onchange="toggleHideContacted(this.checked)"> <span data-en="Hide confirmed contacted">Masquer les contacts déjà sollicités</span></label>
+    <div aria-live="polite"><strong id="contact-selected">0</strong> <span>Selected contacts</span><span id="contact-hidden-note" class="sc-sel-hidden-note"></span></div>
     <button class="btn btn-ghost btn-sm" id="contact-clear-selection" onclick="clearContactSelection()" disabled>Clear selection</button>
   </div>
   <div id="prospects-table">
@@ -841,6 +872,7 @@
 <!-- Campaigns -->
 <div id="campaigns" class="section">
   <div class="section-head"><div><h1 tabindex="-1">Campaigns</h1><p>Email sequences Lodége Prospection has written, and how far each one has got.</p></div></div>
+  <div id="cw-container" hidden></div>
   <div id="campaigns-list"></div>
 </div>
 
@@ -1099,7 +1131,7 @@
       <div>
         <h3 data-en="Shared catalog server address">Adresse du serveur de catalogue partagé</h3>
         <p class="desc" data-en="Configured by distribution or administrator without editing technical files. No server key is stored on this computer.">Configurée par la distribution ou l’administrateur sans éditer de fichier technique. Aucune clé serveur n’est stockée sur ce poste et chaque serveur garde des identifiants séparés.</p>
-        <p class="desc"><small id="sc-admin-config-source" data-en="Active source: not configured">Source active : non configuré</small></p>
+        <p class="desc"><small id="sc-admin-config-source" data-no-i18n>Source active : non configuré</small></p>
       </div>
       <div class="fields">
         <label class="check-line"><input type="checkbox" id="sc-cfg-enabled"> <span data-en="Enable shared catalog service">Activer le service de catalogue partagé</span></label>
@@ -1123,10 +1155,10 @@
         <div class="form-group">
           <label class="form-label" for="sc-source-mode" data-en="Default source for Prospection">Source avancée pour Prospection</label>
           <select class="form-input" id="sc-source-mode">
-            <option value="internal" selected data-en="Catalog only (0 external calls)">Catalogue uniquement (0 appel externe)</option>
+            <option value="internal" selected data-en="Lodége database only">Base Lodége uniquement</option>
             <option value="auto" data-en="Complete for free (authorized free sources)">Compléter gratuitement (sources gratuites autorisées)</option>
           </select>
-          <small id="sc-source-hint" class="dir-hint" data-en="Always reuses the validated catalog first.">Réutilise toujours le catalogue validé en priorité.</small>
+          <small id="sc-source-hint" class="dir-hint" data-en="Search existing Lodége records for free without checking other websites.">Recherche gratuite parmi les fiches déjà disponibles dans Lodége, sans consulter d’autres sites.</small>
         </div>
         <div class="form-group">
           <label class="form-label" for="sc-adv-private-note" data-en="Private team note for launches">Note privée d’équipe pour les lancements</label>
@@ -1343,35 +1375,67 @@
 
 <dialog class="modal" id="sc-sign-in" aria-labelledby="sc-sign-in-title">
   <div class="modal-head">
-    <h3 id="sc-sign-in-title" data-en="Sign in to the shared catalog">Connexion au catalogue partagé</h3>
+    <h3 id="sc-sign-in-title" data-en="Your Lodége account">Mon compte Lodége</h3>
   </div>
-  <form class="modal-body" id="sc-sign-in-form" method="dialog" autocomplete="off">
-    <p id="sc-sign-in-server" data-no-i18n></p>
-    <label><span data-en="Email address">Adresse e-mail</span>
-      <input class="form-input" type="email" id="sc-email" autocomplete="username" maxlength="320" required>
-    </label>
-    <label><span data-en="Password">Mot de passe</span>
-      <input class="form-input" type="password" id="sc-password" autocomplete="off" maxlength="4096" required>
-    </label>
-    <p class="dir-hint" data-en="Firebase checks your password. The shared catalog never receives it.">Firebase vérifie votre mot de passe. Le catalogue partagé ne le reçoit jamais.</p>
-    <p id="sc-sign-in-error" role="alert" data-no-i18n hidden></p>
-    <div class="btn-group">
-      <button class="btn btn-secondary" type="button" id="sc-sign-in-cancel" data-en="Cancel">Annuler</button>
-      <button class="btn btn-primary" type="submit" id="sc-sign-in-submit" data-en="Sign in">Se connecter</button>
+  <div class="modal-body" id="sc-auth-shell">
+    <div class="sc-auth-tabs" role="tablist" aria-label="Mode de connexion" data-en-aria-label="Account mode" id="sc-auth-tabs">
+      <button type="button" role="tab" id="sc-auth-tab-login" class="sc-tab" aria-selected="true" data-en="Sign in">Se connecter</button>
+      <button type="button" role="tab" id="sc-auth-tab-signup" class="sc-tab" aria-selected="false" data-en="Create account">Créer un compte</button>
     </div>
-  </form>
+    <div id="sc-auth-context-note" class="sc-auth-context-note" role="status" aria-live="polite" hidden></div>
+    <p id="sc-sign-in-server" data-no-i18n></p>
+
+    <form id="sc-sign-in-form" method="dialog" autocomplete="off">
+      <label><span data-en="Email address">Adresse e-mail</span>
+        <input class="form-input" type="email" id="sc-email" autocomplete="username" maxlength="320" required>
+      </label>
+      <label><span data-en="Password">Mot de passe</span>
+        <span class="sc-password-wrap">
+          <input class="form-input" type="password" id="sc-password" autocomplete="off" maxlength="4096" required>
+          <button type="button" class="btn btn-ghost btn-sm sc-password-toggle" id="sc-password-toggle" aria-pressed="false" aria-controls="sc-password" data-en="Show">Afficher</button>
+        </span>
+      </label>
+      <p class="dir-hint" id="sc-auth-mode-hint" data-en="Sign in with your existing account.">Utilisez l’adresse e-mail de votre compte existant.</p>
+      <p class="dir-hint" data-en="Your password is verified by Firebase.">Votre mot de passe est vérifié par Firebase.</p>
+      <p id="sc-sign-in-error" role="alert" data-no-i18n hidden></p>
+      <div class="btn-group">
+        <button class="btn btn-secondary" type="button" id="sc-sign-in-cancel" data-en="Cancel">Annuler</button>
+        <button class="btn btn-primary" type="submit" id="sc-sign-in-submit" data-en="Sign in">Se connecter</button>
+      </div>
+    </form>
+
+    <div id="sc-auth-google-wrap" class="sc-auth-google-wrap" hidden>
+      <div class="sc-auth-divider"><span data-en="or">ou</span></div>
+      <button type="button" class="btn btn-secondary sc-google-btn" id="sc-google-login-btn" data-en="Continue with Google">Continuer avec Google</button>
+      <p class="dir-hint" data-en="Opens your system browser. No Google password is entered in this app.">Ouvre votre navigateur système. Aucun mot de passe Google n’est saisi dans cette application.</p>
+    </div>
+
+    <div id="sc-auth-verify-panel" class="sc-auth-verify-panel" hidden>
+      <p class="sc-auth-verify-title" data-en="Verify your email address">Vérifiez votre adresse e-mail</p>
+      <p id="sc-auth-verify-text" data-no-i18n></p>
+      <p id="sc-auth-verify-error" class="dir-error" role="alert" data-no-i18n hidden></p>
+      <p id="sc-auth-verify-status" class="dir-hint" role="status" data-no-i18n hidden></p>
+      <div class="btn-group">
+        <button type="button" class="btn btn-primary" id="sc-auth-verify-btn" data-en="I verified my email — Continue">J’ai vérifié mon e-mail — Continuer</button>
+        <button type="button" class="btn btn-secondary" id="sc-auth-resend-btn" data-en="Resend email">Renvoyer l’e-mail</button>
+        <button type="button" class="btn btn-ghost" id="sc-auth-verify-back" data-en="Back">Retour</button>
+      </div>
+    </div>
+  </div>
 </dialog>
 
+<input type="file" id="import-picker" multiple hidden>
 <dialog class="modal" id="import-choice" aria-labelledby="import-choice-title">
   <div class="dir-line">
-    <h2 id="import-choice-title" data-en="Where would you like to import your contacts?">Où importer vos contacts ?</h2>
+    <h2 id="import-choice-title" data-en="Import options">Options d’import</h2>
     <button type="button" class="dir-link" id="import-cancel" data-en="Cancel">Annuler</button>
   </div>
-  <p data-en="Choose the destination before selecting a file.">Choisissez la destination avant de sélectionner un fichier.</p>
-  <button type="button" id="import-local" aria-describedby="import-local-hint" data-en="My private base">Ma base privée</button>
-  <p id="import-local-hint" data-en="CSV only · Records stay on this PC, available offline.">CSV uniquement · Les fiches restent sur ce PC et sont disponibles hors connexion.</p>
+  <p data-en="Choose who can access these contacts before preparing your campaign.">Choisissez qui pourra consulter ces contacts avant de préparer votre campagne.</p>
+  <button type="button" id="import-local" aria-describedby="import-local-hint" data-en="My contacts only">Mes contacts uniquement</button>
+  <p id="import-local-hint" data-en="Excel (.xlsx), CSV, TXT or TSV · Your contacts remain private and available offline.">Excel (.xlsx), CSV, TXT ou TSV · Vos contacts restent privés et disponibles hors connexion.</p>
   <button type="button" id="import-team" aria-describedby="import-team-hint" disabled>Base partagée</button>
   <p id="import-team-hint" role="status"></p>
+  <p class="dir-hint" data-en="Server policy: only eligible business fields are shared. Notes, history, exchanges, team lists and opt-outs always stay private.">Politique serveur : seuls les champs professionnels admissibles sont partagés. Notes, historique, échanges, listes et oppositions restent toujours privés.</p>
   <button type="button" id="import-connect" class="dir-link" hidden data-en="Go to connection">Accéder à la connexion</button>
 </dialog>
 
@@ -1398,7 +1462,11 @@
       <div class="sc-subcard">
         <h3 data-en="Choose a file (CSV, XLSX or delimited TXT/TSV)">Choisir un fichier (CSV, XLSX ou TXT/TSV délimité)</h3>
         <p class="sc-wiz-help" data-en="Supported formats: CSV (UTF-8 / Windows-1252), Excel (.xlsx), TXT/TSV. Step 1 parses your file locally via the app bridge without writing anything to the server or shared catalog.">Formats pris en charge : CSV (UTF-8 / Windows-1252), Excel (.xlsx), TXT/TSV. L’étape 1 analyse votre fichier sans aucune écriture sur le serveur ni dans le catalogue commun.</p>
-        <input type="file" id="sc-wiz-file" accept=".csv,.xlsx,.txt,.tsv,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" aria-label="Choisir un fichier à importer" data-en-aria-label="Choose a file to import">
+        <div class="ib-dropzone-slim" id="sc-wiz-dropzone">
+          <input type="file" id="sc-wiz-file" multiple accept=".csv,.xlsx,.txt,.tsv,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" aria-label="Choisir un ou plusieurs fichiers à importer" data-en-aria-label="Choose one or more files to import">
+          <span class="sc-wiz-help" data-en="Select multiple files or drag & drop them here to deduplicate the batch before import.">Sélectionnez plusieurs fichiers ou glissez-déposez-les ici pour dédoublonner le lot avant import.</span>
+        </div>
+        <div id="sc-wiz-batch-panel" hidden></div>
         <div class="sc-actions-group">
           <button type="button" class="btn btn-secondary btn-sm" data-blank-tpl="csv" data-en="Download blank CSV template">Télécharger modèle CSV vierge</button>
           <button type="button" class="btn btn-secondary btn-sm" data-blank-tpl="xlsx" data-en="Download blank Excel template">Télécharger modèle Excel vierge</button>
@@ -1555,9 +1623,11 @@
     <div id="sc-wiz-step-6" hidden>
       <div id="sc-wiz-final-summary"></div>
       <div class="btn-group" id="sc-wiz-next-actions" style="margin:10px 0">
-        <button type="button" class="btn btn-primary btn-sm" id="sc-wiz-open-shared" data-en="Open Prospection · Shared catalog">Ouvrir Prospection · Catalogue partagé</button>
-        <button type="button" class="btn btn-secondary btn-sm" data-sc-close data-en="Close">Fermer</button>
+        <button type="button" class="btn btn-primary btn-sm" id="sc-wiz-prepare-campaign" data-en="Prepare a campaign">Préparer une campagne</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="sc-wiz-open-shared" data-en="Open Prospection · Shared catalog">Ouvrir Prospection · Catalogue partagé</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-sc-close data-en="Close">Fermer</button>
       </div>
+      <p id="sc-wiz-campaign-status" class="dir-hint" role="status" hidden></p>
       <div class="sc-subcard">
         <h3 data-en="Rejected rows to fix">Lignes refusées à corriger</h3>
         <div id="sc-wiz-error-rows"></div>
@@ -1578,32 +1648,32 @@
 </dialog>
 
 <!-- Manual Entry Dialog -->
-<dialog class="sc-modal" id="sc-manual-dialog" aria-labelledby="sc-manual-title" data-no-i18n style="width:min(680px,calc(100vw - 28px))">
+<dialog class="sc-modal" id="sc-manual-dialog" aria-labelledby="sc-manual-title" style="width:min(680px,calc(100vw - 28px))">
   <div class="sc-modal-head">
-    <h2 id="sc-manual-title">Saisie manuelle (catalogue + espace équipe)</h2>
-    <button type="button" class="btn btn-ghost btn-sm" data-sc-close>Fermer</button>
+    <h2 id="sc-manual-title" data-en="Manual entry (catalog + team space)">Saisie manuelle (catalogue + espace équipe)</h2>
+    <button type="button" class="btn btn-ghost btn-sm" data-sc-close data-en="Close">Fermer</button>
   </div>
-  <form id="sc-manual-form" class="sc-modal-body">
+  <form id="sc-manual-form" class="sc-modal-body" novalidate>
     <div class="sc-filters-grid">
-      <div class="sc-field"><label>Entreprise *</label><input class="form-input" name="company_name" required></div>
-      <div class="sc-field"><label>Domaine</label><input class="form-input" name="domain" placeholder="exemple.test"></div>
-      <div class="sc-field"><label>Secteur</label><input class="form-input" name="industry"></div>
-      <div class="sc-field"><label>Pays siège (ISO2)</label><input class="form-input" name="hq_country" maxlength="2" placeholder="MA"></div>
-      <div class="sc-field"><label>Type ID légal</label><input class="form-input" name="registry_scheme" placeholder="ICE / BCE / SIREN / IDE"></div>
-      <div class="sc-field"><label>Identifiant légal</label><input class="form-input" name="registry_id" placeholder="001234567890"></div>
-      <div class="sc-field"><label>Pays de travail</label><input class="form-input" name="work_country" maxlength="2" placeholder="MA"></div>
-      <div class="sc-field"><label>Ville de travail</label><input class="form-input" name="work_city" placeholder="Tanger"></div>
-      <div class="sc-field"><label>Nom du décideur</label><input class="form-input" name="full_name"></div>
-      <div class="sc-field"><label>Poste</label><input class="form-input" name="title" placeholder="Responsable maintenance"></div>
-      <div class="sc-field"><label>E-mail professionnel</label><input class="form-input" name="email" type="email"></div>
-      <div class="sc-field"><label>LinkedIn</label><input class="form-input" name="linkedin"></div>
-      <div class="sc-field"><label>Téléphone direct (privé équipe)</label><input class="form-input" name="phone" placeholder="+212600000000"></div>
-      <div class="sc-field"><label>Notes privées (équipe uniquement)</label><input class="form-input" name="notes"></div>
+      <div class="sc-field"><label for="sc-man-company" data-en="Company *">Entreprise *</label><input class="form-input" id="sc-man-company" name="company_name" required></div>
+      <div class="sc-field"><label for="sc-man-domain" data-en="Domain">Domaine</label><input class="form-input" id="sc-man-domain" name="domain" placeholder="exemple.test"></div>
+      <div class="sc-field"><label for="sc-man-industry" data-en="Industry">Secteur</label><input class="form-input" id="sc-man-industry" name="industry"></div>
+      <div class="sc-field"><label for="sc-man-hq-country" data-en="HQ country (ISO2)">Pays siège (ISO2)</label><input class="form-input" id="sc-man-hq-country" name="hq_country" maxlength="2" placeholder="MA"></div>
+      <div class="sc-field"><label for="sc-man-reg-scheme" data-en="Legal ID type">Type ID légal</label><input class="form-input" id="sc-man-reg-scheme" name="registry_scheme" placeholder="ICE / BCE / SIREN / IDE"></div>
+      <div class="sc-field"><label for="sc-man-reg-id" data-en="Legal ID">Identifiant légal</label><input class="form-input" id="sc-man-reg-id" name="registry_id" placeholder="001234567890"></div>
+      <div class="sc-field"><label for="sc-man-work-country" data-en="Work country">Pays de travail</label><input class="form-input" id="sc-man-work-country" name="work_country" maxlength="2" placeholder="MA"></div>
+      <div class="sc-field"><label for="sc-man-work-city" data-en="Work city">Ville de travail</label><input class="form-input" id="sc-man-work-city" name="work_city" placeholder="Tanger"></div>
+      <div class="sc-field"><label for="sc-man-name" data-en="Decision maker name">Nom du décideur</label><input class="form-input" id="sc-man-name" name="full_name"></div>
+      <div class="sc-field"><label for="sc-man-title" data-en="Job title">Poste</label><input class="form-input" id="sc-man-title" name="title" placeholder="Responsable maintenance"></div>
+      <div class="sc-field"><label for="sc-man-email" data-en="Work email">E-mail professionnel</label><input class="form-input" id="sc-man-email" name="email" type="email"></div>
+      <div class="sc-field"><label for="sc-man-linkedin" data-en="LinkedIn">LinkedIn</label><input class="form-input" id="sc-man-linkedin" name="linkedin"></div>
+      <div class="sc-field"><label for="sc-man-phone" data-en="Direct phone (team private)">Téléphone direct (privé équipe)</label><input class="form-input" id="sc-man-phone" name="phone" placeholder="+212600000000"></div>
+      <div class="sc-field"><label for="sc-man-notes" data-en="Private notes (team only)">Notes privées (équipe uniquement)</label><input class="form-input" id="sc-man-notes" name="notes"></div>
     </div>
-    <p class="dir-error" id="sc-manual-error" role="alert"></p>
+    <p class="dir-error" id="sc-manual-error" role="alert" aria-live="polite"></p>
     <div class="sc-actions-group">
-      <button type="submit" class="btn btn-primary">Enregistrer</button>
-      <button type="button" class="btn btn-ghost" data-sc-close>Annuler</button>
+      <button type="submit" class="btn btn-primary" data-en="Save">Enregistrer</button>
+      <button type="button" class="btn btn-ghost" data-sc-close data-en="Cancel">Annuler</button>
     </div>
   </form>
 </dialog>
@@ -1657,6 +1727,11 @@
 <dialog class="sc-drawer sc-quality-dialog" id="sc-detail-drawer" aria-labelledby="sc-drawer-title">
   <div class="sc-drawer-head">
     <span class="sc-badge accent" id="sc-drawer-kind-tag">Fiche catalogue</span>
+    <div class="sc-drawer-nav" id="sc-drawer-nav" hidden>
+      <button type="button" class="btn btn-ghost btn-sm" id="sc-drawer-prev" data-en="← Previous">← Précédent</button>
+      <span class="sc-drawer-pos" id="sc-drawer-pos" aria-live="polite"></span>
+      <button type="button" class="btn btn-ghost btn-sm" id="sc-drawer-next" data-en="Next →">Suivant →</button>
+    </div>
     <button type="button" class="btn btn-ghost btn-sm" id="sc-drawer-close" data-sc-close data-en="Close ✕">Fermer ✕</button>
   </div>
   <div class="sc-drawer-body" id="sc-drawer-body"></div>
@@ -1669,6 +1744,203 @@
     <button type="button" class="btn btn-ghost btn-sm" data-sc-close>Annuler</button>
   </div>
   <div class="sc-modal-body" id="sc-paid-body"></div>
+</dialog>
+
+<!-- Team Activity Dialog (Gemini 08 — read-only unified history, no automatic polling) -->
+<dialog class="sc-modal sc-quality-dialog" id="sc-activity-dialog" aria-labelledby="sc-activity-title" style="width:min(920px,calc(100vw - 16px))">
+  <div class="sc-modal-head">
+    <h2 id="sc-activity-title" data-en="Team activity">Activité de mon équipe</h2>
+    <div class="sc-actions-group">
+      <button type="button" class="btn btn-secondary btn-sm" id="sc-activity-refresh" data-en="Refresh">Actualiser</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-sc-close data-en="Close">Fermer</button>
+    </div>
+  </div>
+  <div class="sc-modal-body">
+    <div class="sc-activity-meta" id="sc-activity-meta" role="status" aria-live="polite"></div>
+    <div class="sc-activity-errors" id="sc-activity-errors" role="alert" hidden></div>
+    <div class="sc-activity-toolbar">
+      <div class="sc-field">
+        <label for="sc-activity-filter-type" data-en="Operation type">Type d’opération</label>
+        <select class="form-input" id="sc-activity-filter-type">
+          <option value="all" data-en="All operations">Toutes les opérations</option>
+          <option value="import" data-en="Imports">Imports</option>
+          <option value="collection" data-en="Collections">Collectes</option>
+        </select>
+      </div>
+      <div class="sc-field">
+        <label for="sc-activity-filter-status" data-en="Status">Statut</label>
+        <select class="form-input" id="sc-activity-filter-status">
+          <option value="all" data-en="All statuses">Tous les statuts</option>
+          <option value="attention" data-en="Needs attention">À vérifier / interrompues</option>
+          <option value="running" data-en="In progress">En cours</option>
+          <option value="completed" data-en="Completed / committed">Terminées / validées</option>
+          <option value="cancelled" data-en="Cancelled">Annulées</option>
+        </select>
+      </div>
+    </div>
+    <div class="sc-activity-list" id="sc-activity-list" aria-live="polite"></div>
+  </div>
+  <div class="sc-modal-foot">
+    <span class="sc-activity-foot-note" data-en="Refreshing never restarts a search or import. Cancelling a batch requires confirmation.">Actualiser ne relance ni recherche ni import. L’annulation d’un lot nécessite une confirmation.</span>
+    <button type="button" class="btn btn-ghost btn-sm" data-sc-close data-en="Close">Fermer</button>
+  </div>
+</dialog>
+
+<!-- Centralized Batch Cancellation Confirmation Dialog (Gemini 08) -->
+<dialog class="sc-modal sc-quality-dialog" id="sc-cancel-batch-dialog" aria-labelledby="sc-cancel-batch-title" style="width:min(560px,calc(100vw - 16px))">
+  <div class="sc-modal-head">
+    <h2 id="sc-cancel-batch-title" data-en="Cancel imported batch">Annuler ce lot importé</h2>
+    <button type="button" class="btn btn-ghost btn-sm" data-sc-close data-en="Close">Fermer</button>
+  </div>
+  <div class="sc-modal-body">
+    <div class="sc-cancel-summary" id="sc-cancel-batch-body"></div>
+    <div class="sc-banner" id="sc-cancel-batch-status" role="alert" aria-live="polite" hidden></div>
+  </div>
+  <div class="sc-modal-foot">
+    <button type="button" class="btn btn-secondary btn-sm" id="sc-cancel-batch-reload" hidden data-en="Reload batches">Recharger les lots</button>
+    <div class="sc-actions-group" style="margin-left:auto">
+      <button type="button" class="btn btn-ghost btn-sm" data-sc-close data-en="Back">Retour</button>
+      <button type="button" class="btn btn-sm sc-btn-danger" id="sc-cancel-batch-confirm" data-en="Confirm cancellation">Confirmer l’annulation</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- Team Lists Panel (Mission 11 — server-backed pagination/search/sort with legacy fallback) -->
+<dialog class="sc-modal sc-quality-dialog" id="sc-lists-dialog" aria-labelledby="sc-lists-title" style="width:min(780px,calc(100vw - 16px))">
+  <div class="sc-modal-head">
+    <h2 id="sc-lists-title" data-en="Team lists">Listes de mon équipe</h2>
+    <div class="sc-actions-group">
+      <button type="button" class="btn btn-secondary btn-sm" id="sc-lists-refresh" data-en="Refresh">Actualiser</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-sc-close data-en="Close">Fermer</button>
+    </div>
+  </div>
+  <div class="sc-modal-body">
+    <div class="sc-activity-meta" id="sc-lists-meta" role="status" aria-live="polite"></div>
+    <div class="sc-activity-errors" id="sc-lists-errors" role="alert" hidden></div>
+    <div class="sc-lists-toolbar">
+      <div class="sc-field">
+        <label for="sc-lists-search" data-en="Filter lists">Rechercher une liste</label>
+        <input class="form-input" id="sc-lists-search" type="search" maxlength="120" placeholder="Nom de la liste…" data-en-placeholder="List name…">
+      </div>
+      <div class="sc-field">
+        <label for="sc-lists-sort" data-en="Sort by">Trier par</label>
+        <select class="form-input" id="sc-lists-sort">
+          <option value="date_desc" data-en="Most recent">Plus récentes</option>
+          <option value="name_asc" data-en="Name (A–Z)">Nom (A–Z)</option>
+          <option value="count_desc" data-en="Member count">Nombre de membres</option>
+        </select>
+      </div>
+    </div>
+    <div id="sc-lists-body" aria-live="polite"></div>
+    <div class="sc-lists-pagination" id="sc-lists-pagination" hidden>
+      <button type="button" class="btn btn-secondary btn-sm" id="sc-lists-prev" data-en="Previous page">Page précédente</button>
+      <span id="sc-lists-page-info" aria-live="polite"></span>
+      <button type="button" class="btn btn-secondary btn-sm" id="sc-lists-next" data-en="Next page">Page suivante</button>
+    </div>
+  </div>
+  <div class="sc-modal-foot">
+    <span class="sc-activity-foot-note" data-en="Use Open members to view list members and save selected rows to your contacts.">Utilisez « Ouvrir les membres » pour consulter une liste et enregistrer des fiches dans vos contacts.</span>
+    <button type="button" class="btn btn-ghost btn-sm" data-sc-close data-en="Close">Fermer</button>
+  </div>
+</dialog>
+
+<!-- Team List Members Panel (Mission 11 — paginated members, explicit CRM save confirmation) -->
+<dialog class="sc-modal sc-quality-dialog" id="sc-list-members-dialog" aria-labelledby="sc-list-members-title" style="width:min(860px,calc(100vw - 16px))">
+  <div class="sc-modal-head">
+    <h2 id="sc-list-members-title" data-en="List members">Membres de la liste</h2>
+    <div class="sc-actions-group">
+      <button type="button" class="btn btn-secondary btn-sm" id="sc-list-members-refresh" data-en="Refresh">Actualiser</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-sc-close data-en="Close">Fermer</button>
+    </div>
+  </div>
+  <div class="sc-modal-body">
+    <div class="sc-activity-meta" id="sc-list-members-meta" role="status" aria-live="polite"></div>
+    <div class="sc-activity-errors" id="sc-list-members-errors" role="alert" hidden></div>
+    <div class="sc-lists-toolbar">
+      <div class="sc-field">
+        <label for="sc-list-members-filter" data-en="Member type">Type de membre</label>
+        <select class="form-input" id="sc-list-members-filter">
+          <option value="" data-en="All">Tous</option>
+          <option value="person" data-en="People">Personnes</option>
+          <option value="company" data-en="Companies">Entreprises</option>
+        </select>
+      </div>
+      <div class="sc-member-sel-bar">
+        <label class="contact-check"><input id="sc-list-members-select-page" type="checkbox" disabled> <span data-en="Select visible page">Sélectionner la page visible</span></label>
+        <button type="button" class="btn btn-ghost btn-sm" id="sc-list-members-clear-sel" disabled data-en="Clear selection">Effacer</button>
+      </div>
+    </div>
+    <div id="sc-list-members-sel-info" class="sc-member-sel-info" aria-live="polite"></div>
+    <div id="sc-list-members-body" aria-live="polite"></div>
+    <div class="sc-lists-pagination" id="sc-list-members-pagination" hidden>
+      <button type="button" class="btn btn-secondary btn-sm" id="sc-list-members-prev" data-en="Previous page">Page précédente</button>
+      <span id="sc-list-members-page-info" aria-live="polite"></span>
+      <button type="button" class="btn btn-secondary btn-sm" id="sc-list-members-next" data-en="Next page">Page suivante</button>
+    </div>
+    <div id="sc-list-members-confirm-box" class="sc-cancel-summary" hidden></div>
+    <div id="sc-list-members-result" class="sc-banner" role="status" aria-live="polite" hidden></div>
+  </div>
+  <div class="sc-modal-foot">
+    <span class="sc-activity-foot-note" id="sc-list-members-foot-note" data-en="Only visible available selected rows will be saved to your private contacts.">Seules les lignes visibles, disponibles et sélectionnées sont enregistrées dans vos contacts privés.</span>
+    <div class="sc-actions-group" style="margin-left:auto">
+      <button type="button" class="btn btn-secondary btn-sm" id="sc-list-members-cancel-confirm" hidden data-en="Cancel">Annuler</button>
+      <button type="button" class="btn btn-primary btn-sm" id="sc-list-members-save-btn" disabled data-en="Save to my contacts">Enregistrer dans mes contacts</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-sc-close data-en="Close">Fermer</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- Private Contact Draft Dialog (Mission 11 — deterministic non-AI template, zero auto-send) -->
+<dialog class="sc-modal sc-quality-dialog" id="contact-draft-dialog" aria-labelledby="contact-draft-title" style="width:min(680px,calc(100vw - 16px))">
+  <div class="sc-modal-head">
+    <h2 id="contact-draft-title" data-en="Prepare a draft">Préparer un brouillon</h2>
+    <button type="button" class="btn btn-ghost btn-sm" data-contact-draft-close data-en="Close">Fermer</button>
+  </div>
+  <div class="sc-modal-body">
+    <div id="contact-draft-contact" class="sc-draft-contact"></div>
+    <div id="contact-draft-warnings" class="sc-draft-warnings" role="alert" hidden></div>
+    <div class="sc-field">
+      <label for="contact-draft-objective" data-en="Objective">Objectif</label>
+      <select class="form-input" id="contact-draft-objective">
+        <option value="commercial" data-en="Commercial outreach">Prospection commerciale</option>
+        <option value="application" data-en="Job application">Candidature</option>
+      </select>
+    </div>
+    <div class="sc-field">
+      <label for="contact-draft-subject" data-en="Subject">Objet</label>
+      <input class="form-input" id="contact-draft-subject" type="text" maxlength="240">
+    </div>
+    <div class="sc-field">
+      <label for="contact-draft-body" data-en="Message">Message</label>
+      <textarea class="form-input sc-draft-textarea" id="contact-draft-body" rows="5" maxlength="8000"></textarea>
+    </div>
+    <p class="sc-activity-foot-note" data-en="Private draft saved for manual review. No email sent, no AI call, and nothing written to the shared catalog.">Brouillon privé enregistré en attente de relecture. Aucun envoi automatique, aucun appel IA et aucune écriture au catalogue partagé.</p>
+    <div id="contact-draft-status" class="sc-banner" role="alert" aria-live="polite" hidden></div>
+  </div>
+  <div class="sc-modal-foot">
+    <button type="button" class="btn btn-ghost btn-sm" data-contact-draft-close data-en="Cancel">Annuler</button>
+    <button type="button" class="btn btn-primary btn-sm" id="contact-draft-confirm" data-en="Save private draft">Enregistrer le brouillon privé</button>
+  </div>
+</dialog>
+
+<!-- Confirmed Add-to-Team-List Dialog (Gemini 10 — explicit recap, reuse matches, guarded 2-step write) -->
+<dialog class="sc-modal sc-quality-dialog" id="sc-add-list-dialog" aria-labelledby="sc-add-list-title" style="width:min(620px,calc(100vw - 16px))">
+  <div class="sc-modal-head">
+    <h2 id="sc-add-list-title" data-en="Add to a team list">Ajouter à une liste d’équipe</h2>
+    <button type="button" class="btn btn-ghost btn-sm" data-sc-close data-en="Close">Fermer</button>
+  </div>
+  <div class="sc-modal-body">
+    <div id="sc-add-list-summary" class="sc-cancel-summary"></div>
+    <div id="sc-add-list-matches" class="sc-list-match-box" hidden></div>
+    <div id="sc-add-list-status" class="sc-banner" role="alert" aria-live="polite" hidden></div>
+  </div>
+  <div class="sc-modal-foot">
+    <button type="button" class="btn btn-secondary btn-sm" id="sc-add-list-refresh-btn" hidden data-en="Refresh lists">Actualiser les listes</button>
+    <div class="sc-actions-group" style="margin-left:auto">
+      <button type="button" class="btn btn-ghost btn-sm" data-sc-close data-en="Cancel">Annuler</button>
+      <button type="button" class="btn btn-primary btn-sm" id="sc-add-list-confirm" data-en="Confirm addition">Confirmer l’ajout</button>
+    </div>
+  </div>
 </dialog>
 
 <!-- Reversible SQLite Transition Assistant (Fictional 644-record simulation) -->
@@ -1713,6 +1985,8 @@
 <script src="/static/i18n.js"></script>
 <script src="/static/directory.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/import-batch.js"></script>
+<script src="/static/campaign-workbench.js"></script>
 <script src="/static/prospection.js"></script>
 <script src="/static/job-titles.js"></script>
 <script src="/static/premium.js"></script>

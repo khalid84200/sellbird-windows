@@ -139,7 +139,7 @@ const localDirectory = (() => {
     if (el('role-add')) el('role-add').disabled = entity === 'companies';
     if (entity === 'companies') closeRoleSuggestions();
     const meta = el('scope-meta');
-    if (meta) meta.textContent = T('Sur ce PC · 0 € · Aucun appel externe', 'On this PC · €0 · No external calls');
+    if (meta) meta.textContent = T('Vos contacts enregistrés uniquement', 'Saved contacts only');
   }
   function renderChips() {
     const wrap = el('active-chips');
@@ -594,13 +594,16 @@ const localDirectory = (() => {
           const favLabel = saved
             ? T(`Retirer ${favName} de ma liste`, `Remove ${favName} from my list`)
             : T(`Ajouter ${favName} à ma liste`, `Add ${favName} to my list`);
-          const updatedLabel = c.updated ? T('Màj ', 'Upd ') + date(c.updated) : (c.last ? T('Dernier envoi ', 'Last sent ') + date(c.last) : T('Date inconnue', 'Unknown date'));
+          const updatedLabel = c.updated ? T('Màj ', 'Upd ') + date(c.updated) : (c.last ? T('Dernier envoi (CSV) ', 'Last CSV send ') + date(c.last) : T('Date inconnue', 'Unknown date'));
+          const displayState = (c.state === 'sent' && c.source && /csv/i.test(c.source))
+            ? T('Déjà contacté (CSV)', 'Contacted (CSV)')
+            : stateLabel(c.state);
           return `<div class="dir-item${isActive ? ' is-active' : ''}" data-card-id="${c.id}">
             <button type="button" class="dir-row dir-record" data-i="${i}" data-card-id="${c.id}"${isActive ? ' aria-current="true"' : ''}>
               <span class="dir-identity"><span class="dir-col-label">${esc(l1)}</span>${monogram(byCompany ? c.company : c.name)}<strong data-no-i18n dir="auto">${escHtml(mainTitle)}</strong>${(savedBadge || draftBadge) ? `<span class="dir-row-badges">${savedBadge}${draftBadge}</span>` : ''}<small class="dir-role-sub" data-no-i18n dir="auto">${escHtml(mainSub)}</small></span>
               <span class="dir-col-company"><span class="dir-col-label">${esc(l2)}</span><strong class="dir-company-main" data-no-i18n dir="auto">${escHtml(loc.primary)}</strong><small data-no-i18n dir="auto">${escHtml(loc.secondary)}</small></span>
               <span class="dir-col-contact"><span class="dir-col-label">${esc(l3)}</span><span class="dir-contact-main" data-no-i18n>${escHtml(primaryContact)}</span><small class="dir-contact-meta"><span class="dir-status dir-qual ${q.cls}">${esc(q.label)}</span>${noCallBadge}${altChannels ? ` <span class="dir-alt-channels" data-no-i18n>${escHtml(altChannels)}</span>` : ''}</small></span>
-              <span class="dir-col-status"><span class="dir-col-label">${esc(l4)}</span><b class="dir-status dir-${c.state}">${esc(stateLabel(c.state))}</b><small>${escHtml(updatedLabel)}</small></span>
+              <span class="dir-col-status"><span class="dir-col-label">${esc(l4)}</span><b class="dir-status dir-${c.state}">${esc(displayState)}</b><small>${escHtml(updatedLabel)}</small></span>
             </button>
             <button type="button" class="dir-row-fav" data-fav-id="${c.id}" aria-pressed="${saved}" aria-label="${esc(favLabel)}" title="${esc(saved ? T('Retirer de ma liste', 'Remove from my list') : T('Ajouter à ma liste', 'Add to my list'))}"${inFlightFavs.has(c.id) ? ' disabled' : ''}>${starSvg(saved)}</button>
           </div>`;
@@ -633,19 +636,19 @@ const localDirectory = (() => {
     } else {
       const hasCriteria = Boolean(filters().role || filters().keywords || filters().city || filters().industry || filters().company || filters().state || filters().quality || filters().profile || filters().missing || selected);
       el('list').innerHTML = `<div class="dir-empty" role="status"><strong>${totalAll ? esc(T('Aucun résultat pour ces filtres', 'No results for these filters')) : esc(T('Votre base est prête à recevoir ses premières fiches', 'Your base is ready for its first records'))}</strong>`
-        + `<p>${totalAll ? esc(T('Retirez un filtre ou modifiez vos critères.', 'Remove a filter or adjust your criteria.')) : esc(T('Importez un CSV ou créez une fiche à la main sur ce PC.', 'Import a CSV or create a card manually on this PC.'))}</p>`
+        + `<p>${totalAll ? esc(T('Retirez un filtre ou modifiez vos critères.', 'Remove a filter or adjust your criteria.')) : esc(T('Importez un fichier ou créez une fiche à la main.', 'Import a file or create a card manually.'))}</p>`
         + (totalAll ? `<div class="btn-group dir-state-actions">`
           + (selected ? `<button type="button" class="btn btn-secondary btn-sm" id="dir-all-countries">${esc(T('Tous les pays', 'All countries'))}</button>` : '')
           + (hasCriteria ? `<button type="button" class="btn btn-ghost btn-sm" id="dir-clear-filters">${esc(T('Réinitialiser les filtres', 'Reset filters'))}</button>` : '')
           + `<button type="button" class="btn btn-ghost btn-sm" id="dir-modify-filters">${esc(T('Modifier les filtres', 'Modify filters'))}</button></div>`
           : `<div class="btn-group dir-state-actions">`
-          + `<button type="button" class="btn btn-primary btn-sm" id="dir-empty-import">${esc(T('Importer un CSV', 'Import a CSV'))}</button>`
+          + `<button type="button" class="btn btn-primary btn-sm" id="dir-empty-import">${esc(T('Importer Excel ou CSV', 'Import Excel or CSV'))}</button>`
           + `<button type="button" class="btn btn-secondary btn-sm" id="dir-empty-add">${esc(T('+ Nouvelle fiche', '+ New card'))}</button></div>`)
         + `</div>`;
       if (el('all-countries')) el('all-countries').onclick = () => { el('country').value = ''; load(1); };
       if (el('clear-filters')) el('clear-filters').onclick = () => resetAllFiltersAndReload(false);
       if (el('modify-filters')) el('modify-filters').onclick = () => (el('role').offsetParent ? el('role') : el('query')).focus();
-      if (el('empty-import')) el('empty-import').onclick = () => openImport();
+      if (el('empty-import')) el('empty-import').onclick = () => window.sellbirdProspection.openImportWizard();
       if (el('empty-add')) el('empty-add').onclick = () => edit(null);
     }
     el('prev').disabled = d.page <= 1;
@@ -911,7 +914,11 @@ const localDirectory = (() => {
       c?.industry ? `${T('Secteur', 'Industry')} : ${c.industry}` : '',
       c?.size ? `${T('Effectif', 'Headcount')} : ${c.size}` : '',
     ].filter(Boolean).join(' · ');
-    el('info').innerHTML = c ? `<p><b>${esc(stateLabel(c.state))}</b>${Number(c.sent) ? ' · ' + amount(c.sent, T('envoi', 'send'), T('envois', 'sends')) : ''}${c.last ? ' · ' + date(c.last) : ''}
+    const isCsvHistory = Boolean(c && c.source && /csv/i.test(c.source) && Number(c.sent) > 0);
+    const localSendHint = isCsvHistory
+      ? T(' · Historique importé CSV · Aucun envoi depuis cette application', ' · Imported CSV history · No send from this app')
+      : (c && !Number(c.sent) ? T(' · Aucun envoi depuis cette application', ' · No send from this app') : '');
+    el('info').innerHTML = c ? `<p><b>${esc(isCsvHistory ? T('Déjà contacté (historique CSV)', 'Contacted (CSV history)') : stateLabel(c.state))}</b>${Number(c.sent) ? ' · ' + amount(c.sent, T('envoi', 'send'), T('envois', 'sends')) : ''}${c.last ? ' · ' + date(c.last) : ''}${esc(localSendHint)}
       ${c.campaign ? ' · <span data-no-i18n>' + escHtml(c.campaign) + '</span>' : ''} ${c.status ? ' · <span data-no-i18n>' + escHtml(c.status) + '</span>' : ''}</p>
       ${secondaryMeta ? `<p class="dir-hint" data-no-i18n>${esc(secondaryMeta)}</p>` : ''}
       ${c.notes ? '<details><summary>' + esc(T('Notes personnelles', 'Personal notes')) + '</summary><p data-no-i18n>' + esc(c.notes) + '</p></details>' : ''}
@@ -1281,11 +1288,17 @@ const localDirectory = (() => {
   el('prev').onclick = () => load(data.page - 1, {scrollTop: true});
   el('next').onclick = () => load(data.page + 1, {scrollTop: true});
   el('filters').oninput = el('query').oninput = invalidate;
-  el('filters').onreset = () => {
+  el('filters').onreset = event => {
+    event.preventDefault();
+    for (const ctrl of el('filters').elements) {
+      if (ctrl.type === 'checkbox' || ctrl.type === 'radio') ctrl.checked = false;
+      else if (ctrl.tagName === 'INPUT' || ctrl.tagName === 'SELECT' || ctrl.tagName === 'TEXTAREA') ctrl.value = '';
+    }
     multiTerms = {role: [], city: [], industry: []};
     el('query').value = '';
+    el('country').value = '';
     closeRoleSuggestions();
-    queueMicrotask(invalidate);
+    invalidate();
   };
   el('example').onclick = () => {
     el('filters').reset();
@@ -1302,7 +1315,7 @@ const localDirectory = (() => {
   };
   el('filters').onsubmit = event => { event.preventDefault(); load(); };
   if (el('search-btn')) el('search-btn').onclick = () => load(1);
-  let importing = false, previewReport = null, doneReport = null;
+  let importing = false, previewReport = null, doneReport = null, lastImportedPayload = null;
   let loadedFile = null, inspectData = null, columnMapping = [];
   let previewError = '';
   const IMPORT_GROUPS = [
@@ -1340,7 +1353,7 @@ const localDirectory = (() => {
   }
   function resetImportWizard() {
     ++previewId;
-    loadedFile = inspectData = pending = previewReport = doneReport = null;
+    loadedFile = inspectData = pending = previewReport = doneReport = lastImportedPayload = null;
     columnMapping = [];
     previewError = '';
     if (el('file')) el('file').value = '';
@@ -1352,6 +1365,10 @@ const localDirectory = (() => {
     }
     if (el('done-summary')) el('done-summary').replaceChildren();
     if (el('confirm')) el('confirm').disabled = true;
+    if (window.sellbirdImportBatch && el('batch-panel')) {
+      window.sellbirdImportBatch.clear(el('batch-panel'));
+    }
+    if (el('import-steps')) el('import-steps').hidden = false;
     setImportStep(1);
   }
   function validateColumnMapping(mapping) {
@@ -1615,13 +1632,29 @@ const localDirectory = (() => {
       el('confirm').disabled = true;
     }
   }
-  async function openImport() {
+  async function openImport(files, communityContext = null) {
     resetImportWizard();
+    el('folder-tools').hidden = !!files?.length;
+    el('import-dest').textContent = communityContext
+      ? T('Mes contacts et base commune Lodége. À la confirmation, les fiches professionnelles admissibles seront consultables par les autres utilisateurs, y compris en mode découverte. Les notes et numéros de téléphone restent privés.',
+          'My contacts and the Lodége database. On confirmation, eligible business contacts will be searchable by other users, including visitors. Notes and phone numbers stay private.')
+      : files?.length
+      ? T('Vous importez sur ce PC uniquement. Pour alimenter la base commune, connectez-vous à Lodége avec un espace actif avant de choisir vos fichiers.',
+          'This import stays on this PC. To contribute, sign in to Lodége with an active workspace before choosing your files.')
+      : T('Base privée · Les fiches restent dans Mes contacts sur ce PC.', 'Private database · Records stay in My contacts on this PC.');
     el('copy').disabled = true;
     el('copy').textContent = T('Copier le chemin', 'Copy path');
     el('folder').textContent = T('Lecture du chemin…', 'Loading folder…');
     el('uploader').showModal();
     el('uploader').scrollTop = 0;
+    if (communityContext) {
+      openPrivateBatch(files, communityContext);
+      return;
+    }
+    if (files?.length) {
+      el('file').files = files;
+      el('file').dispatchEvent(new Event('change'));
+    }
     try {
       const {inbox} = await request('metadata');
       el('folder').textContent = inbox;
@@ -1632,12 +1665,54 @@ const localDirectory = (() => {
   new MutationObserver(() => {
     if (!el('uploader').open) resetImportWizard();
   }).observe(el('uploader'), {attributes:true, attributeFilter:['open']});
+  function openPrivateBatch(fileList, communityContext = null) {
+    const bp = el('batch-panel');
+    if (!bp || !window.sellbirdImportBatch) return false;
+    if (el('import-steps')) el('import-steps').hidden = true;
+    if (el('import-file-step')) el('import-file-step').hidden = true;
+    if (el('mapping-panel')) el('mapping-panel').hidden = true;
+    if (el('preview-actions')) el('preview-actions').hidden = true;
+    if (el('preview')) el('preview').hidden = true;
+    if (el('import-done')) el('import-done').hidden = true;
+    window.sellbirdImportBatch.mount(bp, fileList, {
+      destination: communityContext ? 'community' : 'private',
+      getContext: communityContext,
+      onExit: () => communityContext ? el('uploader').close() : resetImportWizard(),
+      onCommitted: () => { invalidate(); },
+      onCloseDialog: () => { el('uploader')?.close(); },
+    });
+    return true;
+  }
+  if (el('dropzone')) {
+    el('dropzone').ondragover = e => { e.preventDefault(); el('dropzone').classList.add('is-over'); };
+    el('dropzone').ondragleave = () => el('dropzone').classList.remove('is-over');
+    el('dropzone').ondrop = e => {
+      e.preventDefault();
+      el('dropzone').classList.remove('is-over');
+      const fl = e.dataTransfer?.files;
+      if (!fl || !fl.length) return;
+      if (fl.length > 1 || !/\.csv$/i.test(fl[0].name)) {
+        openPrivateBatch(fl);
+      } else {
+        const dt = new DataTransfer();
+        dt.items.add(fl[0]);
+        el('file').files = dt.files;
+        el('file').dispatchEvent(new Event('change'));
+      }
+    };
+  }
   el('file').onchange = async () => {
     const id = ++previewId;
-    const file = el('file').files[0];
+    const files = el('file').files;
+    if (files && (files.length > 1 || (files.length === 1 && (el('batch-single')?.checked || /\.(xlsx|txt|tsv)$/i.test(files[0].name))))) {
+      openPrivateBatch(files);
+      el('file').value = '';
+      return;
+    }
+    const file = files[0];
     setImportStep(1);
     el('mapping-list').replaceChildren();
-    loadedFile = inspectData = pending = previewReport = doneReport = null;
+    loadedFile = inspectData = pending = previewReport = doneReport = lastImportedPayload = null;
     columnMapping = [];
     previewError = '';
     el('confirm').disabled = true;
@@ -1649,7 +1724,7 @@ const localDirectory = (() => {
     }
     el('preview').textContent = T('Analyse des colonnes sur votre PC…', 'Analyzing columns on your PC…');
     try {
-      if (!/\.csv$/i.test(file.name)) throw new Error(T('Choisissez un fichier CSV pour cette base privée.', 'Choose a CSV file for your private base.'));
+      if (!/\.csv$/i.test(file.name)) throw new Error(T('Dans Excel, enregistrez le fichier au format Classeur Excel (.xlsx), puis réessayez. Les formats CSV, TXT et TSV sont aussi acceptés.', 'Save as Excel Workbook (.xlsx) and try again. CSV, TXT and TSV are also supported.'));
       if (file.size > 8388608) throw new Error(T('Fichier trop volumineux (8 Mo maximum).', 'File too large (8 MB maximum).'));
       const raw = await file.arrayBuffer();
       if (previewId !== id) return;
@@ -1721,8 +1796,10 @@ const localDirectory = (() => {
     importing = el('sync').disabled = el('confirm').disabled = el('file').disabled = true;
     if (el('back-columns')) el('back-columns').disabled = true;
     try {
+      const importedPayload = pending;
       const r = await request('import', pending);
       doneReport = r;
+      lastImportedPayload = importedPayload;
       pending = null;
       invalidate();
       setImportStep(4);
@@ -1740,6 +1817,68 @@ const localDirectory = (() => {
       if (el('back-columns')) el('back-columns').disabled = false;
     }
   };
+  function parsePrivateContactsForDraft(payload) {
+    if (!payload || !payload.text || !Array.isArray(payload.mapping)) return [];
+    const text = String(payload.text).replace(/^\ufeff/, '');
+    const lines = text.split(/\r?\n/).filter(l => l.trim());
+    if (lines.length < 2) return [];
+    const sep = lines[0].includes(';') ? ';' : (lines[0].includes('\t') ? '\t' : ',');
+    const splitRow = line => line.split(sep).map(v => v.trim().replace(/^"|"$/g, ''));
+    const mapping = payload.mapping;
+    const out = [];
+    for (let i = 1; i < lines.length; i++) {
+      const cols = splitRow(lines[i]);
+      const rec = {email: '', first_name: '', last_name: '', full_name: '', company: '', title: ''};
+      mapping.forEach((field, idx) => {
+        const val = cols[idx] || '';
+        if (field === 'email') rec.email = val;
+        else if (field === 'first_name') rec.first_name = val;
+        else if (field === 'last_name') rec.last_name = val;
+        else if (field === 'name') rec.full_name = val;
+        else if (field === 'company') rec.company = val;
+        else if (field === 'title') rec.title = val;
+      });
+      if (rec.email && rec.email.includes('@')) out.push(rec);
+    }
+    return out;
+  }
+  if (el('done-campaign')) {
+    el('done-campaign').onclick = async () => {
+      const contacts = parsePrivateContactsForDraft(lastImportedPayload);
+      if (!contacts.length) {
+        notice(T('Aucun contact avec e-mail valide dans ce CSV pour préparer une campagne.', 'No contact with a valid email in this CSV to prepare a campaign.'), true);
+        return;
+      }
+      el('done-campaign').disabled = true;
+      try {
+        const resp = await authFetch('/api/campaigns/draft-from-import', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            name: (lastImportedPayload?.filename || T('Import privé', 'Private import')).replace(/\.csv$/i, ''),
+            source_scope: 'private',
+            contacts,
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || data.success === false) {
+          throw new Error(data.message || T('Impossible de créer le brouillon de campagne.', 'Unable to create draft campaign.'));
+        }
+        el('uploader').close();
+        if (typeof goTab === 'function') goTab('campaigns');
+        if (typeof showToast === 'function') {
+          showToast(T(
+            `Brouillon créé (${data.recipient_count} contact(s), aucun envoi automatique).`,
+            `Draft created (${data.recipient_count} contact(s), no automatic sending).`
+          ), 'success');
+        }
+      } catch (e) {
+        notice(e.message, true);
+      } finally {
+        el('done-campaign').disabled = false;
+      }
+    };
+  }
   if (el('done-search')) {
     el('done-search').onclick = () => {
       el('uploader').close();
@@ -1816,8 +1955,8 @@ const localDirectory = (() => {
       updateDraftTabs();
       el('mode').textContent = (draftMode ? T('Brouillon', 'Draft') : formMode ? T('Édition', 'Edit') : T('Lecture', 'View')) + ' · ' + T('Base privée', 'Private base');
       el('saved-state').textContent = (draftMode || formMode)
-        ? T('Sur ce PC uniquement · Aucun envoi', 'On this PC only · No email sent')
-        : T('Enregistré sur ce PC · Aucun envoi', 'Saved on this PC · No email sent');
+        ? T('Brouillon local uniquement · Sur ce PC · Aucun envoi', 'Local draft only · On this PC · Nothing sent')
+        : T('Enregistré sur ce PC · Aucun envoi', 'Saved on this PC · Nothing sent');
     }
   });
   updateEntityTabs();

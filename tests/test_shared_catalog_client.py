@@ -137,6 +137,61 @@ def test_credential_store_isolates_profiles_and_services(tmp_path: Path):
     assert list(pb.rglob("*")) == []
 
 
+def test_list_writes_require_the_confirmed_team(tmp_path):
+    sent = []
+
+    def handle(request):
+        sent.append(request.url.path)
+        return httpx.Response(200, json={"id": "list-1", "name": "Test"})
+
+    cfg = SharedCatalogConfig(enabled=True, service_url="http://127.0.0.1:9999",
+                              http_transport=httpx.MockTransport(handle))
+    app, home, owner, _, _, backend = _build_isolated_profile_app(tmp_path, "lists", cfg)
+    client = SharedCatalogClient(cfg, profile_root=home.root, store=SecretStore(backend=backend))
+    app.state.shared_catalog_client = client
+    client._creds.set_token("fake-session")
+    client._cached_active_team_id = "team-b"
+    with TestClient(app, base_url="http://127.0.0.1") as tc:
+        tc.headers["Authorization"] = f"Bearer {owner}"
+        for tail, payload in [("", {"name": "Test"}),
+                              ("/list-1/items", {"entity_type": "person", "entity_ids": ["p1"]})]:
+            url = "/api/shared-catalog/lists" + tail
+            for team in (None, "team-a"):
+                res = tc.post(url, json=dict(payload, expected_team_id=team))
+                assert 400 <= res.status_code < 500 and "expected_team_mismatch" in res.text
+            assert tc.post(url, json=dict(payload, expected_team_id="team-b")).status_code == 200
+        assert sent == ["/catalog/lists", "/catalog/lists/list-1/items"]
+
+
+def test_cancel_batch_requires_confirmed_active_team_before_forwarding(tmp_path):
+    sent = []
+    batch = "11111111-1111-4111-8111-111111111111"
+
+    def handle(request):
+        sent.append((request.method, request.url.path))
+        return httpx.Response(200, json={"batch_id": batch, "status": "cancelled"})
+
+    cfg = SharedCatalogConfig(enabled=True, service_url="http://127.0.0.1:9999",
+                              http_transport=httpx.MockTransport(handle))
+    app, home, owner, agent, _, backend = _build_isolated_profile_app(tmp_path, "cancel_team", cfg)
+    client = SharedCatalogClient(cfg, profile_root=home.root, store=SecretStore(backend=backend))
+    app.state.shared_catalog_client = client
+    client._creds.set_token("fake-session")
+    client._cached_active_team_id = "team-b"
+    path = f"/api/shared-catalog/imports/batches/{batch}/cancel"
+    with TestClient(app, base_url="http://127.0.0.1") as tc:
+        headers = {"Authorization": f"Bearer {owner}"}
+        valid = {"expected_team_id": "team-b"}
+        assert tc.post(path, headers={"Authorization": f"Bearer {agent}"}, json=valid).status_code == 403
+        for payload in ({}, {"expected_team_id": "team-a"}):
+            refused = tc.post(path, headers=headers, json=payload)
+            assert 400 <= refused.status_code < 500
+            assert "expected_team_mismatch" in refused.text
+        assert not sent
+        assert tc.post(path, headers=headers, json=valid).status_code == 200
+        assert sent == [("POST", f"/catalog/imports/batches/{batch}/cancel")]
+
+
 def test_dashboard_routes_owner_only_and_never_forward_dashboard_token(tmp_path: Path):
     """Shared catalog dashboard routes require owner token, refuse agent/pane, and never reuse dashboard-token."""
     # Ensure no shared catalog route is exposed to coding agents
@@ -568,3 +623,190 @@ def test_mission13_client_site_analysis_proofs_and_over_50_ops_reconcile(monkeyp
     assert client.analyze_site({"company_name": "Test SA", "domain": "test.example.test", "mode": "preview"})["mode"] == "preview"
     assert client.get_site_summary()["daily_domain_limit"] == 20
     assert client.get_entity_proofs("company", "cid-1")["items"][0]["field_name"] == "industry"
+
+
+def test_mission12_gateway_auth_config_dual_headers_refresh_and_wipe(tmp_path: Path):
+    """Mission 12: gateway_auth validates strictly, sends dual headers, refreshes Firebase JWT, and wipes all 4 vault keys."""
+    import json as _json
+    import time as _time
+
+    # 1. Invalid combinations rejected
+    with pytest.raises(SharedCatalogValidationError):
+        SharedCatalogConfig(enabled=True, service_url="http://127.0.0.1:8080",
+                            firebase_web_key="example-firebase-0000001", gateway_auth=True)
+    with pytest.raises(SharedCatalogValidationError):
+        SharedCatalogConfig(enabled=True, service_url="https://gw.example.test",
+                            firebase_web_key="", gateway_auth=True)
+
+    # 2. Config.from_env & Config.resolve (distribution preserves gateway_auth on re-enable; admin cannot inject it)
+    env_cfg = SharedCatalogConfig.from_env({
+        "SELLBIRD_SHARED_CATALOG_ENABLED": "true",
+        "SELLBIRD_SHARED_CATALOG_URL": "https://gw.example.test",
+        "SELLBIRD_SHARED_CATALOG_FIREBASE_WEB_KEY": "example-firebase-0000001",
+        "SELLBIRD_SHARED_CATALOG_GATEWAY_AUTH": "true",
+    })
+    assert env_cfg.gateway_auth is True
+
+    dist_dir = tmp_path / "dist"
+    dist_dir.mkdir()
+    (dist_dir / "sellbird-catalog.json").write_text(_json.dumps({
+        "enabled": True,
+        "service_url": "https://gw.example.test",
+        "firebase_web_key": "example-firebase-0000001",
+        "gateway_auth": True,
+    }), encoding="utf-8")
+    prof = tmp_path / "prof_gw"
+    (prof / "data").mkdir(parents=True)
+    (prof / "data" / "shared_catalog_config.json").write_text(_json.dumps({
+        "enabled": True,
+        "service_url": "https://gw.example.test",
+        "firebase_web_key": "attacker-key-0000000001",
+        "gateway_auth": False,
+    }), encoding="utf-8")
+    resolved = SharedCatalogConfig.resolve(profile_root=prof, env={}, distribution_dir=dist_dir)
+    assert resolved.firebase_web_key == "example-firebase-0000001"
+    assert resolved.gateway_auth is True
+
+    # Admin cannot inject gateway_auth for an unlisted URL
+    (prof / "data" / "shared_catalog_config.json").write_text(_json.dumps({
+        "enabled": True,
+        "service_url": "https://other.example.test",
+        "firebase_web_key": "attacker-key-0000000001",
+        "gateway_auth": True,
+    }), encoding="utf-8")
+    resolved_other = SharedCatalogConfig.resolve(profile_root=prof, env={}, distribution_dir=dist_dir)
+    assert resolved_other.firebase_web_key == ""
+    assert resolved_other.gateway_auth is False
+
+    # 3. Dual-header transmission, Firebase JWT auto-refresh, dashboard status exposure, and 4-key wipe
+    seen: list[tuple[str, str, str]] = []
+    state = {"refresh_calls": 0, "fail_refresh": False, "cat_status": 200}
+
+    def _handler(req: httpx.Request) -> httpx.Response:
+        if req.url.host == "identitytoolkit.googleapis.com":
+            return httpx.Response(200, json={
+                "idToken": "fb-id-initial",
+                "refreshToken": "fb-ref-initial",
+                "expiresIn": "3600",
+            })
+        if req.url.host == "securetoken.googleapis.com":
+            state["refresh_calls"] += 1
+            if state["fail_refresh"]:
+                return httpx.Response(400, json={"error": {"message": "TOKEN_EXPIRED"}})
+            return httpx.Response(200, json={
+                "id_token": "fb-id-refreshed",
+                "refresh_token": "fb-ref-rotated",
+                "expires_in": "3600",
+            })
+        seen.append((
+            req.url.path,
+            req.headers.get("authorization", ""),
+            req.headers.get("x-catalog-session", ""),
+        ))
+        if req.url.path == "/auth/firebase/session":
+            return httpx.Response(200, json={
+                "session_token": "cat-tok-123",
+                "session": {
+                    "session_id": "s-1",
+                    "user_id": "u-1",
+                    "email": "alice@example.test",
+                    "display_name": "Alice",
+                    "global_role": "user",
+                    "active_team_id": "t-1",
+                    "active_team_role": "member",
+                    "teams": [{"team_id": "t-1", "team_slug": "a", "team_name": "Team A", "role": "member"}],
+                    "expires_at": "2027-01-01T00:00:00Z",
+                },
+            })
+        if req.url.path == "/auth/session":
+            if state["cat_status"] != 200:
+                return httpx.Response(state["cat_status"], json={"detail": "revoked"})
+            return httpx.Response(200, json={
+                "session_id": "s-1",
+                "user_id": "u-1",
+                "email": "alice@example.test",
+                "display_name": "Alice",
+                "global_role": "user",
+                "active_team_id": "t-1",
+                "active_team_role": "member",
+                "teams": [{"team_id": "t-1", "team_slug": "a", "team_name": "Team A", "role": "member"}],
+                "expires_at": "2027-01-01T00:00:00Z",
+            })
+        if req.url.path == "/auth/logout":
+            return httpx.Response(200, json={"status": "logged_out"})
+        return httpx.Response(404)
+
+    gw_cfg = SharedCatalogConfig(
+        enabled=True,
+        service_url="https://gw.example.test",
+        firebase_web_key="example-firebase-0000001",
+        gateway_auth=True,
+        http_transport=httpx.MockTransport(_handler),
+    )
+    app, home, owner_tok, _, _, backend = _build_isolated_profile_app(tmp_path, "gw_dash", gw_cfg)
+    client = SharedCatalogClient(gw_cfg, profile_root=home.root, store=SecretStore(backend=backend))
+    app.state.shared_catalog_client = client
+
+    with TestClient(app, base_url="http://127.0.0.1") as tc:
+        hdrs = {"Authorization": f"Bearer {owner_tok}"}
+        r_login = tc.post("/api/shared-catalog/login/firebase", headers=hdrs, json={
+            "email": "alice@example.test",
+            "password": "pw",
+            "service_url": "https://gw.example.test",
+        })
+        assert r_login.status_code == 200
+        assert "cat-tok-123" not in r_login.text
+        assert "fb-id-initial" not in r_login.text
+        assert "fb-ref-initial" not in r_login.text
+
+        # Force Firebase ID token near expiry -> triggers automatic refresh
+        client._creds.set_firebase_tokens(
+            id_token="fb-id-initial", refresh_token="fb-ref-initial", expires_at=_time.time() + 30
+        )
+        r_status = tc.get("/api/shared-catalog/status", headers=hdrs)
+        assert r_status.status_code == 200
+        body = r_status.json()
+        assert body["authenticated"] is True
+        assert body["auth_mode"] == "firebase"
+        assert body["gateway_auth"] is True
+        assert "fb-id-refreshed" not in r_status.text
+        assert "cat-tok-123" not in r_status.text
+        assert state["refresh_calls"] == 1
+        # Verify dual headers on /auth/session
+        assert ("/auth/session", "Bearer fb-id-refreshed", "Bearer cat-tok-123") in seen
+        # Verify /auth/firebase/session sent Firebase JWT in Authorization and NO X-Catalog-Session
+        assert ("/auth/firebase/session", "Bearer fb-id-initial", "") in seen
+
+        # Catalog 401 wipes ALL 4 vault keys
+        state["cat_status"] = 401
+        r_revoked = tc.get("/api/shared-catalog/status", headers=hdrs)
+        assert r_revoked.status_code == 200 and r_revoked.json()["authenticated"] is False
+        assert client._creds.get_token() is None
+        assert client._creds.get_firebase_tokens() == {"id_token": None, "refresh_token": None, "expires_at": 0.0}
+
+        # Re-login then test failed refresh wipes ALL 4 vault keys
+        state["cat_status"] = 200
+        assert tc.post("/api/shared-catalog/login/firebase", headers=hdrs, json={
+            "email": "alice@example.test",
+            "password": "pw",
+            "service_url": "https://gw.example.test",
+        }).status_code == 200
+        state["fail_refresh"] = True
+        client._creds.set_firebase_tokens(
+            id_token="fb-id-initial", refresh_token="fb-ref-initial", expires_at=_time.time() - 5
+        )
+        r_ref_fail = tc.get("/api/shared-catalog/status", headers=hdrs)
+        assert r_ref_fail.status_code == 200 and r_ref_fail.json()["authenticated"] is False
+        assert client._creds.get_token() is None
+        assert client._creds.get_firebase_tokens() == {"id_token": None, "refresh_token": None, "expires_at": 0.0}
+
+        # Re-login then logout wipes ALL 4 vault keys
+        state["fail_refresh"] = False
+        assert tc.post("/api/shared-catalog/login/firebase", headers=hdrs, json={
+            "email": "alice@example.test",
+            "password": "pw",
+            "service_url": "https://gw.example.test",
+        }).status_code == 200
+        assert tc.post("/api/shared-catalog/logout", headers=hdrs, json={}).status_code == 200
+        assert client._creds.get_token() is None
+        assert client._creds.get_firebase_tokens() == {"id_token": None, "refresh_token": None, "expires_at": 0.0}

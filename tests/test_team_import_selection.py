@@ -79,7 +79,7 @@ def test_team_xlsx_exclusion_on_second_page(browser, monkeypatch):
             [f"Atelier {n}", f"a{n}@atlas.test", "Rabat", "Tanger"] for n in range(1, 44)]
         page.goto(f"{ORIGIN}/#directory")
         page.evaluate("sellbirdProspection.refreshStatus()")
-        q("#sc-open-import-btn").click()
+        q("#sc-import-options").click()
         q("#import-team").click()
         q("#sc-wiz-file").set_input_files({
             "name": "test.xlsx", "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

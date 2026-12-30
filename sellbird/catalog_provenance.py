@@ -186,6 +186,21 @@ async def save_catalog_company_to_crm(state: StateManager, card: dict[str, Any])
     return {"company_id": cid, "created": True, "merged": False, "provenance": prov}
 
 
+_VALID_EMAIL_STATUSES = frozenset({"verified", "risky", "guess", "invalid"})
+
+
+def _card_email_status(card: dict[str, Any], email: str) -> tuple[str, bool]:
+    """Preserve real verification status from a card; never auto-stamp 'verified'."""
+    if not email:
+        return "", False
+    raw_status = str(card.get("email_status") or "").strip().lower()
+    if raw_status in _VALID_EMAIL_STATUSES:
+        return raw_status, raw_status == "verified"
+    if card.get("email_verified") is True:
+        return "verified", True
+    return "", False
+
+
 async def save_catalog_person_to_crm(state: StateManager, card: dict[str, Any]) -> dict[str, Any]:
     """Add a selected shared catalog decision-maker into local CRM preserving strict provenance."""
     await state.init_db()
@@ -230,8 +245,10 @@ async def save_catalog_person_to_crm(state: StateManager, card: dict[str, Any]) 
         updates: dict[str, Any] = {}
         # Fill ONLY empty fields and record every catalog-derived field so restitution NEVER leaks them!
         if not existing_row.get("email") and email:
+            em_st, em_ver = _card_email_status(card, email)
             updates["email"] = email
-            updates["email_status"] = "verified"
+            updates["email_status"] = em_st
+            updates["email_verified"] = 1 if em_ver else 0
             catalog_fields.append("email")
         if not existing_row.get("title") and title:
             updates["title"] = title
@@ -261,6 +278,7 @@ async def save_catalog_person_to_crm(state: StateManager, card: dict[str, Any]) 
         )
         return {"prospect_id": pid, "company_id": local_company_id, "created": False, "merged": bool(updates), "provenance": prov}
 
+    em_st, em_ver = _card_email_status(card, email)
     pid = await state.add_prospect(
         Prospect(
             company_id=local_company_id,
@@ -270,8 +288,8 @@ async def save_catalog_person_to_crm(state: StateManager, card: dict[str, Any]) 
             company=company_name,
             industry=industry,
             email=email,
-            email_status="verified" if email else "",
-            email_verified=bool(email),
+            email_status=em_st,
+            email_verified=em_ver,
             linkedin_url=linkedin,
             source="shared_catalog",
             source_url=f"https://{domain}" if domain else "",

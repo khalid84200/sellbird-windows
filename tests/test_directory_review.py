@@ -55,6 +55,7 @@ def test_enlarged_fields_and_chip_selection(browser, tmp_path, theme):
     try:
         _, requests, external = _mount_real_directory(page, tmp_path)
         page.goto(f"{ORIGIN}/#directory")
+        page.locator("#scope-local").click()
         page.evaluate("(t) => {sellbirdI18n.setLang('fr'); setTheme(t); document.documentElement.style.fontSize='200%'}", theme)
         role = page.locator("#dir-role")
         role.press_sequentially("resp")
@@ -105,6 +106,7 @@ def test_resume_application_after_reload_and_toggle_favorite(browser, client):
         for visit in range(2):
             if visit:
                 page.reload()
+            q("#scope-local").click()
             q("#dir-search-btn").click()
             q(".dir-record").filter(has_text="Salma Benani").click()
             q("#dir-compose").click()

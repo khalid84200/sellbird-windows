@@ -311,9 +311,61 @@ class Sender:
 
         for campaign in draft_campaigns:
             try:
+                if await self._needs_explicit_confirmation(campaign.id):
+                    logger.debug(
+                        f"Sender: Skipping workbench draft '{campaign.name}' awaiting explicit user confirmation."
+                    )
+                    continue
                 await self._deploy_campaign(campaign)
             except Exception as e:
                 logger.error(f"Sender: Failed to deploy campaign {campaign.name}: {e}")
+
+    async def _needs_explicit_confirmation(self, campaign_id: str) -> bool:
+        """Never auto-stage or deploy a Mission 17 workbench/import draft before explicit confirmation.
+
+        Fail closed:
+        - Any campaign carrying the workbench/import prefix (`camp-wb-`) in `draft` status is
+          protected even if its metadata row is missing or unreadable.
+        - Any campaign with an existing `campaign_meta:` row that is corrupt/unreadable is held.
+        - Any campaign whose metadata does not explicitly set `requires_explicit_confirmation: False`
+          is held while still in `draft` status.
+        - Only legacy campaigns with NO `camp-wb-` prefix and NO `campaign_meta:` row proceed normally.
+        """
+        import json as _json
+        from sellbird import storage
+
+        cid = str(campaign_id or "")
+        if cid.startswith("camp-wb-"):
+            return True
+        async with storage.connect(self.state.db_path) as db:
+            async with db.execute(
+                "SELECT value FROM settings WHERE key = ? LIMIT 1",
+                (f"campaign_meta:{cid}",),
+            ) as cur:
+                row = await cur.fetchone()
+        if row is None:
+            return False
+        raw = row[0]
+        if not raw or not isinstance(raw, str):
+            logger.warning(
+                f"Sender: Holding draft campaign '{cid}' because its campaign_meta entry is empty."
+            )
+            return True
+        try:
+            meta = _json.loads(raw)
+        except ValueError:
+            logger.warning(
+                f"Sender: Holding draft campaign '{cid}' because its campaign_meta entry is unreadable."
+            )
+            return True
+        if not isinstance(meta, dict):
+            logger.warning(
+                f"Sender: Holding draft campaign '{cid}' because its campaign_meta entry is invalid."
+            )
+            return True
+        if meta.get("requires_explicit_confirmation") is False:
+            return False
+        return True
 
     def _validate_sequence(self, campaign) -> bool:
         """Never deploy a broken or empty sequence."""
@@ -609,6 +661,11 @@ class Sender:
         try:
             for campaign in await self.state.get_campaigns_by_status("draft"):
                 try:
+                    if await self._needs_explicit_confirmation(campaign.id):
+                        logger.debug(
+                            f"Sender: Skipping workbench draft '{campaign.name}' awaiting explicit user confirmation."
+                        )
+                        continue
                     await self._stage_campaign_native(campaign)
                 except Exception as e:
                     logger.error(f"Sender: staging '{campaign.name}' failed: {e}")

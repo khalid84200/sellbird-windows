@@ -78,12 +78,39 @@ async def search_contacts(locator: str, filters: dict[str, str], page: int, size
             ) as cursor:
                 items = [dict(row) for row in await cursor.fetchall()]
             evidence = await _company_evidence(db, {row["company_id"] for row in items if row["company_id"]})
+            await _attach_outreach(db, items)
         finally:
             await db.rollback()
 
     for item in items:
         item["company_evidence"] = evidence.get(item["company_id"])
     return {"items": items, "total": total, "page": page, "page_size": size}
+
+
+async def _attach_outreach(db, items):
+    """One read for the page, no message contents or outbox maintenance."""
+    if not items:
+        return
+    if isinstance(db, aiosqlite.Connection):
+        async with db.execute("PRAGMA table_info(outbox)") as cursor:
+            columns = {row[1] for row in await cursor.fetchall()}
+        if not {"status", "sent_at", "prospect_id"} <= columns:
+            return
+    ids = [item["id"] for item in items]
+    placeholders = ",".join("?" for _ in ids)
+    async with db.execute(
+        f"""SELECT prospect_id,
+                   MAX(CASE WHEN status = 'sent' THEN 1 ELSE 0 END) AS sent,
+                   MAX(CASE WHEN status = 'sent' THEN sent_at END) AS last_sent,
+                   MAX(CASE WHEN status IN ('pending_review', 'approved') THEN 1 ELSE 0 END) AS draft
+            FROM outbox WHERE prospect_id IN ({placeholders}) GROUP BY prospect_id""", ids
+    ) as cursor:
+        history = {row["prospect_id"]: row for row in await cursor.fetchall()}
+    for item in items:
+        row = history.get(item["id"])
+        item["outreach_state"] = ("sent" if row and row["sent"] else
+                                  "draft" if row and row["draft"] else "none")
+        item["outreach_last_sent"] = row["last_sent"] if row else None
 
 
 async def _company_evidence(db, company_ids: set[str]) -> dict:

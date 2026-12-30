@@ -393,8 +393,18 @@ const SOURCE_LABELS = {
 };
 function sourceLabel(s) {
   if (!s) return '';
-  return escHtml(Object.prototype.hasOwnProperty.call(SOURCE_LABELS, s) ? SOURCE_LABELS[s]
-    : String(s).replace(/_/g, ' ').replace(/^./, c => c.toUpperCase()));
+  const raw = String(s);
+  if (raw.startsWith('discover:')) {
+    const prov = raw.slice('discover:'.length);
+    const label = Object.prototype.hasOwnProperty.call(SOURCE_LABELS, prov)
+      ? SOURCE_LABELS[prov]
+      : prov.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
+    return escHtml((window.sellbirdI18n?.lang || 'fr') === 'en'
+      ? `Web search (${label})`
+      : `Recherche web (${label})`);
+  }
+  return escHtml(Object.prototype.hasOwnProperty.call(SOURCE_LABELS, raw) ? SOURCE_LABELS[raw]
+    : raw.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase()));
 }
 
 const AGENT_ICONS = {scout: 'discover', writer: 'pen', sender: 'campaigns', handler: 'message',
@@ -704,14 +714,20 @@ function openPrivateImportFromToday() {
   window.sellbirdProspection.openImportWizard();
 }
 let _headerSendingPaused = false;
+let quietManualPause = false;
+const mailText = (fr, en) => window.sellbirdI18n?.lang === 'en' ? en : fr;
+function emptyManualPause(data) {
+  return data?.paused === 'paused from dashboard' && data.stats?.outbox_pending === 0 && data.stats?.outbox_approved === 0;
+}
 function updateHeaderSendingButton(paused) {
   _headerSendingPaused = !!paused;
   const btn = document.getElementById('btn-pause-sending');
   if (!btn) return;
   btn.hidden = currentTab === 'outbox';
   btn.textContent = uiText(_headerSendingPaused ? 'Sending paused · View' : 'Pause all sending');
-  btn.classList.toggle('btn-primary', _headerSendingPaused);
-  btn.classList.toggle('btn-secondary', !_headerSendingPaused);
+  if (_headerSendingPaused && quietManualPause) btn.textContent = mailText('Envois en pause', 'Sending paused');
+  btn.classList.toggle('btn-primary', _headerSendingPaused && !quietManualPause);
+  btn.classList.toggle('btn-secondary', !_headerSendingPaused || quietManualPause);
 }
 async function headerSendingToggle() {
   // Resume only in the Outbox, where the reason and owner check are visible.
@@ -747,6 +763,10 @@ function screenId(id) {
   return own(SCREEN_ALIASES, key) || 'today';
 }
 
+function isProspectionView(id) {
+  return ['directory', 'discover', 'signals'].includes(id);
+}
+
 function renderScreenNav(id) {
   const el = document.getElementById('screen-nav');
   if (!el) return;
@@ -758,8 +778,8 @@ function renderScreenNav(id) {
       escHtml(own(PARENT_NAMES, s.parent) || 'Back') + '</button>';
   }
   const views = Object.keys(SCREENS).filter(k => SCREENS[k].place === s.place && SCREENS[k].pill);
-  if (id === 'directory') {
-    // Unified Prospection facade already displays Sur ce PC / Catalogue partagé / Sources externes + Signaux.
+  if (isProspectionView(id)) {
+    // Unified Prospection facade displays Sur ce PC / Catalogue partagé / Sources externes + Signaux.
     el.innerHTML = '';
     return;
   }
@@ -783,10 +803,12 @@ function showTab(id, opts) {
   opts = opts || {};
   id = screenId(id);
   const changed = id !== currentTab;
+  const previousTab = currentTab;
   if (changed) _scrollAt[currentTab] = window.scrollY;
   currentTab = id;
   const s = SCREENS[id];
-  _lastScreen[s.place] = id;
+  // Signals is a detour. It must not take over the Prospection shortcut.
+  _lastScreen[s.place] = id === 'signals' ? 'directory' : id;
   if (id === 'companies') companyDrill = false;
   document.querySelectorAll('.section').forEach(x => x.classList.remove('active'));
   document.getElementById(id).classList.add('active');
@@ -801,15 +823,28 @@ function showTab(id, opts) {
   if (fromDrawer) closeNavDrawer(false);
   const inner = document.getElementById('inner');
   if (inner) inner.classList.toggle('is-card', CARD_SCREENS.includes(id));
+  const prospectionHead = document.getElementById('prospection-head');
+  const isProspectionFacade = isProspectionView(id);
+  if (prospectionHead) {
+    prospectionHead.hidden = !isProspectionFacade;
+    if (isProspectionFacade) window.sellbirdProspection?.syncScopeUI?.();
+  }
   renderScreenNav(id);
   // The tab's title follows the page (a stat page sets its own once it loads).
-  const pageHead = document.querySelector('#' + id + ' .section-head h1');
+  const pageHead = isProspectionFacade
+    ? document.querySelector('#prospection-head h1')
+    : document.querySelector('#' + id + ' .section-head h1');
   const pageName = pageHead ? pageHead.textContent.trim() : '';
   document.title = id === 'today' || !pageName ? 'Lodége Prospection' : uiText(pageName) + ' · Lodége Prospection';
   if (!opts.fromHash) {
     const frag = '#' + (id === 'person' && _personId ? 'person/' + encodeURIComponent(_personId)
                         : id === 'stat' ? 'stat/' + _statKey : id);
-    try { if (window.location.hash !== frag) history.pushState(null, '', frag); } catch { /* ignore */ }
+    try {
+      if (window.location.hash !== frag) {
+        const origin = id === 'signals' && changed && !opts.initial ? previousTab : null;
+        history.pushState(origin ? {signalsOrigin: origin} : null, '', frag);
+      }
+    } catch { /* ignore */ }
   }
   // After the first screen, a page change is a 150ms fade, never a slide.
   if (changed && !opts.initial) {
@@ -822,7 +857,9 @@ function showTab(id, opts) {
     window.scrollTo(0, _scrollAt[id]);
   } else if (changed && !opts.keepScroll) {
     window.scrollTo(0, 0);
-    const title = document.querySelector('#' + id + ' .section-head h1');
+    const title = isProspectionFacade
+      ? document.querySelector('#prospection-head h1')
+      : document.querySelector('#' + id + ' .section-head h1');
     if (title && opts.focus !== false) title.focus({preventScroll: true});
   }
   if (fromDrawer) {
@@ -836,6 +873,11 @@ function showTab(id, opts) {
 // Go to a screen by name. The rail passes a place ("prospection", "messages", etc.),
 // which opens the view that place was last on. Legacy aliases like "outbound"
 // always resolve directly via SCREEN_ALIASES (outbound -> outbox).
+function returnFromSignals() {
+  if (history.state?.signalsOrigin && history.length > 1) history.back();
+  else goBack('directory');
+}
+
 function goTab(id) {
   const key = String(id || '').toLowerCase();
   const place = ['prospection', 'messages', 'campaigns', 'numbers'].includes(key) ? key : null;
@@ -989,11 +1031,16 @@ function linkRow(tab, inner, label) {
 
 // What needs a decision. Unfinished setup has its own steps above Needs you.
 function needsItems(data) {
-  return ((data && data.items) || []).filter(i => i.key !== 'setup');
+  return ((data && data.items) || []).filter(i => i.key !== 'setup' &&
+    !(i.key === 'paused' && emptyManualPause(data))).map(i =>
+    i.key === 'paused' && data.paused === 'paused from dashboard'
+      ? {...i, detail: mailText('Les envois sont en pause. Vous pouvez annuler les messages en attente sans reprendre les envois.', 'You can cancel pending emails without resuming sending.'),
+         action: mailText('Gérer les envois', 'Manage emails')} : i);
 }
 
 // Badge numbers from /api/today: the dock and the pills read the same ones.
 function applyCounts(data) {
+  quietManualPause = emptyManualPause(data);
   const st = (data && data.stats) || {};
   navCount('nav-today', needsItems(data).filter(i => i.tone !== 'good').length);
   navCount('nav-outbox', st.outbox_pending || 0);
@@ -1410,14 +1457,21 @@ function sigRow(sig) {
         '<button class="btn btn-secondary btn-sm" onclick="setSignals([' + jsq(sig.code) +
           '],\'rejected\')">Skip</button>';
 
+  const costTitle = free && /included/i.test(sig.cost_note || '')
+    ? ' title="' + escHtml(window.sbT ? window.sbT('Inclus dans le coût de la recherche externe, sans frais par signal.', 'Included in the external search run, no extra per-signal fee.') : 'Included in the external search run, no extra per-signal fee.') + '"'
+    : '';
+  const statusChip = sig.status === 'rejected'
+    ? '<span class="badge t-idle">' + escHtml(window.sbT ? window.sbT('Désactivé', 'Turned off') : 'Turned off') + '</span>'
+    : badge(sig.status);
+
   return '<div class="sig-row ' + (sig.status === 'rejected' ? 'rejected' : '') + '">' +
     '<div class="sig-main">' +
       '<div class="sig-label">' + escHtml(sig.label || sig.code) +
         '<span class="sig-code">' + escHtml(sig.code) + '</span></div>' +
       '<div class="sig-desc">' + escHtml(sig.description) + '</div>' +
       '<div class="sig-meta">' +
-        '<span class="cost-chip ' + costCls + '">' + escHtml(sig.cost_note || 'cost unknown') + '</span>' +
-        floor + seen + badge(sig.status) +
+        '<span class="cost-chip ' + costCls + '"' + costTitle + '>' + escHtml(sig.cost_note || 'cost unknown') + '</span>' +
+        floor + seen + statusChip +
       '</div>' +
     '</div>' +
     '<div class="sig-decide">' + decide + '</div>' +
@@ -1604,12 +1658,31 @@ async function estimateDiscovery() {
 
   const cap = body.max_spend;
   const over = data.estimated_cost > cap;
+  const usedDefaults = Boolean(data.used_default_cities || data.used_default_industries);
+  const defaultParts = [];
+  if (data.used_default_cities) defaultParts.push(uiText('Cities'));
+  if (data.used_default_industries) defaultParts.push(uiText('Industries'));
+  const providerCalls = Number.isFinite(data.provider_calls) ? data.provider_calls : data.query_count;
+  const lang = window.sellbirdI18n?.lang || 'fr';
+  const comboLabel = lang === 'en'
+    ? data.query_count + ' quer' + (data.query_count === 1 ? 'y' : 'ies') +
+      ' (' + providerCalls + ' provider call' + (providerCalls === 1 ? '' : 's') + ')'
+    : data.query_count + ' combinaison' + (data.query_count > 1 ? 's' : '') +
+      ' (' + providerCalls + ' appel' + (providerCalls > 1 ? 's' : '') + ' fournisseur)';
+  const defaultsHint = usedDefaults
+    ? '<p class="form-hint" data-no-i18n style="margin-top:6px">' + escHtml(
+        lang === 'en'
+          ? 'Default ICP criteria from sellbird.yaml applied for: ' + defaultParts.join(', ') + '.'
+          : 'Critères ICP par défaut (sellbird.yaml) appliqués pour : ' + defaultParts.join(', ') + '.'
+      ) + '</p>'
+    : '';
   el.innerHTML = '<div class="estimate-box">' +
     '<div class="amount ' + (data.free ? 'free' : 'paid') + '">' +
       (data.free ? 'Free' : '$' + data.estimated_cost.toFixed(4)) + '</div>' +
     '<div class="muted" style="font-size:13px;margin-top:2px">' +
-      data.query_count + ' quer' + (data.query_count === 1 ? 'y' : 'ies') +
-      (data.free ? '' : ' &middot; cap is $' + cap.toFixed(2)) + '</div>' +
+      escHtml(comboLabel) +
+      (data.free ? '' : ' &middot; ' + (lang === 'en' ? 'cap is $' : 'plafond : $') + cap.toFixed(2)) + '</div>' +
+    defaultsHint +
     (over ? '<div class="test-result error" style="margin-top:12px">' +
       'Over your cap. Raise the cap or narrow the search.</div>' : '') +
     (data.people_site_limit ? '<p class="form-hint">' + uiText('Target job titles') +
@@ -2486,24 +2559,25 @@ function emailTag(p) {
 // When they can't be read, say so rather than hiding the card.
 function quotaCardHtml(data) {
   const provider = data && data.quota_provider;
-  if (!provider) return '';
+  if (!provider || data.quota_status === 'disabled' || provider === 'off') return '';
   const title = provider === 'codex' ? 'Codex (ChatGPT plan) Quota' : 'Claude Subscription Quota';
   let html = '<h2>' + escHtml(title) + '</h2>';
   if (!data.quota || !Object.keys(data.quota).length) {
     const why = provider === 'codex'
       ? "Quota unavailable: Lodége Prospection couldn't read your ChatGPT plan's limits (check codex login, the Codex CLI version, and network)."
       : "Quota unavailable: Lodége Prospection couldn't read your Claude subscription's limits (check claude login and network).";
-    return html + '<p class="muted">' + escHtml(why) + ' Until it can, budgets count Lodége Prospection\'s own calls.</p>';
+    return html + '<p class="muted"><span>' + escHtml(why) + '</span> <span>' + escHtml("Until it can, budgets count Lodége Prospection's own calls.") + '</span></p>';
   }
   const labels = {five_hour: '5-hour window', seven_day: 'Weekly', primary: 'Primary window',
                   secondary: 'Secondary window', limit_reached: 'Usage limit reached'};
   for (const [key, w] of Object.entries(data.quota)) {
     const pct = Math.min(100, Math.max(0, w.utilization || 0));
-    const color = pct >= 80 ? 'yellow' : 'green';
+    const color = pct >= 100 ? 'red' : (pct >= 80 ? 'yellow' : 'green');
+    const staleNote = w.stale ? ' · <span class="badge t-waiting">' + escHtml(uiText('Stale reading')) + '</span>' : '';
     const resets = w.resets_at ? '<span>Resets</span> ' + dateHtml(w.resets_at) : '';
     html += '<div class="progress-wrap">' +
       '<div class="progress-label">' +
-        '<span class="text">' + escHtml(labels[key] || key) + (resets ? ' &middot; ' + resets : '') + '</span>' +
+        '<span class="text">' + escHtml(labels[key] || key) + (resets ? ' &middot; ' + resets : '') + staleNote + '</span>' +
         '<span class="pct">' + pct.toFixed(0) + '%</span>' +
       '</div>' +
       '<div class="progress-bar"><div class="progress-fill ' + color + '" style="width:' + pct + '%"></div></div>' +
@@ -2625,6 +2699,7 @@ async function loadOutbox() {
   }
   if (_desk.i >= pending.length) _desk.i = Math.max(0, pending.length - 1);
   _desk.paused = !!data.paused;
+  quietManualPause = data.paused === 'paused from dashboard' && !pending.length && !data.pending_total && !data.approved?.length;
   updateHeaderSendingButton(_desk.paused);
   _desk.total = Math.max(pending.length, Number(data.pending_total) || 0);
   navCount('nav-outbox', _desk.total);
@@ -2637,7 +2712,11 @@ async function loadOutbox() {
 
   // The kill switch gets a banner only when it's actually on — a permanent
   // bar for a thing that isn't happening is just noise.
-  banner.innerHTML = sendingModeBanner(_sendingMode) + (data.paused
+  banner.innerHTML = sendingModeBanner(_sendingMode) + (data.paused === 'paused from dashboard'
+    ? '<p class="muted">' + (quietManualPause
+      ? mailText('Aucun envoi en attente. La pause reste active.', 'Nothing queued. Sending remains paused.')
+      : mailText('Pause active. Annulez les messages non souhaités avant de reprendre les envois.', 'Sending paused. Cancel unwanted emails before resuming.')) + '</p>'
+    : data.paused
     ? '<div class="banner bad">' + icon('alert') + '<div><b>Sending is paused</b>' +
         '<p>' + escHtml(data.paused) + '. Approved mail stays queued until you resume.</p></div></div>'
     : '');
@@ -2680,6 +2759,7 @@ async function loadOutbox() {
     table('Approved and scheduled', data.approved, [
       ['To', r => r.to_email], ['Step', r => r.step], ['Subject', r => verbatim(r.subject), false, true],
       ['Sends', r => r.status === 'sending' ? badge(r.status) : dateHtml(r.send_at), true, true],
+      ['', r => r.status === 'approved' ? '<button type="button" class="btn btn-secondary btn-sm" onclick="cancelQueuedMail(' + jsq(r.id) + ')">' + mailText('Annuler cet envoi', 'Cancel this email') + '</button>' : '', false, true],
     ], go('See the calendar', "goTab('calendar')")) +
     table('Recently sent', data.sent, [
       ['To', r => r.to_email], ['Step', r => r.step], ['Subject', r => verbatim(r.subject), false, true],
@@ -2905,7 +2985,7 @@ function renderDraft(it) {
     : '<button class="btn btn-primary btn-sm" onclick="outboxAct(' + jsq(it.id) + ',\'approve\')">Approve <kbd>A</kbd></button>' +
       '<button class="btn btn-sm" onclick="askAboutDraft(' + jsq(it.id) + ')">Ask ' + escHtml(agentName()) + ' to change it</button>' +
       '<button class="btn btn-sm" onclick="deskEdit(' + jsq(it.id) + ')">Edit <kbd>E</kbd></button>' +
-      '<button class="btn btn-ghost btn-sm" onclick="outboxAct(' + jsq(it.id) + ',\'reject\')">Skip <kbd>R</kbd></button>' +
+      '<button class="btn btn-ghost btn-sm" onclick="outboxAct(' + jsq(it.id) + ',\'reject\')">' + mailText('Annuler cet envoi', 'Cancel this email') + ' <kbd>R</kbd></button>' +
       onlyYou();
   return '<div class="draft' + (open ? ' open' : '') + '" data-id="' + escHtml(it.id) + '"><div class="draft-in">' +
     '<button type="button" class="draft-head" aria-expanded="' + open + '" aria-controls="dm-' + escHtml(it.id) + '" ' +
@@ -3053,7 +3133,18 @@ document.addEventListener('keydown', e => {
 
 // Approve or skip: the row folds away, the next draft opens, and the dock,
 // the tab count and the answer line change at the same moment.
+async function cancelQueuedMail(id) {
+  if (deskBusy()) return;
+  const result = await api('/api/outbox/' + encodeURIComponent(id) + '/reject', {method: 'POST'});
+  if (result?.success) showToast(mailText('Envoi annulé.', 'Email cancelled.'), 'success');
+  else showToast(mailText('Annulation non confirmée. Vérifiez le statut du message.', 'Cancellation not confirmed. Check the message status.'), 'error');
+  await loadOutbox();
+  const today = await api('/api/today');
+  if (today?.stats) applyCounts(today);
+}
+
 async function outboxAct(id, action) {
+  if (action === 'reject') return cancelQueuedMail(id);
   if (deskBusy()) return;
   const data = await api('/api/outbox/' + encodeURIComponent(id) + '/' + action, {method: 'POST'});
   if (!(data && data.success)) { showToast(failMsg(data, 'Action failed.'), 'error'); loadOutbox(); return; }
@@ -3094,7 +3185,7 @@ function outboxAnswer(pending) {
     : (isAiOff()
         ? 'No draft waiting for you. AI is disabled, so you can draft manually or import contacts.'
         : 'Nothing is waiting for you. ' + agentName() + ' adds drafts here as it writes them.');
-  setAnswer('outbox', pending ? toneBadge('warn', pending + ' waiting') : toneBadge('good', 'All approved'), body, 'Messages');
+  setAnswer('outbox', pending ? toneBadge('warn', pending + ' waiting') : toneBadge('idle', 'Nothing to approve'), body, 'Messages');
 }
 
 async function outboxApproveAll() {
@@ -3143,10 +3234,10 @@ function renderCompaniesPage(page) {
   const pages = Math.max(1, Math.ceil(data.length / COMPANIES_PER_PAGE));
   _companiesPage = Math.min(Math.max(0, page), pages - 1);
   const start = _companiesPage * COMPANIES_PER_PAGE;
-  let html = '<div class="table-card"><table class="nowrap"><thead><tr><th>Company</th>' +
-    '<th title="Company fit, 0-100: sector, decision maker, reachability, buying signal. Hover a score for why.">Fit</th>' +
-    '<th title="Hover a status for why the company was or wasn\'t contacted">Status</th>' +
-    '<th>Industry</th><th>Location</th><th class="num">Contacts</th><th>Added</th></tr></thead><tbody>';
+  let html = '<div class="table-card"><table class="nowrap companies-table"><thead><tr><th class="col-company">Company</th>' +
+    '<th class="col-fit" title="Relevance score (0–100), based on sector, decision maker, reachability and buying signal — not a reply probability.">Fit</th>' +
+    '<th class="col-status" title="Hover a status for why the company was or wasn\'t contacted">Status</th>' +
+    '<th class="col-industry">Industry</th><th class="col-location">Location</th><th class="num col-contacts">Contacts</th><th class="col-added">Added</th></tr></thead><tbody>';
   data.slice(start, start + COMPANIES_PER_PAGE).forEach((c, j) => {
     const i = start + j;
     const website = c.website || (c.domain ? 'https://' + c.domain : '');
@@ -3154,17 +3245,20 @@ function renderCompaniesPage(page) {
       ? '<a href="' + safeHref(website) + '" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">' +
         escHtml(c.domain || website.replace(/^https?:\/\//i, '')) + '</a>'
       : escHtml(c.domain);
+    const regLabel = (c.register_status === 'Not contacted' && (window.sellbirdI18n?.lang || 'fr') !== 'en')
+      ? 'Non contactée'
+      : (c.register_status || '');
     html += '<tr class="rowlink">' +
-      '<td><div class="cell-stack"><span class="cell-main"><a class="rowmain" href="#companies" onclick="showCompanyContacts(' + i +
+      '<td class="col-company"><div class="cell-stack"><span class="cell-main"><a class="rowmain" href="#companies" onclick="showCompanyContacts(' + i +
         ');return false">' + (verbatim(c.name || c.domain) || 'Unnamed') + '</a></span>' +
         '<span class="cell-sub">' + domain + '</span></div></td>' +
-      '<td title="' + escHtml((c.fit_reasons || []).join(' · ')) + '">' +
+      '<td class="col-fit" title="' + escHtml(((c.fit_reasons || []).join(' · ')) + ((window.sellbirdI18n?.lang || 'fr') === 'en' ? ' (relevance score, not reply probability)' : ' (indice de pertinence, pas une probabilité de réponse)')) + '">' +
         (typeof c.fit === 'number' ? meterHtml(c.fit) : '') + '</td>' +
-      '<td title="' + escHtml(c.register_why || '') + '">' + escHtml(c.register_status || '') + '</td>' +
-      '<td>' + (c.industry ? '<span class="tag" data-no-i18n>' + escHtml(c.industry) + '</span>' : '') + '</td>' +
-      '<td data-no-i18n>' + escHtml(c.location) + '</td>' +
-      '<td class="num">' + (c.contact_count || 0) + '</td>' +
-      '<td class="muted">' + relTime(c.created_at) + '</td></tr>';
+      '<td class="col-status" title="' + escHtml(c.register_why || '') + '">' + escHtml(regLabel) + '</td>' +
+      '<td class="col-industry">' + (c.industry ? '<span class="tag" data-no-i18n title="' + escHtml(c.industry) + '">' + escHtml(c.industry) + '</span>' : '') + '</td>' +
+      '<td class="col-location" data-no-i18n title="' + escHtml(c.location || '') + '">' + escHtml(c.location) + '</td>' +
+      '<td class="num col-contacts">' + (c.contact_count || 0) + '</td>' +
+      '<td class="muted col-added">' + relTime(c.created_at) + '</td></tr>';
   });
   const pager = pages > 1
     ? ' &nbsp; <button class="btn btn-ghost btn-sm" ' + (_companiesPage === 0 ? 'disabled ' : '') +
@@ -3204,7 +3298,7 @@ function companyInfoCard(company, profile) {
   const shown = new Set(['DECISION_MAKER_TITLE', 'CONTACT_FOUND', 'CONTACT_FORM_URL', 'HIRING_ROLE', 'FOUND_IN_SERP', 'TECH_STACK']);
   const other = Object.values(latest).filter(o => !shown.has(o.signal_code));
   let html = '<div class="card" style="margin-bottom:16px"><div class="card-head"><h3 data-no-i18n>' + escHtml(c.name || c.domain) + '</h3>' +
-    '<span class="meta">' + (typeof company.fit === 'number' ? 'Fit ' + company.fit + ' / 100' : '') + '</span></div>' +
+    '<span class="meta">' + (typeof company.fit === 'number' ? '<span data-no-i18n title="' + escHtml(window.sbT ? window.sbT('Indice de pertinence, pas une probabilité de réponse.', 'Relevance score, not a reply probability.') : 'Relevance score, not a reply probability.') + '">' + escHtml(window.sbT ? window.sbT('Pertinence ', 'Fit ') : 'Fit ') + company.fit + ' / 100</span>' : '') + '</span></div>' +
     '<table><tbody>' +
     row('Website', link(website, c.domain || website)) +
     row('Sector', escHtml(c.industry)) +
@@ -3218,7 +3312,7 @@ function companyInfoCard(company, profile) {
     row('Tech on website', escHtml(by('TECH_STACK').map(o => o.value_text).slice(0, 1).join(''))) +
     row('Other signals', other.slice(0, 8).map(o => escHtml(o.label) + ': ' +
       escHtml(o.value_text || String(o.value_num))).join('<br>')) +
-    row('Found via', c.source_url ? link(c.source_url, 'search result') + ' · ' + escHtml(c.source || '') : escHtml(c.source || '')) +
+    row('Found via', c.source_url ? link(c.source_url, 'search result') + ' · ' + sourceLabel(c.source || '') : sourceLabel(c.source || '')) +
     row('First found', escHtml((c.created_at || '').slice(0, 10))) +
     '</tbody></table></div>';
   return html;
@@ -3297,7 +3391,56 @@ function sourceName(key) {
 let _contactFilters = new URLSearchParams();
 let _contactPage = 1, _contactTotal = 0, _contactSize = 25, _contactRequest = 0;
 let _contactExporting = false;
+let _hideConfirmedContacted = false;
+
 const selectedContacts = new Set();
+
+function toggleHideContacted(checked) {
+  _hideConfirmedContacted = Boolean(checked);
+  renderContacts();
+}
+
+function classifyPrivateOutreach(p) {
+  const tr = (fr, en) => (window.sbT ? window.sbT(fr, en) : fr);
+  if (p?.outreach_state === 'sent') {
+    const rawDate = p.outreach_last_sent;
+    let dateTxt = tr('date non renseignée', 'date not provided');
+    if (rawDate) {
+      const d = new Date(rawDate);
+      if (!Number.isNaN(d.getTime())) dateTxt = d.toLocaleDateString(window.sellbirdI18n?.locale || 'fr-FR');
+    }
+    return {
+      confirmed: true,
+      tone: 'is-sent',
+      label: tr(`Déjà contacté · ${dateTxt}`, `Already contacted · ${dateTxt}`),
+    };
+  }
+  if (p?.outreach_state === 'draft') {
+    return {
+      confirmed: false,
+      tone: 'is-draft',
+      label: tr('Dans mes contacts · Brouillon / en attente (non envoyé)', 'In my contacts · Draft / waiting (not sent)'),
+    };
+  }
+  if (p?.outreach_state !== 'none') {
+    return {
+      confirmed: false,
+      tone: 'is-unknown',
+      label: tr('Dans mes contacts · Historique inconnu', 'In my contacts · History unknown'),
+    };
+  }
+  return {
+    confirmed: false,
+    tone: 'is-clean',
+    label: tr('Dans mes contacts · Aucun envoi attesté', 'In my contacts · No confirmed send'),
+  };
+}
+
+function visibleContactsWithIndex() {
+  return _prospects
+    .map((p, origIdx) => ({ p, origIdx, outreach: classifyPrivateOutreach(p) }))
+    .filter(entry => !_hideConfirmedContacted || !entry.outreach.confirmed);
+}
 
 function applyContactSearch(event) {
   event?.preventDefault();
@@ -3307,6 +3450,9 @@ function applyContactSearch(event) {
 
 function resetContactSearch() {
   document.getElementById('contact-search-form').reset();
+  const hc = document.getElementById('contact-hide-contacted');
+  if (hc) hc.checked = false;
+  _hideConfirmedContacted = false;
   applyContactSearch();
 }
 
@@ -3323,7 +3469,10 @@ async function loadProspects() {
   const request = ++_contactRequest;
   const params = new URLSearchParams(_contactFilters);
   params.set('page', _contactPage);
-  const [data, pipe] = await Promise.all([api('/api/contact-search?' + params), api('/api/pipeline')]);
+  const [data, pipe] = await Promise.all([
+    api('/api/contact-search?' + params),
+    api('/api/pipeline'),
+  ]);
   if (request !== _contactRequest) return;
   if (pipe && !pipe.error) _pipeline = pipe;
   if (!data || !Array.isArray(data.items)) {
@@ -3343,12 +3492,21 @@ async function loadProspects() {
 }
 
 function refreshContactSelection() {
-  const picked = _prospects.filter(p => selectedContacts.has(p.id)).length;
+  const vis = visibleContactsWithIndex();
+  const picked = vis.filter(e => selectedContacts.has(e.p.id)).length;
+  const hiddenPicked = Math.max(0, selectedContacts.size - picked);
   const pageBox = document.getElementById('contact-select-page');
-  pageBox.disabled = !_prospects.length;
-  pageBox.checked = _prospects.length > 0 && picked === _prospects.length;
-  pageBox.indeterminate = picked > 0 && picked < _prospects.length;
+  pageBox.disabled = !vis.length;
+  pageBox.checked = vis.length > 0 && picked === vis.length;
+  pageBox.indeterminate = picked > 0 && picked < vis.length;
   document.getElementById('contact-selected').textContent = selectedContacts.size;
+  const hiddenNote = document.getElementById('contact-hidden-note');
+  if (hiddenNote) {
+    const tr = (fr, en) => (window.sbT ? window.sbT(fr, en) : fr);
+    hiddenNote.textContent = (_hideConfirmedContacted && hiddenPicked > 0)
+      ? ` · ${tr(`${hiddenPicked} masqué(s) (préservé(s))`, `${hiddenPicked} hidden (preserved)`)}`
+      : '';
+  }
   document.getElementById('contact-clear-selection').disabled = !selectedContacts.size;
   const exportBtn = document.getElementById('contact-export-selection');
   if (exportBtn) exportBtn.disabled = true;
@@ -3367,7 +3525,7 @@ function selectContact(id, checkbox) {
 }
 
 function selectContactPage(checked) {
-  const ids = _prospects.map(p => p.id);
+  const ids = visibleContactsWithIndex().map(e => e.p.id);
   if (checked && new Set([...selectedContacts, ...ids]).size > 200) {
     showToast('Select up to 200 contacts for an export.', 'error');
     refreshContactSelection();
@@ -3410,10 +3568,20 @@ function renderContacts() {
   document.getElementById('contact-last').textContent = last;
   document.getElementById('contact-prev').disabled = _contactPage <= 1;
   document.getElementById('contact-next').disabled = _contactPage >= last;
-  rowsEl.innerHTML = _prospects.length ? '<div class="w">' + _prospects.map(contactRow).join('') + '</div>'
-    : '<div class="w">' + emptyState(icon('discover'), 'No matches', 'No saved contacts match these filters.',
+  const vis = visibleContactsWithIndex();
+  if (!_prospects.length) {
+    rowsEl.innerHTML = '<div class="w">' + emptyState(icon('discover'), 'No matches', 'No saved contacts match these filters.',
       '<button type="button" class="btn btn-secondary btn-sm" onclick="resetContactSearch()">Reset filters</button>'
       + '<button type="button" class="btn btn-ghost btn-sm" onclick="openPrivateImportFromToday()">Import a list</button>') + '</div>';
+  } else if (!vis.length) {
+    const tr = (fr, en) => (window.sbT ? window.sbT(fr, en) : fr);
+    rowsEl.innerHTML = '<div class="w">' + emptyState(icon('discover'),
+      tr('Tous les contacts de cette page sont masqués', 'All contacts on this page are hidden'),
+      tr('Les contacts déjà sollicités sont masqués localement sur cette page.', 'Confirmed contacted rows are hidden locally on this page.'),
+      `<button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('contact-hide-contacted').checked=false;toggleHideContacted(false)">${escHtml(tr('Afficher toute la page', 'Show full page'))}</button>`) + '</div>';
+  } else {
+    rowsEl.innerHTML = '<div class="w">' + vis.map(e => contactRow(e.p, e.origIdx, e.outreach)).join('') + '</div>';
+  }
   refreshContactSelection();
 }
 
@@ -3465,12 +3633,13 @@ async function markMeeting(i) {
 }
 
 // One person as a row: who they are, where they stand, what you can do.
-function contactRow(p, i) {
+function contactRow(p, i, outreachInfo = null) {
   const fullName = [p.first_name, p.last_name].filter(Boolean).join(' ') || p.email || 'Unnamed';
   const company = p.company_name || p.company;
   const source = safeHref(p.source_url);
   const evidence = p.company_evidence;
   const evidenceUrl = evidence && safeHref(evidence.evidence_url);
+  const outreach = outreachInfo || classifyPrivateOutreach(p);
   const optOut = p.status === 'opted_out' || p.opt_out_undone || _optOut.id === p.id
     ? '<button class="btn btn-ghost btn-sm" onclick="toggleOptOut(' + i + ')" ' +
       'aria-expanded="' + (_optOut.id === p.id) + '" title="What made Lodége Prospection stop emailing them">' +
@@ -3502,15 +3671,238 @@ function contactRow(p, i) {
       observation + (p.next_step ? '<p class="s"><span>Next step</span> · ' + verbatim(p.next_step) + '</p>' : '') + '</div>' +
     '<div class="contact-status"><div class="contact-tags">' +
       '<span class="tag ' + (STAGE_TONES[stageOf(p)] || '') + '" title="Stage">' + escHtml(stageNames()[stageOf(p)]) + '</span>' +
-      badge(p.status) + '</div><div class="row-acts">' + optOut +
+      ((p.status === 'new' && stageOf(p) === 'new') ? '' : badge(p.status)) +
+      '<span class="contact-outreach-badge ' + escHtml(outreach.tone) + '" data-no-i18n>' + escHtml(outreach.label) + '</span>' +
+      '</div><div class="row-acts">' + optOut +
       (p.status === 'opted_out' ? '' :
         '<select class="form-input stage-move" aria-label="Move to" onchange="setStage(' + i + ',this.value)">' +
         '<option value="">Move to</option>' + Object.keys(stageNames()).filter(k => k !== stageOf(p)).map(k =>
           '<option value="' + k + '">' + escHtml(stageNames()[k]) + '</option>').join('') + '</select>') +
+      '<button class="btn btn-secondary btn-sm" type="button" data-no-i18n onclick="openContactDraftDialog(' + i + ',this)">' +
+        escHtml(window.sbT ? window.sbT('Préparer un brouillon', 'Prepare draft') : 'Préparer un brouillon') + '</button>' +
       '<button class="btn btn-ghost btn-sm" onclick="fbProspect(' + i + ')" ' +
       'title="Tell Lodége Prospection something before it writes to this person">Feedback</button></div></div>' +
     '</article>' + (_optOut.id === p.id ? '<div class="row-detail">' + optOutPanel(p) + '</div>' : '');
 }
+
+// ── Private Contact Draft Dialog (Mission 11 — deterministic non-AI template, zero auto-send) ──
+let _contactDraft = { prospect: null, triggerEl: null, busy: false, touched: false, outreach: null };
+
+function buildContactDraftTemplate(p, objective) {
+  const tr = (fr, en) => (window.sbT ? window.sbT(fr, en) : fr);
+  const fullName = [p?.first_name, p?.last_name].filter(Boolean).join(' ').trim();
+  const company = (p?.company_name || p?.company || '').trim();
+  const greeting = fullName
+    ? tr(`Bonjour ${fullName},`, `Hello ${fullName},`)
+    : tr('Bonjour,', 'Hello,');
+  if (objective === 'application') {
+    const subj = company
+      ? tr(`Candidature spontanée — ${company}`, `Speculative application — ${company}`)
+      : tr('Candidature spontanée', 'Speculative application');
+    const body = [
+      greeting,
+      '',
+      company
+        ? tr(
+          `Je vous contacte afin de vous présenter ma candidature pour rejoindre ${company}.`,
+          `I am reaching out to share my application to join ${company}.`
+        )
+        : tr(
+          'Je vous contacte afin de vous présenter ma candidature spontanée.',
+          'I am reaching out to share my speculative application.'
+        ),
+      tr(
+        'Je serais ravi d’échanger avec vous si une opportunité correspond à mon profil.',
+        'I would be glad to speak with you if an opportunity matches my background.'
+      ),
+      '',
+      tr('Cordialement,', 'Best regards,'),
+    ].join('\n');
+    return { subject: subj, body };
+  }
+  const subj = company
+    ? tr(`Prise de contact — ${company}`, `Introduction — ${company}`)
+    : tr('Prise de contact', 'Introduction');
+  const body = [
+    greeting,
+    '',
+    company
+      ? tr(
+        `Je me permets de vous écrire au sujet de vos activités chez ${company}.`,
+        `I am writing to connect regarding your activities at ${company}.`
+      )
+      : tr(
+        'Je me permets de vous écrire pour une première prise de contact.',
+        'I am writing to make a brief introduction.'
+      ),
+    tr(
+      'Seriez-vous disponible pour un bref échange selon vos disponibilités ?',
+      'Would you be available for a short conversation at your convenience?'
+    ),
+    '',
+    tr('Cordialement,', 'Best regards,'),
+  ].join('\n');
+  return { subject: subj, body };
+}
+
+function renderContactDraftMeta() {
+  const dlg = document.getElementById('contact-draft-dialog');
+  const p = _contactDraft.prospect;
+  if (!dlg || !p) return;
+  const tr = (fr, en) => (window.sbT ? window.sbT(fr, en) : fr);
+  const fullName = [p.first_name, p.last_name].filter(Boolean).join(' ').trim() || tr('Contact sans nom', 'Unnamed contact');
+  const company = (p.company_name || p.company || '').trim();
+  const email = (p.email || '').trim();
+  const contactBox = document.getElementById('contact-draft-contact');
+  if (contactBox) {
+    contactBox.innerHTML = `<strong data-no-i18n>${escHtml(fullName)}</strong>`
+      + (company ? `<div data-no-i18n>${escHtml(company)}${p.title ? ' · ' + escHtml(p.title) : ''}</div>` : (p.title ? `<div data-no-i18n>${escHtml(p.title)}</div>` : ''))
+      + `<div>${email ? `<span data-no-i18n>${escHtml(email)}</span>` : `<span>${escHtml(tr('Adresse e-mail absente', 'Email address missing'))}</span>`}</div>`;
+  }
+  const warnBox = document.getElementById('contact-draft-warnings');
+  const warnings = [];
+  if (!email) {
+    warnings.push(tr(
+      'Attention : aucune adresse e-mail n’est renseignée pour ce contact. Le brouillon restera enregistré localement sans destinataire.',
+      'Warning: no email address is set for this contact. The draft will be saved locally without a recipient.'
+    ));
+  }
+  const outreach = _contactDraft.outreach || classifyPrivateOutreach(p);
+  if (outreach.confirmed) {
+    warnings.push(tr(
+      `Attention : ce contact apparaît comme déjà sollicité (${outreach.label}).`,
+      `Warning: this contact appears as already contacted (${outreach.label}).`
+    ));
+  }
+  if (warnBox) {
+    if (warnings.length) {
+      warnBox.hidden = false;
+      warnBox.innerHTML = warnings.map(w => `<div>${escHtml(w)}</div>`).join('');
+    } else {
+      warnBox.hidden = true;
+      warnBox.replaceChildren();
+    }
+  }
+  const btn = document.getElementById('contact-draft-confirm');
+  if (btn) btn.disabled = _contactDraft.busy;
+}
+
+function openContactDraftDialog(i, triggerEl = null) {
+  const p = _prospects[i];
+  const dlg = document.getElementById('contact-draft-dialog');
+  if (!p || !dlg) return;
+  _contactDraft = {
+    prospect: p,
+    triggerEl: triggerEl || document.activeElement,
+    busy: false,
+    touched: false,
+    outreach: classifyPrivateOutreach(p),
+  };
+  const objSel = document.getElementById('contact-draft-objective');
+  const subjEl = document.getElementById('contact-draft-subject');
+  const bodyEl = document.getElementById('contact-draft-body');
+  const statusEl = document.getElementById('contact-draft-status');
+  if (objSel) objSel.value = 'commercial';
+  const tpl = buildContactDraftTemplate(p, 'commercial');
+  if (subjEl) subjEl.value = tpl.subject;
+  if (bodyEl) bodyEl.value = tpl.body;
+  if (statusEl) { statusEl.hidden = true; statusEl.className = 'sc-banner'; statusEl.textContent = ''; }
+  renderContactDraftMeta();
+  if (!dlg.open) dlg.showModal();
+  if (subjEl) subjEl.focus();
+}
+
+function bindContactDraftDialog() {
+  const dlg = document.getElementById('contact-draft-dialog');
+  if (!dlg || dlg.dataset.bound === '1') return;
+  dlg.dataset.bound = '1';
+  const objSel = document.getElementById('contact-draft-objective');
+  const subjEl = document.getElementById('contact-draft-subject');
+  const bodyEl = document.getElementById('contact-draft-body');
+  const confirmBtn = document.getElementById('contact-draft-confirm');
+  const statusEl = document.getElementById('contact-draft-status');
+  const markTouched = () => { _contactDraft.touched = true; };
+  if (subjEl) subjEl.addEventListener('input', markTouched);
+  if (bodyEl) bodyEl.addEventListener('input', markTouched);
+  if (objSel) {
+    objSel.addEventListener('change', () => {
+      if (!_contactDraft.prospect) return;
+      const tpl = buildContactDraftTemplate(_contactDraft.prospect, objSel.value || 'commercial');
+      if (subjEl) subjEl.value = tpl.subject;
+      if (bodyEl) bodyEl.value = tpl.body;
+      _contactDraft.touched = false;
+    });
+  }
+  dlg.querySelectorAll('[data-contact-draft-close]').forEach(btn => {
+    btn.addEventListener('click', () => { if (!_contactDraft.busy) dlg.close(); });
+  });
+  dlg.addEventListener('cancel', ev => { if (_contactDraft.busy) ev.preventDefault(); });
+  dlg.addEventListener('close', () => {
+    if (!_contactDraft.busy) {
+      const el = _contactDraft.triggerEl;
+      _contactDraft.prospect = null;
+      _contactDraft.triggerEl = null;
+      if (el && el.isConnected && typeof el.focus === 'function') {
+        setTimeout(() => { if (el.isConnected && !dlg.open) el.focus({ preventScroll: true }); }, 0);
+      }
+    }
+  });
+  if (confirmBtn) {
+    confirmBtn.addEventListener('click', async () => {
+      if (_contactDraft.busy || !_contactDraft.prospect) return;
+      const tr = (fr, en) => (window.sbT ? window.sbT(fr, en) : fr);
+      const subject = (subjEl?.value || '').trim();
+      const body = (bodyEl?.value || '').trim();
+      const objective = (objSel?.value || 'commercial');
+      if (!subject || !body) {
+        if (statusEl) {
+          statusEl.hidden = false;
+          statusEl.className = 'sc-banner warn';
+          statusEl.textContent = tr('L’objet et le message sont tous les deux requis.', 'Subject and message are both required.');
+        }
+        return;
+      }
+      _contactDraft.busy = true;
+      confirmBtn.disabled = true;
+      if (statusEl) { statusEl.hidden = true; statusEl.textContent = ''; }
+      try {
+        const res = await authFetch('/api/prospects/' + encodeURIComponent(_contactDraft.prospect.id) + '/draft', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ confirm: true, objective, subject, body }),
+        });
+        let data = null;
+        try { data = await res.json(); } catch (_) { data = null; }
+        if (!res.ok || !data || !data.success) {
+          if (statusEl) {
+            statusEl.hidden = false;
+            statusEl.className = 'sc-banner bad';
+            statusEl.textContent = (data && data.message) || tr('Impossible d’enregistrer le brouillon.', 'Could not save draft.');
+          }
+          _contactDraft.busy = false;
+          confirmBtn.disabled = false;
+          return;
+        }
+        _contactDraft.busy = false;
+        confirmBtn.disabled = false;
+        dlg.close();
+        showToast(tr('Brouillon privé enregistré (non envoyé).', 'Private draft saved (not sent).'), 'success');
+        loadProspects();
+      } catch (err) {
+        if (statusEl) {
+          statusEl.hidden = false;
+          statusEl.className = 'sc-banner bad';
+          statusEl.textContent = tr('Erreur réseau : brouillon non enregistré.', 'Network error: draft not saved.');
+        }
+        _contactDraft.busy = false;
+        confirmBtn.disabled = false;
+      }
+    });
+  }
+}
+
+document.addEventListener('DOMContentLoaded', bindContactDraftDialog);
+if (document.readyState !== 'loading') bindContactDraftDialog();
 
 // Why someone is opted out, and undoing it. Sellbird never moves anyone off
 // "opted out" on its own, so a mistaken one (a bare "stop" that meant
@@ -3701,6 +4093,12 @@ function campaignProgress(c) {
 }
 
 async function loadCampaigns() {
+  // Check if user is returning from Inboxes/Outbox to resume a blocked draft
+  const retId = window.sellbirdCampaignWorkbench?.consumeReturnDraftId?.();
+  if (retId && !window.sellbirdCampaignWorkbench.isOpen()) {
+    window.sellbirdCampaignWorkbench.openDraft(retId);
+    return;
+  }
   const el = document.getElementById('campaigns-list');
   const data = await api('/api/campaigns');
   if (!data) { el.innerHTML = offlineState(); return; }
@@ -3717,9 +4115,14 @@ async function loadCampaigns() {
   const pipe = await api('/api/pipeline');
   if (pipe && !pipe.error) _pipeline = pipe;
   const len = (_pipeline && _pipeline.sequence_length) || 3;
-  let html = '<p class="ask" style="margin:0 0 16px">New sequences are <b>' + len + ' email' + (len === 1 ? '' : 's') +
-    '</b> long. There is no fixed limit: set <code>writer.sequence_length</code> in sellbird.yaml, or ask your coding agent. ' +
-    'Follow-ups to a person stop on a reply, a booked meeting or an opt-out.</p>';
+  const langCamp = window.sellbirdI18n?.lang || 'fr';
+  let html = '<p class="ask" data-no-i18n style="margin:0 0 16px">' + (langCamp === 'en'
+    ? 'New sequences are <b>' + len + ' email' + (len === 1 ? '' : 's') +
+      '</b> long. There is no fixed limit: set <code>writer.sequence_length</code> in sellbird.yaml, or ask your agent. ' +
+      'Follow-ups to a person stop on a reply, a booked meeting or an opt-out.'
+    : 'Les nouvelles séquences comportent <b>' + len + ' e-mail' + (len > 1 ? 's' : '') +
+      '</b>. Il n’y a pas de limite fixe : ajustez ce réglage dans la configuration ou demandez à votre agent. ' +
+      'Les relances s’arrêtent automatiquement dès qu’une personne répond, réserve un rendez-vous ou se désinscrit.') + '</p>';
   data.forEach((c, i) => {
     let stepsHtml = '';
     (c.sequence || []).forEach((step, s) => {
@@ -3761,11 +4164,35 @@ async function loadCampaigns() {
         (sendBtns ? '<div class="step-actions">' + sendBtns + '</div>' : '') +
         '</div></div>';
     });
-    const pc = (c.prospect_ids || []).length;
+    const pc = (c.prospect_ids || []).length || c.workbench_recipient_count || 0;
+    const ds = c.display_state || c.status || 'draft';
+    const langNow = window.sellbirdI18n?.lang || 'fr';
+    const stateMap = {
+      draft: ['idle', langNow === 'en' ? 'Draft · No automatic sending' : 'Brouillon · Aucun envoi automatique'],
+      pending_review: ['warn', langNow === 'en' ? 'Awaiting review' : 'En attente de validation'],
+      scheduled: ['ok', langNow === 'en' ? 'Scheduled' : 'Planifié'],
+      queued: ['ok', langNow === 'en' ? 'Queued' : 'En file d’envoi'],
+      sent: ['ok', langNow === 'en' ? 'Sent' : 'Envoyé'],
+      failed: ['bad', langNow === 'en' ? 'Failed' : 'Échec'],
+    };
+    const sb = stateMap[ds];
+    const editBtn = c.status === 'draft'
+      ? ' <button type="button" class="btn btn-primary btn-sm" onclick="window.sellbirdCampaignWorkbench && window.sellbirdCampaignWorkbench.openDraft(' + jsq(c.id) + ')">' +
+        (langNow === 'en' ? 'Open / edit draft' : 'Ouvrir / modifier le brouillon') + '</button>'
+      : (c.is_workbench_draft || (c.outbox_counts && c.outbox_counts.total > 0)
+        ? ' <button type="button" class="btn btn-secondary btn-sm" onclick="window.sellbirdCampaignWorkbench && window.sellbirdCampaignWorkbench.openDraft(' + jsq(c.id) + ')">' +
+          (langNow === 'en' ? 'View status' : 'Voir le suivi') + '</button>'
+        : '');
     html += '<div class="campaign-card"><div class="campaign-top">' +
       '<div class="campaign-title"><h3>' + (verbatim(c.name) || 'Untitled Campaign') + '</h3>' +
-        '<button class="btn btn-ghost btn-sm" onclick="fbCampaign(' + i + ')">Feedback</button></div>' +
-      '<div class="meta">' + badge(c.status) + '<span>' + pc + ' prospect' + (pc !== 1 ? 's' : '') + '</span>' +
+        '<div style="display:flex;gap:6px;align-items:center">' + editBtn +
+        '<button class="btn btn-ghost btn-sm" onclick="fbCampaign(' + i + ')">Feedback</button></div></div>' +
+      '<div class="meta">' +
+        (sb ? toneBadge(sb[0], sb[1]) : badge(c.status)) +
+        (_headerSendingPaused && c.status === 'active'
+          ? ' ' + toneBadge('warn', langNow === 'en' ? 'Sending paused' : 'Envoi en pause')
+          : '') +
+        '<span>' + pc + ' prospect' + (pc !== 1 ? 's' : '') + '</span>' +
         '<span>' + (c.sequence || []).length + ' emails</span><span>Created ' + relTime(c.created_at) + '</span></div>' +
       campaignProgress(c) + '</div>' +
       '<div class="sequence">' +
@@ -4997,14 +5424,29 @@ async function loadLeads() {
     l.answer_status !== 'sent' && l.answer_status !== 'rejected' && l.answer_status !== 'cancelled';
   const open = leads.filter(waiting), rest = leads.filter(l => !waiting(l));
   const drafted = open.filter(l => l.answer_status === 'pending_review').length;
-  setAnswer('leads', open.length ? toneBadge('warn', open.length + ' waiting') : toneBadge('good', 'All answered'),
-    open.length
-      ? plural(open.length, 'person is', 'people are') + ' waiting for an answer.' +
-        (drafted && !isAiOff() ? ' ' + agentWho() + ' drafted ' + plural(drafted, 'answer', 'answers') + '; each waits for your OK.' : '')
-      : (isAiOff()
-          ? 'Nobody is waiting for an answer. Leads you add manually show up here.'
-          : 'Nobody is waiting for an answer. A form fill or a lead your agent adds shows up here.'),
-    'Messages');
+  const langLeads = window.sellbirdI18n?.lang || 'fr';
+  const leadsBadge = open.length
+    ? toneBadge('warn', open.length + ' waiting')
+    : (!d.inbox_configured
+        ? toneBadge('wait', langLeads === 'en' ? 'Inbox not configured' : 'Boîte non configurée')
+        : (!d.last_form_lead && !leads.length
+            ? toneBadge('idle', langLeads === 'en' ? 'No verified check yet' : 'Aucune lecture vérifiée')
+            : toneBadge('good', 'All answered')));
+  const leadsSummary = open.length
+    ? plural(open.length, 'person is', 'people are') + ' waiting for an answer.' +
+      (drafted && !isAiOff() ? ' ' + agentWho() + ' drafted ' + plural(drafted, 'answer', 'answers') + '; each waits for your OK.' : '')
+    : (!d.inbox_configured
+        ? (langLeads === 'en'
+            ? 'No mailbox is configured yet, so incoming form submissions cannot be checked automatically.'
+            : 'Aucune boîte mail n’est configurée : la réception automatique des formulaires n’est pas encore active.')
+        : (!d.last_form_lead && !leads.length
+            ? (langLeads === 'en'
+                ? 'No lead has been confirmed by inbox monitoring yet. Add a lead manually or send a test form submission.'
+                : 'Aucune lecture entrante n’a encore été confirmée. Ajoutez un prospect manuellement ou envoyez un formulaire de test.')
+            : (isAiOff()
+                ? 'Nobody is waiting for an answer. Leads you add manually show up here.'
+                : 'Nobody is waiting for an answer. A form fill or a lead your agent adds shows up here.')));
+  setAnswer('leads', leadsBadge, leadsSummary, 'Messages');
   const file = escHtml(d.config_file || 'sellbird.yaml');
   const setup = inboundStepsHtml(d, file);
   const ready = !!(d.reads_inbox && d.inbox_configured && d.last_form_lead);
@@ -5392,12 +5834,13 @@ function textWho(t) {
 
 function textingBanner(d) {
   if (!d.enabled) return '<div class="banner mode-banner">' + icon('alert') + '<div><b>Texting is off</b>' +
-    '<p>Turn it on with <code>texting: {enabled: true}</code> in ' + escHtml(d.config_file || 'sellbird.yaml') +
-    ', after connecting Twilio. Drafts can still be written and approved; nothing sends while it is off.</p></div>' +
-    '<button class="btn btn-secondary btn-sm" onclick="goTab(\'texting\')">Set up texting</button></div>';
+    '<p>Connect Twilio in Settings to enable SMS. Drafts can still be written and approved; nothing sends while it is off.</p></div>' +
+    '<div class="btn-group"><button class="btn btn-primary btn-sm" onclick="goTab(\'texting\')">Set up texting</button>' +
+    '<button class="btn btn-secondary btn-sm" onclick="goFix(\'settings\',\'settings-keys-group\')">Open Settings</button></div></div>';
   if (!d.connected) return '<div class="banner wait mode-banner">' + icon('alert') + '<div><b>Twilio is not connected</b>' +
     '<p>' + escHtml(d.problem || '') + '. Approved texts wait until it is.</p></div>' +
-    '<button class="btn btn-secondary btn-sm" onclick="goTab(\'texting\')">Set up texting</button></div>';
+    '<div class="btn-group"><button class="btn btn-primary btn-sm" onclick="goTab(\'texting\')">Set up texting</button>' +
+    '<button class="btn btn-secondary btn-sm" onclick="goFix(\'settings\',\'settings-keys-group\')">Open Settings</button></div></div>';
   return '';
 }
 
@@ -6479,6 +6922,8 @@ document.addEventListener('sellbird-language-change', () => {
     element.textContent = dateLabels[element.dataset.dateFormat](element.dataset.dateValue);
   }
   if (_calData && currentTab === 'calendar') renderCalendarBody(document.getElementById('calendar-body'), _calData);
+  if (currentTab === 'prospects' && _prospects.length) renderContacts();
+  if (document.getElementById('contact-draft-dialog')?.open) renderContactDraftMeta();
   syncNavDrawerToggle(SCREENS[currentTab] ? SCREENS[currentTab].place : 'today');
   const pauseBtn = document.getElementById('btn-pause-sending');
   if (pauseBtn && !pauseBtn.hidden) updateHeaderSendingButton(_headerSendingPaused);
@@ -6489,6 +6934,108 @@ document.addEventListener('sellbird-language-change', () => {
 });
 
 document.body.classList.add('first-load');
+// One contextual hint for static controls and rows created after an API response.
+(() => {
+  const hints = {
+    'signals-back': ['Revenez à l’écran précédent. Si vous avez ouvert directement Signaux, vous retrouverez la prospection.', 'Return to the previous screen, or to Prospection if you opened Signals directly.'],
+    'signals-copy': ['Copie une demande de suggestions à coller dans votre assistant IA. Vous pouvez aussi choisir les signaux vous-même.', 'Copy a request for suggestions to paste into your AI assistant. You can also choose signals yourself.'],
+    'prospection-signals-link': ['Choisissez les indices à rechercher sur les entreprises, comme un recrutement ou l’absence de site web.', 'Choose company clues to look for, such as hiring or a missing website.'],
+    'scope-local': ['Recherchez dans les fiches enregistrées sur cet ordinateur, sans appel externe.', 'Search records on this PC without external requests.'],
+    'scope-shared': ['Recherchez dans le catalogue de votre équipe. Une connexion au serveur est nécessaire.', 'Search your team catalog. Requires a server connection.'],
+    'scope-external': ['Trouvez de nouvelles entreprises en ligne. Vérifiez les frais du fournisseur avant de lancer la recherche.', 'Find companies online. Check provider fees before starting a search.'],
+    'dir-add': ['Créez une fiche sur ce PC en saisissant les coordonnées à la main.', 'Enter contact details manually on this PC.'],
+    'dir-import': ['Choisissez un ou plusieurs fichiers Excel (.xlsx), CSV, TXT ou TSV à vérifier dans Mes contacts.', 'Choose one or more Excel (.xlsx), CSV, TXT or TSV files to review in My contacts.'],
+    'dir-role-add': ['Ajoutez ce poste aux critères pour rechercher plusieurs fonctions à la fois.', 'Include this role to search several job titles at once.'],
+    'dir-city-add': ['Ajoutez cette ville aux lieux de travail recherchés.', 'Include this city in the workplace search.'],
+    'dir-search-btn': ['Affichez les fiches de ce PC correspondant aux filtres choisis.', 'Show matching records stored on this PC.'],
+    'sc-search-btn': ['Lancez la recherche avec les filtres et la source choisis.', 'Search using your selected filters and source.'],
+    'sc-search-bottom': ['Lancez la recherche avec les filtres et la source choisis.', 'Search using your selected filters and source.'],
+    'sc-open-lists-btn': ['Retrouvez les sélections de votre équipe et consultez leurs membres.', 'Browse team lists and their members.'],
+    'sc-open-activity-btn': ['Consultez les opérations récentes de votre équipe.', 'Review recent team activity.'],
+    'sc-manual-btn': ['Saisissez une fiche à proposer au catalogue partagé.', 'Enter a record for the shared catalog.'],
+    'sc-open-import-btn': ['Excel, CSV, TXT ou TSV. Avec un compte actif, les fiches admissibles alimentent la base commune après confirmation. La flèche permet de choisir un import privé.', 'Excel, CSV, TXT or TSV. With an active account, eligible records contribute to the database after confirmation. Use the arrow for a private import.'],
+    'sc-add-list-btn': ['Vérifiez les fiches sélectionnées et la liste de destination avant de confirmer.', 'Review the selected records and target list before confirming.'],
+    'sc-add-crm-btn': ['Enregistrez votre sélection dans vos contacts privés.', 'Save the selection to your private contacts.'],
+    'sc-review-toggle': ['Repérez sur cette page les fiches dont les informations sont à vérifier.', 'Find records on this page that need review.'],
+    'dir-compose': ['Préparez un brouillon pour ce contact sans envoyer de message.', 'Prepare a draft for this contact without sending it.'],
+    'lang-toggle': ['Passez du français à l’anglais ou inversement.', 'Switch between English and French.'],
+    'header-status': ['Consultez les commandes de démarrage et d’arrêt du moteur.', 'View engine start and stop controls.'],
+    'agent-chip': ['Consultez les réglages de l’assistant IA. La recherche locale fonctionne sans lui.', 'Open AI assistant settings. Local search works without an assistant.'],
+    prospection: ['Recherchez des personnes ou des entreprises par poste, secteur et lieu.', 'Search people or companies by role, industry and location.'],
+    contacts: ['Retrouvez vos contacts enregistrés et leur historique de sollicitation.', 'Find saved contacts and their outreach history.'],
+    messages: ['Consultez vos brouillons, envois et conversations.', 'Review drafts, outgoing messages and conversations.'],
+    campaigns: ['Organisez les messages et les relances par campagne.', 'Organize messages and follow-ups by campaign.'],
+    today: ['Consultez les actions à traiter aujourd’hui.', 'See what needs attention today.'],
+    calendar: ['Consultez les rendez-vous et les activités planifiées.', 'Review appointments and planned activities.'],
+    numbers: ['Suivez les résultats de votre prospection.', 'Track your outreach results.'],
+    setup: ['Réglez la messagerie, le catalogue et les options de l’application.', 'Configure email, the catalog and application options.'],
+    directory: ['Revenez aux filtres de recherche de la prospection.', 'Return to the prospect search filters.'],
+    discover: ['Choisissez une source externe pour trouver de nouvelles entreprises.', 'Select an external source to find new companies.'],
+    signals: ['Choisissez les critères à relever sur chaque entreprise.', 'Choose which clues to collect for each company.']
+  };
+  function explain(el) {
+    const action = el.getAttribute('onclick') || '';
+    if (action.startsWith('setSignals(')) {
+      const on = action.includes('confirmed');
+      if (el.closest('.sig-group-head')) return on
+        ? ['Activez uniquement les signaux en attente de cette catégorie.', 'Enable only pending signals in this category.']
+        : ['Écartez les signaux en attente de cette catégorie sans modifier les autres.', 'Skip pending signals in this category without changing the others.'];
+      return on ? ['Retenez cet indice pour les prochaines recherches. Consultez le coût indiqué sur la fiche.', 'Include this clue in future searches. Check the cost shown on the card.']
+        : ['Ne relevez plus cet indice lors des prochaines recherches. Vous pourrez le réactiver.', 'Exclude this clue from future searches. You can enable it again.'];
+    }
+    if (el.id === 'btn-pause-sending') return _headerSendingPaused
+      ? ['Consultez les envois suspendus sans les relancer.', 'Review paused sending without resuming it.']
+      : ['Suspendez les envois de toutes les campagnes.', 'Pause sending across all campaigns.'];
+    if (action === 'loadCurrentTab()') return ['Rechargez les données de cette page.', 'Reload data on this page.'];
+    const tab = el.matches('#screen-nav .pill') && action.match(/goTab\(['"]([a-z]+)['"]\)/)?.[1];
+    return hints[el.dataset.place || tab || el.id];
+  }
+  const tip = document.createElement('div');
+  tip.id = 'control-help';
+  tip.setAttribute('role','tooltip');
+  tip.setAttribute('data-no-i18n','');
+  tip.hidden = true;
+  let active, timer;
+  function close() {
+    clearTimeout(timer);
+    if (!active) return;
+    const ids = (active.getAttribute('aria-describedby') || '').split(/\s+/).filter(x => x && x !== tip.id);
+    if (ids.length) active.setAttribute('aria-describedby', ids.join(' '));
+    else active.removeAttribute('aria-describedby');
+    tip.hidden = true;
+    active = null;
+  }
+  function enter(e) {
+    const el = e.target.closest?.('button,a.btn');
+    if (!el || el === active) return;
+    close();
+    const pair = explain(el);
+    if (!Array.isArray(pair)) return;
+    active = el;
+    (el.closest('dialog') || document.body).append(tip);
+    tip.textContent = window.sellbirdI18n.bi(...pair);
+    el.setAttribute('aria-describedby', [el.getAttribute('aria-describedby'), tip.id].filter(Boolean).join(' '));
+    timer = setTimeout(() => {
+      if (!el.getClientRects().length) return close();
+      tip.hidden = false;
+      const box = el.getBoundingClientRect();
+      const x = Math.min(box.right - tip.offsetWidth, box.left + (box.width - tip.offsetWidth) / 2);
+      const y = box.bottom + 9 + tip.offsetHeight <= innerHeight - 8 ? box.bottom + 9 : box.top - tip.offsetHeight - 9;
+      tip.style.left = Math.max(8, Math.min(x, document.documentElement.clientWidth - tip.offsetWidth - 24)) + 'px';
+      tip.style.top = Math.max(8, y) + 'px';
+    }, e.type === 'focusin' ? 0 : 360);
+  }
+  document.addEventListener('pointerover', enter);
+  document.addEventListener('focusin', enter);
+  for (const event of ['pointerout','focusout']) document.addEventListener(event, e => {
+    if (active?.contains(e.target) && !active.contains(e.relatedTarget)) close();
+  });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+  for (const event of ['click','scroll']) document.addEventListener(event, close, true);
+  window.addEventListener('resize', close);
+  window.addEventListener('popstate', close);
+})();
+
 showTab(fromHash(), {fromHash: true, focus: false, initial: true});
 if (currentTab !== 'today' && currentTab !== 'outbox') {
   api('/api/today').then(data => { if (data && !data.error) applyCounts(data); });

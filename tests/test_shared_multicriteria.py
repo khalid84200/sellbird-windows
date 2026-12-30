@@ -70,12 +70,18 @@ def test_shared_filters(browser, width, theme):
     q("#sc-f-city").fill("KENITRA; Tanger")
     q("#sc-f-industry").fill("Automobile; ***")
     submit = q("#sc-search-btn")
+    bottom = q("#sc-search-bottom")
     expect(submit).to_be_disabled()
+    expect(bottom).to_be_disabled()
     expect(q("#sc-filter-error")).to_be_visible()
     q("#sc-f-industry").fill("Automobile; Logistique")
     expect(q("#sc-filter-error")).to_be_hidden()
     expect(q("[data-clear-filter=city]")).to_have_count(2)
     expect(submit).to_be_enabled()
+    expect(bottom).to_be_enabled()
+    expect(bottom).to_have_text("Search" if width == 768 else "Rechercher")
+    expect(q("#sc-mode-hint")).to_contain_text("for free" if width == 768 else "Recherche gratuite")
+    assert bottom.evaluate("btn => btn.form.id === 'sc-search-form' && btn === btn.form.lastElementChild")
     if width == 768:
         expect(q("#sc-active-chips")).to_contain_text("Industry")
         expect(q("#sc-active-chips")).to_contain_text("Morocco")
@@ -86,7 +92,7 @@ def test_shared_filters(browser, width, theme):
     if folder := os.getenv("LODEGE_QA_CAPTURE_DIR"):
         page.screenshot(path=str(Path(folder) / f"multi-{width}.png"), full_page=True)
     with page.expect_response("**/api/shared-catalog/collections/run"):
-        submit.click()
+        bottom.click()
     assert len(requests) == 1
     sent = requests[0]
     assert sent["source_mode"] == "internal" and not sent["confirm_paid"]
@@ -105,5 +111,6 @@ def test_shared_filters(browser, width, theme):
     q("#sc-clear-filters").click()
     expect(q("#sc-active-chips .sc-chip")).to_have_count(0)
     expect(submit).to_be_disabled()
+    expect(bottom).to_be_disabled()
     assert len(requests) == 2 and not errors and not blocked
     page.close()

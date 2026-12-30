@@ -53,6 +53,24 @@ def seed_contacts(db):
         )
 
 
+def test_contact_history_is_private_and_not_limited_to_25_latest_sends(client):
+    seed_contacts(client.db_path)
+    with closing(sqlite3.connect(client.db_path)) as db, db:
+        db.executemany(
+            "INSERT INTO outbox(id, prospect_id, status, sent_at, body) VALUES (?, ?, ?, ?, 'private content')",
+            [("old", "p209", "sent", "2025-01-01"), ("draft", "p208", "pending_review", None),
+             ("failed", "p207", "failed", None), ("later", "p209", "sent", "2025-02-01")]
+            + [(f"new-{i}", f"p{i:03}", "sent", "2026-01-01") for i in range(30)],
+        )
+    result = client.get("/api/contact-search")
+    assert "private content" not in result.text
+    rows = {row["id"]: row for row in result.json()["items"]}
+    assert rows["p209"]["outreach_state"] == "sent"
+    assert rows["p209"]["outreach_last_sent"] == "2025-02-01"
+    assert rows["p208"]["outreach_state"] == "draft"
+    assert rows["p207"]["outreach_state"] == "none"
+
+
 def test_searches_all_saved_contacts_and_labels_company_location(client):
     seed_contacts(client.db_path)
     assert len(client.get("/api/prospects").json()) == 200

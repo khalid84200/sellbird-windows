@@ -99,6 +99,7 @@ def test_premium_pointer_light_preserves_labels_and_respects_preferences(browser
     page.emulate_media(color_scheme="dark", reduced_motion="no-preference")
     page.goto(f"{ORIGIN}/#directory")
     page.locator("#directory.active").wait_for()
+    page.locator("#scope-local").click()
     page.evaluate("document.fonts.ready")
     btn = page.locator("#dir-search-btn")
     assert btn.evaluate("""e => {
@@ -169,7 +170,7 @@ def test_settings_grouped_advanced_collapsed_and_gofix_unfolds(browser):
     "state_kind,status_code,payload,expected_text",
     [
         ("server_absent", 200, {"enabled": False, "authenticated": False, "state_kind": "server_absent"}, "Serveur non configuré"),
-        ("session_expired", 200, {"enabled": True, "authenticated": False, "state_kind": "session_expired"}, "Session expirée"),
+        ("session_expired", 200, {"enabled": True, "authenticated": False, "state_kind": "session_expired"}, "Rechercher dans Lodége"),
         ("forbidden_session", 200, {"enabled": True, "authenticated": False, "state_kind": "session_expired",
                                     "reason": "forbidden"}, "403"),
         (
@@ -269,6 +270,7 @@ def test_empty_saved_list_can_expand_without_losing_criteria(browser, tmp_path):
     errors, blocked = _setup_routes(page, replies)
     page.goto(f"{ORIGIN}/#directory")
     q = page.locator
+    q("#scope-local").click()
     q("#dir-country").select_option("")
     q("#dir-role").fill("Responsable maintenance")
     q("#dir-saved").check()
@@ -341,8 +343,8 @@ def test_fr_en_localization_preserves_user_data_and_criteria(browser):
 
     # Switch to EN: chrome changes, user data & criteria stay untouched
     page.evaluate("sellbirdI18n.setLang('en')")
-    expect(page.locator("#scope-local")).to_have_text("On this PC")
-    expect(page.locator("#scope-shared")).to_have_text("Shared catalog")
+    expect(page.locator("#scope-local")).to_have_text("My contacts")
+    expect(page.locator("#scope-shared")).to_have_text("Search Lodége")
     expect(page.locator("#dir-mode")).to_contain_text("View")
     expect(page.locator("#dir-bookmark")).to_have_text("Add to my list")
     expect(page.locator("#dir-editor-title")).to_have_text("Salma Idrissi")
@@ -471,7 +473,7 @@ def test_shared_import_wizard_direct_start_stale_guard_and_double_commit(browser
     # Start directly on #prospects without visiting #directory first
     page.goto(f"{ORIGIN}/#prospects")
     page.locator("#prospects.active").wait_for()
-    page.locator("#contacts-import-base").click()
+    page.locator("#contacts-import-options").click()
     # Active team must appear automatically without selecting any file!
     expect(page.locator("#import-team")).to_contain_text("Équipe A")
     expect(page.locator("#import-team")).to_be_enabled()
@@ -547,7 +549,7 @@ def test_import_wizard_reselect_same_file_after_failure_and_stale_response_ignor
     page.locator("#directory.active").wait_for()
     page.evaluate("sellbirdProspection.refreshStatus()")
     page.wait_for_timeout(150)
-    page.locator("#sc-open-import-btn").click()
+    page.locator("#sc-import-options").click()
     page.locator("#import-team").click()
 
     file_payload = {"name": "fixme.csv", "mimeType": "text/csv", "buffer": CSV_SAMPLE.encode("utf-8")}

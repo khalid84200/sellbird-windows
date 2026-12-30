@@ -1661,8 +1661,12 @@ async def get_usage():
         "quota": quota,
         # Whose quota this is, even when it couldn't be read, so the UI shows
         # "unavailable" for the active provider instead of hiding the gauge.
-        "quota_provider": provider,
-        "quota_status": ("available" if quota else "unavailable") if provider else "",
+        "quota_provider": provider if provider not in ("", "off") else "",
+        "quota_status": (
+            "disabled" if provider == "off"
+            else ("available" if quota else "unavailable") if provider
+            else ""
+        ),
         "by_provider": by_provider,
         "totals": totals,
         "by_day": by_day,
@@ -3208,6 +3212,76 @@ async def outbox_approve(item_id: str):
         return JSONResponse({"success": False, "message": str(e)}, status_code=500)
 
 
+@app.post("/api/prospects/{prospect_id}/draft")
+async def create_prospect_draft(prospect_id: str, request: Request):
+    """Save one private, unapproved draft (status='pending_review') for a saved contact.
+
+    Requires explicit confirmation (`confirm: true`). Never sends, approves, schedules,
+    calls AI, or writes anything to the shared catalog.
+    """
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        return JSONResponse({"success": False, "message": "Invalid request body."}, status_code=400)
+    if body.get("confirm") is not True:
+        return JSONResponse(
+            {"success": False, "message": "Explicit confirmation is required before saving a draft."},
+            status_code=400,
+        )
+    subject = str(body.get("subject") or "").strip()[:240]
+    text = str(body.get("body") or "").strip()[:8000]
+    objective = str(body.get("objective") or "commercial").strip()
+    if objective not in ("commercial", "application"):
+        objective = "commercial"
+    if not subject or not text:
+        return JSONResponse(
+            {"success": False, "message": "Subject and body are both required."},
+            status_code=400,
+        )
+    try:
+        state = _state()
+        await state.init_db()
+        prospect = await state.get_prospect(prospect_id)
+        if prospect is None:
+            return JSONResponse({"success": False, "message": "Contact not found."}, status_code=404)
+        to_email = str(getattr(prospect, "email", "") or "").strip()
+        # Use a unique local draft slot so preparing a manual draft never collides with
+        # sequence step 1 or triggers any sending; status is strictly 'pending_review'.
+        from datetime import datetime, timezone
+        draft_id = await state.add_outbox_item(
+            prospect_id=str(prospect.id),
+            to_email=to_email,
+            subject=subject,
+            body=text,
+            send_at="",
+            status="pending_review",
+            campaign_id=f"manual:{objective}:{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')}",
+            step=1,
+            kind="sequence",
+            provider="manual_draft",
+        )
+        if not draft_id:
+            return JSONResponse(
+                {"success": False, "message": "Could not save draft."},
+                status_code=409,
+            )
+        return {
+            "success": True,
+            "draft_id": draft_id,
+            "prospect_id": str(prospect.id),
+            "objective": objective,
+            "status": "pending_review",
+            "missing_email": not bool(to_email),
+        }
+    except Exception as e:
+        return JSONResponse({"success": False, "message": str(e)}, status_code=500)
+
+
 @app.post("/api/outbox/{item_id}/edit")
 async def outbox_edit(item_id: str, request: Request):
     """Rewrite a draft awaiting review. Never approves it."""
@@ -3519,14 +3593,276 @@ async def export_selected_prospects(request: Request):
     return _export_disabled_response()
 
 
+def _current_catalog_owner_context(request: Request) -> dict:
+    """Read active shared catalog identity strictly from Python memory (zero network calls)."""
+    try:
+        from sellbird.shared_catalog_routes import _get_client
+        cli = _get_client(request)
+        if hasattr(cli, "current_identity_snapshot"):
+            return cli.current_identity_snapshot()
+    except Exception:
+        pass
+    return {"enabled": False, "authenticated": False, "user_id": None, "team_id": None, "service_url": ""}
+
+
+@app.post("/api/campaigns/draft-from-import")
+async def create_draft_campaign_from_import(request: Request):
+    """Atomically create a draft-only campaign (`camp-wb-*`) from an imported contact list."""
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    try:
+        body = await request.json()
+    except ValueError:
+        return _refuse("Requête JSON invalide.", 400)
+    if not isinstance(body, dict):
+        return _refuse("Requête JSON invalide.", 400)
+
+    from sellbird.campaign_workbench import CampaignWorkbenchError, create_import_workbench_draft
+
+    raw_name = str(body.get("name") or body.get("list_name") or "Campagne importée").strip()[:120]
+    source_scope = "team" if body.get("source_scope") == "team" else "private"
+    raw_contacts = body.get("contacts")
+    config, env = _workbench_config_and_env()
+    try:
+        res = await create_import_workbench_draft(
+            _state(),
+            config,
+            env,
+            name=raw_name or "Campagne importée",
+            raw_contacts=raw_contacts if isinstance(raw_contacts, list) else [],
+            source_scope=source_scope,
+            owner_context=_current_catalog_owner_context(request),
+        )
+        return JSONResponse(res, headers={"Cache-Control": "no-store"})
+    except CampaignWorkbenchError as exc:
+        return _cw_error_response(exc)
+
+
+def _workbench_config_and_env():
+    """Load real config/env, falling back cleanly to a safe unconfigured mailbox config
+    when a fresh profile has no sellbird.yaml yet (never fails draft editing with 500)."""
+    from sellbird.config import (
+        ChannelsConfig,
+        ConfigFileNotFoundError,
+        EmailChannelConfig,
+        EnvConfig,
+        ICPConfig,
+        PersonaConfig,
+        ProductConfig,
+        SellbirdConfig,
+        load_config,
+        load_env,
+    )
+    try:
+        cfg = load_config(str(_resolve_config_file()))
+    except ConfigFileNotFoundError:
+        cfg = SellbirdConfig(
+            persona=PersonaConfig(name="", company="", role="", email="", linkedin="", tone="professional"),
+            product=ProductConfig(name="", description="", pricing="", key_benefits=[], objection_responses={}),
+            icp=ICPConfig(industries=[], company_size="", titles=[], geography=[]),
+            channels=ChannelsConfig(email=EmailChannelConfig(enabled=True, provider="", require_approval=True)),
+        )
+    try:
+        env = load_env()
+    except Exception:
+        env = EnvConfig()
+    return cfg, env
+
+
+def _cw_error_response(exc) -> JSONResponse:
+    return JSONResponse(
+        {"success": False, "error": exc.code, "message": str(exc), **(exc.details or {})},
+        status_code=exc.status_code,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/campaigns/draft-from-selection")
+async def create_draft_campaign_from_selection(request: Request):
+    """Create a draft-only campaign from selected Prospection people (ZERO sends, ZERO opt-out changes)."""
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    from sellbird.campaign_workbench import CampaignWorkbenchError, create_workbench_draft
+
+    try:
+        body = await request.json()
+    except ValueError:
+        return _refuse("Requête JSON invalide.", 400)
+    if not isinstance(body, dict):
+        return _refuse("Requête JSON invalide.", 400)
+
+    state = _state()
+    config, env = _workbench_config_and_env()
+    try:
+        wb = await create_workbench_draft(
+            state,
+            config,
+            env,
+            name=str(body.get("name") or ""),
+            objective=str(body.get("objective") or "commercial"),
+            recipients=body.get("recipients") if isinstance(body.get("recipients"), list) else [],
+            source_origin=str(body.get("source_origin") or "shared_catalog"),
+            lang="en" if str(body.get("lang") or "fr").lower() == "en" else "fr",
+            owner_context=_current_catalog_owner_context(request),
+        )
+        return JSONResponse({"success": True, **wb}, headers={"Cache-Control": "no-store"})
+    except CampaignWorkbenchError as exc:
+        return _cw_error_response(exc)
+
+
+@app.get("/api/campaigns/{campaign_id}/workbench")
+async def get_campaign_workbench(campaign_id: str, request: Request):
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    from sellbird.campaign_workbench import CampaignWorkbenchError, get_workbench_draft
+
+    config, env = _workbench_config_and_env()
+    try:
+        wb = await get_workbench_draft(
+            _state(),
+            config,
+            env,
+            campaign_id,
+            owner_context=_current_catalog_owner_context(request),
+        )
+        return JSONResponse({"success": True, **wb}, headers={"Cache-Control": "no-store"})
+    except CampaignWorkbenchError as exc:
+        return _cw_error_response(exc)
+
+
+@app.patch("/api/campaigns/{campaign_id}/workbench")
+async def patch_campaign_workbench(campaign_id: str, request: Request):
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    from sellbird.campaign_workbench import CampaignWorkbenchError, update_workbench_draft
+
+    try:
+        body = await request.json()
+    except ValueError:
+        return _refuse("Requête JSON invalide.", 400)
+    if not isinstance(body, dict):
+        return _refuse("Requête JSON invalide.", 400)
+    config, env = _workbench_config_and_env()
+    exp_rev = body.get("expected_revision")
+    try:
+        wb = await update_workbench_draft(
+            _state(),
+            config,
+            env,
+            campaign_id,
+            body,
+            expected_revision=int(exp_rev) if isinstance(exp_rev, int) and not isinstance(exp_rev, bool) else None,
+            owner_context=_current_catalog_owner_context(request),
+        )
+        return JSONResponse({"success": True, **wb}, headers={"Cache-Control": "no-store"})
+    except CampaignWorkbenchError as exc:
+        return _cw_error_response(exc)
+
+
+@app.delete("/api/campaigns/{campaign_id}/recipients/{ref}")
+async def delete_campaign_recipient(campaign_id: str, ref: str, request: Request):
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    from sellbird.campaign_workbench import CampaignWorkbenchError, remove_workbench_recipient
+
+    config, env = _workbench_config_and_env()
+    try:
+        wb = await remove_workbench_recipient(
+            _state(),
+            config,
+            env,
+            campaign_id,
+            ref,
+            owner_context=_current_catalog_owner_context(request),
+        )
+        return JSONResponse({"success": True, **wb}, headers={"Cache-Control": "no-store"})
+    except CampaignWorkbenchError as exc:
+        return _cw_error_response(exc)
+
+
+@app.post("/api/campaigns/{campaign_id}/preview")
+async def preview_campaign_message(campaign_id: str, request: Request):
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    from sellbird.campaign_workbench import CampaignWorkbenchError, preview_workbench_recipient
+
+    try:
+        body = await request.json()
+    except ValueError:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    config, env = _workbench_config_and_env()
+    try:
+        pv = await preview_workbench_recipient(
+            _state(),
+            config,
+            env,
+            campaign_id,
+            ref=str(body.get("ref") or "") or None,
+            index=int(body.get("index") or 0),
+            lang="en" if str(body.get("lang") or "fr").lower() == "en" else "fr",
+            owner_context=_current_catalog_owner_context(request),
+        )
+        return JSONResponse({"success": True, **pv}, headers={"Cache-Control": "no-store"})
+    except CampaignWorkbenchError as exc:
+        return _cw_error_response(exc)
+
+
+@app.post("/api/campaigns/{campaign_id}/confirm")
+async def confirm_campaign_endpoint(campaign_id: str, request: Request):
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    from sellbird.campaign_workbench import CampaignWorkbenchError, confirm_workbench_campaign
+
+    try:
+        body = await request.json()
+    except ValueError:
+        return _refuse("Requête JSON invalide.", 400)
+    if not isinstance(body, dict):
+        return _refuse("Requête JSON invalide.", 400)
+    config, env = _workbench_config_and_env()
+    try:
+        res = await confirm_workbench_campaign(
+            _state(),
+            config,
+            env,
+            campaign_id,
+            confirm=body.get("confirm") is True,
+            confirmation_hash=str(body.get("confirmation_hash") or ""),
+            idempotency_key=str(body.get("idempotency_key") or ""),
+            lang="en" if str(body.get("lang") or "fr").lower() == "en" else "fr",
+            owner_context=_current_catalog_owner_context(request),
+        )
+        return JSONResponse(res, headers={"Cache-Control": "no-store"})
+    except CampaignWorkbenchError as exc:
+        return _cw_error_response(exc)
+
+
 @app.get("/api/campaigns")
-async def get_campaigns():
+async def get_campaigns(request: Request):
     rows = await query_db("SELECT * FROM campaigns ORDER BY created_at DESC LIMIT 100")
     sellbird_sends = _sellbird_can_send()
     send_as = "" if sellbird_sends else _send_as()
     footer = _compliance_view()["footer"]
     committed = await _sellbird_committed_ids()
     hand_sent = await _hand_sent_ids()
+    owner_context = _current_catalog_owner_context(request)
+    from sellbird.campaign_workbench import (
+        catalog_owner_matches,
+        compute_campaign_outbox_state,
+        is_workbench_campaign_id,
+        load_campaign_meta,
+    )
+    state_mgr = _state()
+    visible_rows = []
     for row in rows:
         try:
             row["sequence"] = json.loads(row.get("sequence_json", "[]"))
@@ -3536,6 +3872,21 @@ async def get_campaigns():
             row["prospect_ids"] = json.loads(row.get("prospect_ids_json", "[]"))
         except (json.JSONDecodeError, TypeError):
             row["prospect_ids"] = []
+        try:
+            meta = await load_campaign_meta(state_mgr, str(row["id"]))
+            if isinstance(meta, dict) and isinstance(meta.get("catalog_owner"), dict):
+                if not catalog_owner_matches(meta["catalog_owner"], owner_context):
+                    continue
+            ob = await compute_campaign_outbox_state(state_mgr, str(row["id"]), str(row.get("status") or "draft"))
+            row["display_state"] = ob["display_state"]
+            row["outbox_counts"] = ob["outbox_counts"]
+            row["is_workbench_draft"] = bool(meta and row.get("status") == "draft")
+            if meta and row.get("status") == "draft":
+                row["workbench_recipient_count"] = len(meta.get("draft_recipients") or [])
+        except Exception:
+            row["display_state"] = str(row.get("status") or "draft")
+            row["outbox_counts"] = {}
+            row["is_workbench_draft"] = is_workbench_campaign_id(str(row["id"])) and row.get("status") == "draft"
         # Who each draft goes to, so the UI can open it in the user's own mail client.
         ids = row["prospect_ids"]
         row["recipients"] = await query_db(
@@ -3559,7 +3910,8 @@ async def get_campaigns():
                 r["can_mark_sent"] and not sellbird_sends
                 and (r.get("email_status") or "guess") in HAND_SENDABLE_EMAIL
             )
-    return rows
+        visible_rows.append(row)
+    return visible_rows
 
 
 @app.get("/api/prospects/{prospect_id}/opt-out")
@@ -4157,6 +4509,290 @@ async def private_directory(action: str, request: Request):
         return _refuse("Accès impossible à la base locale. Vérifiez le dossier et l’espace libre.", 500)
 
 
+async def _read_batch_json_body(request: Request) -> dict:
+    from sellbird.import_batch import MAX_BATCH_TOTAL_BYTES
+
+    limit = max(35 * 1024 * 1024, int(MAX_BATCH_TOTAL_BYTES * 1.5))
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > limit:
+            raise ValueError("Lot trop volumineux (maximum 30 Mo de fichiers).")
+        raw.extend(chunk)
+    try:
+        body = json.loads(raw or b"{}")
+    except (ValueError, RecursionError):
+        raise ValueError("Requête JSON illisible.") from None
+    if not isinstance(body, dict):
+        raise ValueError("Requête JSON invalide.")
+    return body
+
+
+def _batch_error_response(exc) -> JSONResponse:
+    return JSONResponse(
+        {"success": False, "error": exc.code, "message": str(exc), **(exc.details or {})},
+        status_code=exc.status_code,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/imports/batch/analyze")
+async def analyze_import_batch_route(request: Request):
+    """Read-only multi-file analysis, deduplication, phone & conflict check (ZERO writes, ZERO network)."""
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    from sellbird import directory
+    from sellbird.import_batch import ImportBatchError, analyze_import_batch
+
+    try:
+        body = await _read_batch_json_body(request)
+    except ValueError as exc:
+        return _refuse(str(exc), 413 if "volumineux" in str(exc) else 400)
+
+    config, _env = _workbench_config_and_env()
+    dir_path = Path(DB_PATH).with_name(directory.FILE)
+    db_path = Path(DB_PATH)
+    owner_ctx = _current_catalog_owner_context(request)
+    try:
+        result = await asyncio.to_thread(
+            analyze_import_batch,
+            files=body.get("files") if isinstance(body.get("files"), list) else [],
+            directory_path=dir_path,
+            sellbird_db_path=db_path,
+            config=config,
+            destination=str(body.get("destination") or "private"),
+            resolutions=body.get("resolutions") if isinstance(body.get("resolutions"), dict) else None,
+            owner_context=owner_ctx,
+        )
+        return JSONResponse({"success": True, **result}, headers={"Cache-Control": "no-store"})
+    except ImportBatchError as exc:
+        return _batch_error_response(exc)
+
+
+@app.post("/api/imports/batch/server-preview")
+async def server_preview_import_batch_route(request: Request):
+    """Explicitly compare eligible business fields against the active team space (no writes, no private notes)."""
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    from sellbird import directory
+    from sellbird.import_batch import (
+        ImportBatchError,
+        _build_batch_plan,
+        build_shared_preview_rows,
+        build_community_rows,
+        COMMUNITY_SOURCE,
+    )
+    from sellbird.shared_catalog import SharedCatalogError
+    from sellbird.shared_catalog_routes import _get_client
+
+    try:
+        body = await _read_batch_json_body(request)
+    except ValueError as exc:
+        return _refuse(str(exc), 413 if "volumineux" in str(exc) else 400)
+
+    owner_ctx = _current_catalog_owner_context(request)
+    if not owner_ctx.get("authenticated") or not owner_ctx.get("team_id"):
+        return JSONResponse(
+            {
+                "success": True,
+                "available": False,
+                "status": "offline",
+                "scope": "none",
+                "label": "Comparaison Lodége indisponible",
+                "message": "Vous êtes hors connexion ou sans équipe active. L’import privé sur ce PC reste disponible.",
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    expected_team = body.get("expected_team_id")
+    expected_user = body.get("expected_user_id")
+    if (expected_team and str(expected_team) != str(owner_ctx.get("team_id") or "")) or (
+        expected_user and str(expected_user) != str(owner_ctx.get("user_id") or "")
+    ):
+        return JSONResponse(
+            {
+                "success": False,
+                "error": "catalog_context_changed",
+                "message": "Le compte ou l’équipe active a changé. Relancez l’analyse avant de comparer.",
+            },
+            status_code=409,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    config, _env = _workbench_config_and_env()
+    dir_path = Path(DB_PATH).with_name(directory.FILE)
+    db_path = Path(DB_PATH)
+    try:
+        plan = await asyncio.to_thread(
+            _build_batch_plan,
+            files=body.get("files") if isinstance(body.get("files"), list) else [],
+            directory_path=dir_path,
+            sellbird_db_path=db_path,
+            config=config,
+            destination="shared",
+            resolutions=body.get("resolutions") if isinstance(body.get("resolutions"), dict) else None,
+        )
+        community = body.get("destination") == "community"
+        shared_rows = (build_community_rows if community else build_shared_preview_rows)(plan["_classified"])
+        client = _get_client(request)
+        if not shared_rows:
+            return JSONResponse(
+                {
+                    "success": True,
+                    "available": True,
+                    "status": "ok",
+                    "scope": "team",
+                    "label": "Comparaison périmètre équipe (0 fiche admissible à transmettre)",
+                    "preview": {"total_rows": 0, "new_rows": 0, "duplicate_rows": 0, "error_count": 0},
+                },
+                headers={"Cache-Control": "no-store"},
+            )
+        payload = {
+            "file_name": f"lot-{plan['summary']['valid_files_count']}-fichiers.csv",
+            "file_format": "csv",
+            "source_code": COMMUNITY_SOURCE if community else "user_import_generic",
+            "destination_kind": "mixed",
+            "duplicate_strategy": str(body.get("duplicate_strategy") or "fill_empty"),
+            "list_name": str(body.get("list_name") or "").strip() or None,
+            "rows": shared_rows,
+        }
+        prev = await asyncio.to_thread(
+            client.preview_import,
+            payload,
+            expected_team_id=str(owner_ctx.get("team_id")),
+            context_epoch=int(body["context_epoch"]) if body.get("context_epoch") else int(client.context_epoch),
+        )
+        scope_kind = str(prev.get("comparison_scope") or "team")
+        scope_label = (
+            "Comparaison catalogue mondial"
+            if scope_kind == "global"
+            else "Comparaison périmètre équipe uniquement (catalogue mondial non vérifié)"
+        )
+        return JSONResponse(
+            {
+                "success": True,
+                "available": True,
+                "status": "ok",
+                "scope": scope_kind,
+                "label": scope_label,
+                "transmitted_rows": len(shared_rows),
+                "preview": prev,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+    except ImportBatchError as exc:
+        return _batch_error_response(exc)
+    except SharedCatalogError as exc:
+        return JSONResponse(
+            {
+                "success": False,
+                "available": False,
+                "status": "unavailable",
+                "scope": "none",
+                "label": "Comparaison Lodége indisponible",
+                "error": exc.code,
+                "message": str(exc),
+            },
+            status_code=exc.status_code,
+            headers={"Cache-Control": "no-store"},
+        )
+
+
+@app.post("/api/imports/batch/commit")
+async def commit_import_batch_route(request: Request):
+    """Single atomic confirmation for multi-file batch import + optional Mission 17B campaign draft."""
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    from sellbird import directory
+    from sellbird.campaign_workbench import CampaignWorkbenchError, create_import_workbench_draft
+    from sellbird.import_batch import ImportBatchError, commit_import_batch_sync
+    from sellbird.shared_catalog import SharedCatalogError
+    from sellbird.shared_catalog_routes import _get_client
+
+    try:
+        body = await _read_batch_json_body(request)
+    except ValueError as exc:
+        return _refuse(str(exc), 413 if "volumineux" in str(exc) else 400)
+
+    config, env = _workbench_config_and_env()
+    dir_path = Path(DB_PATH).with_name(directory.FILE)
+    db_path = Path(DB_PATH)
+    owner_ctx = _current_catalog_owner_context(request)
+    dest = str(body.get("destination") or "private").strip().lower()
+    shared_client = _get_client(request) if dest in ("shared", "community") else None
+
+    try:
+        result = await asyncio.to_thread(
+            commit_import_batch_sync,
+            files=body.get("files") if isinstance(body.get("files"), list) else [],
+            directory_path=dir_path,
+            sellbird_db_path=db_path,
+            config=config,
+            destination=dest,
+            confirmed=body.get("confirmed") is True,
+            expected_batch_hash=str(body.get("expected_batch_hash") or ""),
+            idempotency_key=str(body.get("idempotency_key") or ""),
+            resolutions=body.get("resolutions") if isinstance(body.get("resolutions"), dict) else None,
+            owner_context=owner_ctx,
+            shared_client=shared_client,
+            expected_team_id=str(body.get("expected_team_id") or "") or None,
+            expected_user_id=str(body.get("expected_user_id") or "") or None,
+            context_epoch=int(body["context_epoch"]) if body.get("context_epoch") is not None else None,
+            list_name=str(body.get("list_name") or "") or None,
+            duplicate_strategy=str(body.get("duplicate_strategy") or "fill_empty"),
+        )
+    except ImportBatchError as exc:
+        return _batch_error_response(exc)
+    except SharedCatalogError as exc:
+        return JSONResponse(
+            {"success": False, "error": exc.code, "message": str(exc)},
+            status_code=exc.status_code,
+            headers={"Cache-Control": "no-store"},
+        )
+    except (OSError, sqlite3.Error) as exc:
+        logger.exception("Batch import commit failed")
+        return _refuse(f"Écriture locale interrompue sans import partiel : {exc}", 500)
+
+    # Optional campaign draft via Mission 17B's atomic engine (ONLY admissible contacts of THIS batch!)
+    prepare_campaign = body.get("prepare_campaign") is True
+    campaign_draft = None
+    campaign_error = ""
+    if prepare_campaign:
+        camp_contacts = list(result.get("campaign_contacts") or [])
+        if not camp_contacts:
+            campaign_error = "Aucun contact admissible avec e-mail individuel valide dans ce lot pour préparer une campagne."
+        else:
+            camp_name = str(body.get("campaign_name") or "").strip()[:120] or (
+                str(body.get("list_name") or "").strip()[:120]
+                or f"Lot importé ({result['summary']['valid_files_count']} fichiers)"
+            )
+            try:
+                campaign_draft = await create_import_workbench_draft(
+                    _state(),
+                    config,
+                    env,
+                    name=camp_name,
+                    raw_contacts=camp_contacts,
+                    source_scope="team" if dest != "private" else "private",
+                    owner_context=owner_ctx,
+                )
+            except (CampaignWorkbenchError, Exception) as exc:
+                logger.exception("Campaign draft creation failed after committed import batch")
+                campaign_error = str(exc) or "Impossible de créer le brouillon de campagne (import déjà enregistré)."
+
+    return JSONResponse(
+        {
+            **result,
+            "import_committed": True,
+            "campaign_draft": campaign_draft,
+            "campaign_error": campaign_error,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @app.get("/api/discover/providers")
 async def get_discovery_providers():
     """What each source does, what it costs, and whether it's ready to use."""
@@ -4192,7 +4828,7 @@ async def get_discovery_providers():
 async def estimate_discovery(request: Request):
     """Projected spend and the exact query list, before anything is called."""
     try:
-        from sellbird.collectors.discover import PROVIDERS, estimate_cost
+        from sellbird.collectors.discover import PRESETS, PROVIDERS, estimate_cost
         from sellbird.config import load_config
         from sellbird.pipeline import PEOPLE_SITE_LIMIT
 
@@ -4202,15 +4838,34 @@ async def estimate_discovery(request: Request):
             return JSONResponse({"error": f"unknown provider {provider!r}"},
                                 status_code=400)
 
+        config = load_config()
+        preset_key = str(body.get("preset") or "")
+        preset_spec = PRESETS.get(preset_key) if preset_key else None
         try:
-            queries = _discovery_queries(body, load_config())
+            raw_cities = _discovery_terms(body, "cities")
+            raw_industries = _discovery_terms(body, "industries")
+            queries = _discovery_queries(body, config)
             titles = _discovery_terms(body, "titles")
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
+        uses_local_cities = (preset_spec is None) or bool(preset_spec.get("local"))
+        used_default_cities = (not raw_cities) and uses_local_cities
+        used_default_industries = not raw_industries
+        effective_cities = raw_cities or (
+            list(config.icp.geography) if uses_local_cities and getattr(config, "icp", None) else []
+        )
+        effective_industries = raw_industries or (
+            list(config.icp.industries) if getattr(config, "icp", None) else []
+        ) or ([config.product.name] if getattr(config, "product", None) and config.product.name else [])
         return {
             "provider": provider,
             "queries": [q.keyword() for q in queries],
             "query_count": len(queries),
+            "provider_calls": len(queries),
+            "used_default_cities": used_default_cities,
+            "used_default_industries": used_default_industries,
+            "effective_cities": effective_cities,
+            "effective_industries": effective_industries,
             "estimated_cost": round(estimate_cost(provider, queries), 4),
             "free": PROVIDERS[provider].estimate(queries) == 0,
             "titles": titles,

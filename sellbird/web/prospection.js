@@ -172,6 +172,7 @@
 
   const state = {
     status: null,
+    config: null,
     overview: null,
     tab: 'decision_makers', // decision_makers | companies
     searchSerial: 0,
@@ -179,7 +180,13 @@
     hasSearched: false,
     loading: false,
     error: '',
+    quotaError: '',
     searchResult: null,
+    trialResult: null,
+    trialError: null,
+    trialMode: false,
+    hadAuthenticatedSession: false,
+    pendingHandoff: null,
     lastCollection: null,
     recoveredOps: [],
     hasLegacyUnownedOps: false,
@@ -281,8 +288,9 @@
       return;
     }
     if (code === 'internal') {
-      if (hint) hint.textContent = T('Consulte uniquement les fiches déjà validées du catalogue commun (0 € · 0 appel externe).', 'Only approved shared catalog records (€0 · No external calls).');
-      if (modeHint) modeHint.textContent = T('Catalogue validé uniquement · 0 € · 0 appel externe.', 'Validated catalog only · €0 · No external calls.');
+      const message = T('Recherche gratuite parmi les fiches déjà disponibles dans Lodége, sans consulter d’autres sites.', 'Search existing Lodége records for free without checking other websites.');
+      if (hint) hint.textContent = message;
+      if (modeHint) modeHint.textContent = message;
       return;
     }
     const conn = state.connectors.find(c => c.code === code);
@@ -325,7 +333,7 @@
       if (hasFree) {
         opts.push('<option value="auto">' + T('Compléter gratuitement (catalogue + sources gratuites autorisées)', 'Complete for free (approved sources)') + '</option>');
       }
-      opts.push('<option value="internal">' + T('Catalogue uniquement (0 appel externe)', 'Catalog only (no external calls)') + '</option>');
+      opts.push('<option value="internal">' + T('Base Lodége uniquement', 'Lodége database only') + '</option>');
       for (const c of state.connectors) {
         const isPaid = Boolean(isPaidSource(c));
         const suffix = c.available
@@ -338,7 +346,7 @@
     }
 
     if (modeSel) {
-      const modeOpts = ['<option value="internal">' + T('Catalogue uniquement', 'Catalog only') + '</option>'];
+      const modeOpts = ['<option value="internal">' + T('Base Lodége uniquement', 'Lodége database only') + '</option>'];
       if (hasFree) {
         modeOpts.push('<option value="auto">' + T('Compléter gratuitement', 'Complete for free') + '</option>');
       }
@@ -443,11 +451,15 @@
     wrap.innerHTML = chipHtml.join('');
     $('sc-f-role').disabled = state.tab !== 'decision_makers';
 
-    const btn = $('sc-search-btn');
-    if (btn) {
+    const searchButtons = document.querySelectorAll('.sc-search-submit');
+    if (searchButtons.length) {
       const sess = activeSession();
-      const canRun = Boolean(state.status?.authenticated && sess.active_team_id && hasEffectiveCriteria() && !state.loading);
-      btn.disabled = !canRun;
+      const connKind = getConnectionStateKind(state.status);
+      const blockedByAuthState = connKind === 'logout_incomplete' || connKind === 'vault_unavailable';
+      const canRunAuth = Boolean(state.status?.authenticated && sess.active_team_id);
+      const canRunGuest = Boolean(!state.status?.authenticated && !blockedByAuthState);
+      const canRun = Boolean((canRunAuth || canRunGuest) && hasEffectiveCriteria() && !state.loading);
+      for (const btn of searchButtons) btn.disabled = !canRun;
     }
     const titleEl = $('sc-results-title');
     if (titleEl && !state.hasSearched) {
@@ -467,7 +479,9 @@
     state.hasSearched = false;
     state.searchResult = null;
     state.error = '';
+    state.quotaError = '';
     state.selectedIds.clear();
+    clearReviewState(true);
     clearQualityDialogs(reason);
     if (clearRemote && state.status?.enabled) {
       req('/api/shared-catalog/clear-search', postJson({})).then(r => {
@@ -479,10 +493,78 @@
 
   function getConnectionStateKind(st) {
     if (!st || !st.enabled || st.state_kind === 'server_absent') return 'server_absent';
+    if (st.state_kind === 'logout_incomplete' || st.cleanup_pending) return 'logout_incomplete';
+    if (st.state_kind === 'vault_unavailable' || st.error === 'vault_unavailable') return 'vault_unavailable';
     if (st.state_kind === 'forbidden' || st.reason === 'forbidden' || st.http_status === 403 || st.status_code === 403) return 'forbidden';
     if (st.state_kind === 'service_down' || st.error) return 'service_down';
     if (st.authenticated) return 'authenticated';
     return 'session_expired';
+  }
+
+  function logoutIncompleteDesc(st) {
+    const remoteTxt = st?.remote_revocation === 'confirmed'
+      ? T('Révocation distante confirmée.', 'Remote revocation confirmed.')
+      : st?.remote_revocation === 'uncertain'
+        ? T('Révocation distante incertaine.', 'Remote revocation uncertain.')
+        : '';
+    if (st?.persistence_ok === false) {
+      return T(
+        'Session bloquée en mémoire uniquement : le disque local et le coffre Windows ont refusé l’enregistrement. Vos contacts privés restent accessibles.',
+        'Session blocked in memory only: local disk and Windows vault refused to save the cleanup state. Your private contacts remain accessible.'
+      ) + (remoteTxt ? ' ' + remoteTxt : '');
+    }
+    return T(
+      'Nettoyage du coffre Windows incomplet. La reprise silencieuse est bloquée au redémarrage. Vos contacts privés restent accessibles.',
+      'Windows vault cleanup is incomplete. Silent reuse on restart is blocked. Your private contacts remain accessible.'
+    ) + (remoteTxt ? ' ' + remoteTxt : '');
+  }
+
+  async function applyLogoutOrCleanup(url) {
+    const resp = await authFetch(url, postJson({}));
+    if (typeof lockIfRefused === 'function' && await lockIfRefused(resp)) return;
+    const data = await resp.json().catch(() => ({}));
+    if (data.noop && data.authenticated) {
+      await refreshStatusAndOverview();
+      return;
+    }
+    resetSearchView(false);
+    invalidateWizardPreview();
+    clearQualityDialogs(qualityContextChangedMsg());
+    state.lastCollection = null;
+    state.recoveredOps = [];
+    renderRecoveryBanner();
+    renderCollectionSummary();
+    if (!resp.ok || data.cleanup_pending || data.persistence_ok === false) {
+      setBanner(logoutIncompleteDesc(data), 'bad');
+    } else if (data.remote_revocation === 'uncertain') {
+      setBanner(
+        T(
+          'Déconnecté localement (coffre effacé), mais révocation distante incertaine : le serveur n’a pas pu confirmer la fermeture.',
+          'Signed out locally (vault cleared), but remote revocation is uncertain: the server could not confirm closure.'
+        ),
+        'warn'
+      );
+    } else {
+      setBanner(T('Déconnecté du catalogue partagé.', 'Signed out from the shared catalog.'), '');
+    }
+    await refreshStatusAndOverview();
+  }
+
+  async function runPendingCleanup() {
+    try {
+      await applyLogoutOrCleanup('/api/shared-catalog/cleanup');
+    } catch (e) {
+      setBanner(e.message, 'bad');
+    }
+  }
+
+  function catalogConnectLabel() {
+    if (state.config?.has_custom_config) {
+      return state.status?.auth_mode === 'firebase'
+        ? T('Connexion au serveur personnalisé', 'Sign in to custom server')
+        : T('Configurer le serveur', 'Configure server');
+    }
+    return T('Se connecter', 'Sign in');
   }
 
   function renderSettingsConnectionState() {
@@ -495,9 +577,10 @@
     const kind = getConnectionStateKind(st);
     card.className = 'settings-conn-card';
     acts.replaceChildren();
-    const mkBtn = (label, cls, onClick) => {
+    const mkBtn = (label, cls, onClick, id = '') => {
       const b = document.createElement('button');
       b.type = 'button';
+      if (id) b.id = id;
       b.className = 'btn btn-sm ' + cls;
       b.textContent = label;
       b.onclick = onClick;
@@ -510,28 +593,52 @@
         'Aucun serveur catalogue configuré. La base privée locale fonctionne hors connexion, sans aucune connexion automatique.',
         'No catalog server configured. The local private base works offline with no automatic connection.'
       );
+      acts.appendChild(mkBtn(catalogConnectLabel(), 'btn-primary', () => connectToLodegeCatalog(), 'sc-settings-connect-lodege-btn'));
       acts.appendChild(mkBtn(T('Configurer l’adresse', 'Configure address'), 'btn-secondary', () => $('sc-cfg-url')?.focus()));
     } else if (kind === 'authenticated') {
       const sess = activeSession();
-      const teamObj = (sess.teams || []).find(t => t.team_id === sess.active_team_id);
-      const teamTxt = teamObj ? (teamObj.team_name || teamObj.team_id) : (sess.active_team_id || T('Aucune équipe active', 'No active team'));
-      const roleTxt = canModerate()
-        ? T('Modérateur catalogue', 'Catalog moderator')
-        : roleLabelFr(sess.active_team_role);
-      card.classList.add('is-ok');
-      pill.className = 'sc-pill-status ok';
-      pill.innerHTML = `<span class="sc-dot"></span>${esc(T('Compte connecté', 'Account connected'))}`;
+      const teams = Array.isArray(sess.teams) ? sess.teams : [];
+      const teamObj = teams.find(t => t.team_id === sess.active_team_id);
+      const teamTxt = !teams.length
+        ? T('Aucune équipe attribuée', 'No team assigned')
+        : (teamObj ? (teamObj.team_name || teamObj.team_id) : (sess.active_team_id || T('Aucune équipe active', 'No active team')));
+      const roleTxt = !teams.length
+        ? T('En attente d’attribution', 'Pending assignment')
+        : (canModerate()
+          ? T('Modérateur catalogue', 'Catalog moderator')
+          : roleLabelFr(sess.active_team_role));
+      card.classList.add(teams.length ? 'is-ok' : 'is-warn');
+      pill.className = teams.length ? 'sc-pill-status ok' : 'sc-pill-status warn';
+      pill.innerHTML = `<span class="sc-dot"></span>${esc(teams.length ? T('Compte connecté', 'Account connected') : T('Connecté · sans équipe', 'Connected · no team'))}`;
       desc.textContent = `${sess.email || sess.display_name || T('Compte connecté', 'Connected account')} · ${T('Équipe', 'Team')} : ${teamTxt} · ${roleTxt}`;
       acts.appendChild(mkBtn(T('Ouvrir Prospection', 'Open Prospection'), 'btn-primary', () => {
         if (typeof goTab === 'function') goTab('directory');
         chooseScope(true);
       }));
+      acts.appendChild(mkBtn(T('Déconnexion', 'Sign out'), 'btn-ghost', () => {
+        applyLogoutOrCleanup('/api/shared-catalog/logout').catch(e => setBanner(e.message, 'bad'));
+      }, 'sc-settings-logout-btn'));
       if (resumeImportAfterConnect && sess.active_team_id) {
         acts.appendChild(mkBtn(T('Reprendre l’import', 'Resume import'), 'btn-secondary', () => {
           resumeImportAfterConnect = false;
-          openImportWizard();
+          openImportOptions();
         }));
       }
+    } else if (kind === 'logout_incomplete') {
+      card.classList.add('is-bad');
+      pill.className = 'sc-pill-status bad';
+      pill.innerHTML = `<span class="sc-dot"></span>${esc(T('Nettoyage incomplet', 'Cleanup incomplete'))}`;
+      desc.textContent = logoutIncompleteDesc(st);
+      acts.appendChild(mkBtn(T('Terminer le nettoyage', 'Finish cleanup'), 'btn-primary', () => runPendingCleanup()));
+    } else if (kind === 'vault_unavailable') {
+      card.className = 'settings-conn-card is-bad';
+      pill.className = 'sc-pill-status bad';
+      pill.innerHTML = `<span class="sc-dot"></span>${esc(T('Coffre indisponible', 'Vault unavailable'))}`;
+      desc.textContent = T(
+        'Le coffre Windows est temporairement inaccessible. Déverrouillez-le puis réessayez. Vos contacts privés restent accessibles.',
+        'Windows credential storage is temporarily unavailable. Unlock it and retry. Your private contacts remain accessible.'
+      );
+      acts.appendChild(mkBtn(T('Réessayer', 'Retry'), 'btn-secondary', () => refreshStatusAndOverview()));
     } else if (kind === 'forbidden') {
       card.classList.add('is-bad');
       pill.className = 'sc-pill-status bad';
@@ -540,12 +647,13 @@
         'Votre compte est identifié mais ne dispose pas des droits requis pour cet espace ou cette équipe.',
         'Your account is recognized but lacks the required permissions for this workspace or team.'
       );
+      acts.appendChild(mkBtn(catalogConnectLabel(), 'btn-primary', () => connectToLodegeCatalog(), 'sc-settings-connect-lodege-btn'));
       acts.appendChild(mkBtn(T('Vérifier mon accès', 'Check access'), 'btn-secondary', () => refreshStatusAndOverview()));
     } else if (kind === 'service_down') {
       card.classList.add('is-bad');
       pill.className = 'sc-pill-status bad';
       pill.innerHTML = `<span class="sc-dot"></span>${esc(T('Service indisponible / hors ligne', 'Service unavailable / offline'))}`;
-      desc.textContent = st?.error || T(
+      desc.textContent = st?.message || st?.error || T(
         'Le serveur catalogue est momentanément injoignable. Aucune opération automatique n’est lancée.',
         'The catalog server is temporarily unreachable. No automatic operation is running.'
       );
@@ -553,17 +661,18 @@
     } else {
       card.classList.add('is-warn');
       pill.className = 'sc-pill-status warn';
-      pill.innerHTML = `<span class="sc-dot"></span>${esc(T('Session expirée ou non connectée', 'Session expired or signed out'))}`;
+      pill.innerHTML = `<span class="sc-dot"></span>${esc(T('Rechercher dans Lodége', 'Search Lodége'))}`;
       desc.textContent = T(
         'Connectez-vous manuellement avec votre compte individuel pour accéder au catalogue partagé.',
         'Sign in manually with your individual account to access the shared catalog.'
       );
-      acts.appendChild(mkBtn(T('Se connecter', 'Sign in'), 'btn-primary', () => {
-        if (typeof goTab === 'function') goTab('directory');
-        chooseScope(true);
-        $('sc-login-btn')?.focus();
-      }));
+      acts.appendChild(mkBtn(catalogConnectLabel(), 'btn-primary', () => connectToLodegeCatalog(), 'sc-settings-connect-lodege-btn'));
     }
+  }
+
+  function remainingDiscoveries() {
+    const value = state.trialResult?.remaining ?? state.status?.trial_remaining;
+    return Number.isInteger(value) && value >= 0 ? value : null;
   }
 
   function renderConnectionBar() {
@@ -571,47 +680,122 @@
     const userMeta = $('sc-user-meta');
     const teamSel = $('sc-team-select');
     const loginBtn = $('sc-login-btn');
+    const cleanupBtn = $('sc-cleanup-btn');
     const logoutBtn = $('sc-logout-btn');
     const st = state.status;
     renderSettingsConnectionState();
+    renderAdminConfigSource();
 
     if (!pill) return;
     teamSel.removeAttribute('title');
+    if (cleanupBtn) cleanupBtn.hidden = true;
     const kind = getConnectionStateKind(st);
-    if (kind === 'server_absent') {
+    if (kind === 'authenticated') state.hadAuthenticatedSession = true;
+    const isVisitorDiscovery = (
+      kind === 'server_absent'
+      || (kind === 'session_expired' && !st?.reason && !state.hadAuthenticatedSession && st?.visitor_mode !== false && !st?.had_session)
+    );
+    const connectBannerBtn = $('sc-connect-lodege-btn');
+    if (connectBannerBtn) {
+      connectBannerBtn.hidden = (kind === 'authenticated' || kind === 'logout_incomplete' || kind === 'vault_unavailable');
+      connectBannerBtn.textContent = catalogConnectLabel();
+    }
+    const actBtn = $('sc-open-activity-btn');
+    const listsBtn = $('sc-open-lists-btn');
+    const manualBtn = $('sc-manual-btn');
+    const isGuestMode = kind !== 'authenticated';
+    if ($('sc-history')) $('sc-history').hidden = !isGuestMode;
+    if (actBtn) actBtn.hidden = isGuestMode;
+    if (listsBtn) listsBtn.hidden = isGuestMode;
+    if (manualBtn) manualBtn.hidden = isGuestMode;
+    if (isVisitorDiscovery) {
+      const rem = remainingDiscoveries();
+      const lim = Number(st?.trial_limit || state.trialResult?.trial_limit || 20);
       pill.className = 'sc-pill-status';
-      pill.innerHTML = `<span class="sc-dot"></span>${esc(T('Serveur non configuré', 'Server not configured'))}`;
-      userMeta.textContent = T(
-        'Aucun serveur catalogue configuré sur ce poste (base privée locale utilisable sans réseau).',
-        'No catalog server configured on this PC (local private base works offline).'
-      );
+      pill.innerHTML = `<span class="sc-dot"></span>${esc(T('Mode découverte', 'Discovery mode'))}`;
+      userMeta.textContent = rem === 0
+        ? T(`Vous avez consulté vos ${lim} fiches gratuites. Retrouvez-les dans « Mes découvertes » ou connectez-vous pour en découvrir d’autres.`,
+            `You’ve viewed all ${lim} free contacts. Open My discoveries to see them again or sign in to find new contacts.`)
+        : rem !== null
+        ? T(
+          `Il vous reste ${rem} fiche${rem > 1 ? 's' : ''} gratuite${rem > 1 ? 's' : ''} sur ${lim}.`,
+          `You have ${rem} of ${lim} free contacts remaining.`
+        )
+        : T(
+          `Testez jusqu’à ${lim} fiches professionnelles sans compte. Vos contacts privés restent disponibles hors connexion.`,
+          `Preview up to ${lim} business cards without an account. Your private contacts stay available offline.`
+        );
       teamSel.hidden = true;
       loginBtn.hidden = true;
       logoutBtn.hidden = true;
+      if (actBtn) actBtn.disabled = true;
+      if (listsBtn) listsBtn.disabled = true;
+      if (manualBtn) {
+        manualBtn.disabled = true;
+        manualBtn.title = T(
+          'Connectez-vous pour ajouter au catalogue partagé, ou utilisez Mes contacts → + Nouvelle fiche.',
+          'Sign in to add to the shared catalog, or use My contacts → + New card.'
+        );
+      }
       renderChips();
       return;
+    }
+    if (manualBtn) {
+      manualBtn.disabled = false;
+      manualBtn.removeAttribute('title');
     }
 
     if (kind === 'authenticated') {
       const sess = activeSession();
-      pill.className = 'sc-pill-status ok';
-      pill.innerHTML = `<span class="sc-dot"></span>${esc(T('Connecté', 'Connected'))}`;
-      const roleLabel = canModerate()
-        ? T('Modérateur catalogue', 'Catalog moderator')
-        : (sess.active_team_role === 'team_admin' ? T('Administrateur d’équipe', 'Team admin') : T('Membre', 'Member'));
-      userMeta.textContent = `${sess.email || sess.display_name || T('Compte connecté', 'Connected account')} · ${roleLabel}`;
       const teams = Array.isArray(sess.teams) ? sess.teams : [];
-      teamSel.hidden = false;
-      teamSel.innerHTML = teams.map(t => (
-        `<option value="${esc(t.team_id)}" ${t.team_id === sess.active_team_id ? 'selected' : ''}>`
-        + `${esc(t.team_name || t.team_id)}</option>`
-      )).join('');
-      if (!sess.active_team_id && teams.length) {
-        teamSel.insertAdjacentHTML('afterbegin', `<option value="" selected>${esc(T('Choisir une équipe…', 'Choose a team…'))}</option>`);
+      if (!teams.length) {
+        pill.className = 'sc-pill-status warn';
+        pill.innerHTML = `<span class="sc-dot"></span>${esc(T('Connecté · sans équipe', 'Connected · no team'))}`;
+        userMeta.textContent = `${sess.email || sess.display_name || T('Compte connecté', 'Connected account')} · ${T('Aucune équipe attribuée', 'No team assigned')}`;
+        teamSel.hidden = true;
+      } else {
+        pill.className = 'sc-pill-status ok';
+        pill.innerHTML = `<span class="sc-dot"></span>${esc(T('Connecté', 'Connected'))}`;
+        const roleLabel = canModerate()
+          ? T('Modérateur catalogue', 'Catalog moderator')
+          : (sess.active_team_role === 'team_admin' ? T('Administrateur d’équipe', 'Team admin') : T('Membre', 'Member'));
+        userMeta.textContent = `${sess.email || sess.display_name || T('Compte connecté', 'Connected account')} · ${roleLabel}`;
+        teamSel.hidden = false;
+        teamSel.innerHTML = teams.map(t => (
+          `<option value="${esc(t.team_id)}" ${t.team_id === sess.active_team_id ? 'selected' : ''}>`
+          + `${esc(t.team_name || t.team_id)}</option>`
+        )).join('');
+        if (!sess.active_team_id && teams.length) {
+          teamSel.insertAdjacentHTML('afterbegin', `<option value="" selected>${esc(T('Choisir une équipe…', 'Choose a team…'))}</option>`);
+        }
+        teamSel.title = teamSel.selectedOptions[0]?.textContent || '';
       }
-      teamSel.title = teamSel.selectedOptions[0]?.textContent || '';
       loginBtn.hidden = true;
       logoutBtn.hidden = false;
+      if (actBtn) actBtn.disabled = !sess.active_team_id;
+      if (listsBtn) listsBtn.disabled = !sess.active_team_id;
+    } else if (kind === 'logout_incomplete') {
+      pill.className = 'sc-pill-status bad';
+      pill.innerHTML = `<span class="sc-dot"></span>${esc(T('Nettoyage incomplet', 'Cleanup incomplete'))}`;
+      userMeta.textContent = logoutIncompleteDesc(st);
+      teamSel.hidden = true;
+      loginBtn.hidden = true;
+      if (cleanupBtn) cleanupBtn.hidden = false;
+      logoutBtn.hidden = true;
+      if (actBtn) actBtn.disabled = true;
+      if (listsBtn) listsBtn.disabled = true;
+    } else if (kind === 'vault_unavailable') {
+      pill.className = 'sc-pill-status bad';
+      pill.innerHTML = `<span class="sc-dot"></span>${esc(T('Coffre indisponible', 'Vault unavailable'))}`;
+      userMeta.textContent = T(
+        'Le coffre Windows est temporairement inaccessible. Déverrouillez-le puis réessayez.',
+        'Windows credential storage is temporarily unavailable. Unlock it and retry.'
+      );
+      teamSel.hidden = true;
+      loginBtn.hidden = true;
+      logoutBtn.hidden = true;
+      if (actBtn) actBtn.disabled = true;
+      if (listsBtn) listsBtn.disabled = true;
     } else if (kind === 'forbidden') {
       pill.className = 'sc-pill-status bad';
       pill.innerHTML = `<span class="sc-dot"></span>${esc(T('Accès refusé (403)', 'Access denied (403)'))}`;
@@ -622,6 +806,8 @@
       teamSel.hidden = true;
       loginBtn.hidden = false;
       logoutBtn.hidden = true;
+      if (actBtn) actBtn.disabled = true;
+      if (listsBtn) listsBtn.disabled = true;
     } else if (kind === 'service_down') {
       pill.className = 'sc-pill-status bad';
       pill.innerHTML = `<span class="sc-dot"></span>${esc(T('Service indisponible', 'Service unavailable'))}`;
@@ -632,6 +818,8 @@
       teamSel.hidden = true;
       loginBtn.hidden = true;
       logoutBtn.hidden = true;
+      if (actBtn) actBtn.disabled = true;
+      if (listsBtn) listsBtn.disabled = true;
     } else {
       pill.className = 'sc-pill-status warn';
       pill.innerHTML = `<span class="sc-dot"></span>${esc(T('Session expirée ou déconnectée', 'Session expired or signed out'))}`;
@@ -642,6 +830,8 @@
       teamSel.hidden = true;
       loginBtn.hidden = false;
       logoutBtn.hidden = true;
+      if (actBtn) actBtn.disabled = true;
+      if (listsBtn) listsBtn.disabled = true;
     }
     renderChips();
   }
@@ -1102,6 +1292,7 @@
     if (state.loading) {
       if (titleEl) titleEl.textContent = 'Recherche en cours…';
       container.innerHTML = '<div class="sc-empty-box"><strong>Recherche en cours…</strong><p>Consultation du catalogue partagé en toute sécurité.</p></div>';
+      if ($('sc-review-bar')) $('sc-review-bar').hidden = true;
       if (selBar) selBar.hidden = true;
       if (pagBar) pagBar.hidden = true;
       return;
@@ -1109,13 +1300,42 @@
 
     // Distinct handling of the 5 connection/error/offline/unauthenticated/empty states
     const connKind = getConnectionStateKind(state.status);
+    if (!state.status?.authenticated && (state.trialResult || state.trialError)) {
+      renderTrialResults(container, titleEl, selBar, pagBar);
+      return;
+    }
     if (state.status && connKind === 'server_absent' && !state.hasSearched) {
       if (titleEl) titleEl.textContent = state.tab === 'decision_makers' ? T('Décideurs', 'Decision makers') : T('Entreprises', 'Companies');
-      container.innerHTML = `<div class="sc-empty-box"><strong>${esc(T('Aucun serveur catalogue partagé configuré', 'No shared catalog server configured'))}</strong>`
-        + `<p>${esc(T('Configurez l’adresse du serveur dans Réglages ou utilisez la base privée hors connexion sur ce PC.', 'Configure the server address in Settings or use the offline private base on this PC.'))}</p>`
+      container.innerHTML = `<div class="sc-empty-box"><strong>${esc(T('Rechercher dans Lodége', 'Search Lodége'))}</strong>`
+        + `<p>${esc(T('Saisissez un poste, un pays, une ville ou un secteur puis cliquez sur Rechercher (aperçu jusqu’à 20 fiches), ou importez votre fichier pour préparer une campagne.', 'Enter a job title, country, city or industry and click Search (preview up to 20 cards), or import your file to prepare a campaign.'))}</p>`
         + '<div class="sc-actions-group" style="justify-content:center;margin-top:10px">'
-        + `<button type="button" class="btn btn-primary btn-sm" id="sc-empty-go-settings">${esc(T('Ouvrir les Réglages', 'Open Settings'))}</button></div></div>`;
-      if ($('sc-empty-go-settings')) $('sc-empty-go-settings').onclick = () => { if (typeof goFix === 'function') goFix('settings', 'sc-cfg-url'); else if (typeof goTab === 'function') goTab('settings'); };
+        + `<button type="button" class="btn btn-primary btn-sm" id="sc-empty-import">${esc(T('Importer un fichier', 'Import a file'))}</button>`
+        + `<button type="button" class="btn btn-secondary btn-sm" id="sc-empty-local">${esc(T('Mes contacts', 'My contacts'))}</button></div></div>`;
+      if ($('sc-empty-import')) $('sc-empty-import').onclick = openImportWizard;
+      if ($('sc-empty-local')) $('sc-empty-local').onclick = () => chooseScope(false);
+      if (selBar) selBar.hidden = true;
+      if (pagBar) pagBar.hidden = true;
+      return;
+    }
+
+    if (connKind === 'logout_incomplete') {
+      if (titleEl) titleEl.textContent = T('Nettoyage incomplet', 'Cleanup incomplete');
+      container.innerHTML = `<div class="sc-empty-box sc-error-box"><strong>${esc(T('Déconnexion incomplète — nettoyage requis', 'Incomplete sign-out — cleanup required'))}</strong><p>${esc(logoutIncompleteDesc(state.status))}</p>`
+        + `<div class="sc-actions-group" style="justify-content:center;margin-top:10px">`
+        + `<button type="button" class="btn btn-primary btn-sm" id="sc-empty-cleanup-btn">${esc(T('Terminer le nettoyage', 'Finish cleanup'))}</button></div></div>`;
+      if ($('sc-empty-cleanup-btn')) $('sc-empty-cleanup-btn').onclick = () => runPendingCleanup();
+      if (selBar) selBar.hidden = true;
+      if (pagBar) pagBar.hidden = true;
+      return;
+    }
+
+    if (connKind === 'vault_unavailable') {
+      if (titleEl) titleEl.textContent = T('Coffre indisponible', 'Vault unavailable');
+      container.innerHTML = `<div class="sc-empty-box sc-error-box"><strong>${esc(T('Coffre Windows indisponible', 'Windows vault unavailable'))}</strong>`
+        + `<p>${esc(T('Déverrouillez le coffre Windows puis réessayez. Aucune session n’a été effacée.', 'Unlock Windows credential storage and retry. No session was erased.'))}</p>`
+        + `<div class="sc-actions-group" style="justify-content:center;margin-top:10px">`
+        + `<button type="button" class="btn btn-secondary btn-sm" id="sc-retry-status-btn">${esc(T('Réessayer', 'Retry'))}</button></div></div>`;
+      if ($('sc-retry-status-btn')) $('sc-retry-status-btn').onclick = () => { state.error = ''; refreshStatusAndOverview(); renderResults(); };
       if (selBar) selBar.hidden = true;
       if (pagBar) pagBar.hidden = true;
       return;
@@ -1135,9 +1355,22 @@
       return;
     }
 
+    if (state.quotaError) {
+      if (titleEl) titleEl.textContent = T('Limite atteinte', 'Limit reached');
+      container.innerHTML = `<div class="sc-empty-box sc-error-box"><strong>${esc(T('Limite atteinte sur le catalogue partagé', 'Shared catalog limit reached'))}</strong>`
+        + `<p>${esc(state.quotaError)}</p>`
+        + `<p>${esc(T('Vos contacts privés sur ce PC restent consultables hors connexion.', 'Your private contacts on this PC remain available offline.'))}</p>`
+        + `<div class="sc-actions-group" style="justify-content:center;margin-top:10px">`
+        + `<button type="button" class="btn btn-secondary btn-sm" id="sc-retry-status-btn">${esc(T('Réessayer', 'Retry'))}</button></div></div>`;
+      if ($('sc-retry-status-btn')) $('sc-retry-status-btn').onclick = () => { state.quotaError = ''; state.error = ''; renderResults(); };
+      if (selBar) selBar.hidden = true;
+      if (pagBar) pagBar.hidden = true;
+      return;
+    }
+
     if (state.error || connKind === 'service_down') {
       if (titleEl) titleEl.textContent = T('Service indisponible', 'Service unavailable');
-      const errMsg = state.error || state.status?.error || T('Le serveur est temporairement injoignable.', 'The server is temporarily unreachable.');
+      const errMsg = state.error || state.status?.message || state.status?.error || T('Le serveur est temporairement injoignable.', 'The server is temporarily unreachable.');
       container.innerHTML = `<div class="sc-empty-box sc-error-box"><strong>${esc(T('Panne ou indisponibilité du serveur', 'Server outage or unavailable'))}</strong><p>${esc(errMsg)}</p>`
         + `<div class="sc-actions-group" style="justify-content:center;margin-top:10px">`
         + `<button type="button" class="btn btn-secondary btn-sm" id="sc-retry-status-btn">${esc(T('Réessayer', 'Retry'))}</button></div></div>`;
@@ -1147,13 +1380,39 @@
       return;
     }
 
+    if (state.status?.authenticated) {
+      const sess = activeSession();
+      const teams = Array.isArray(sess.teams) ? sess.teams : [];
+      if (!teams.length) {
+        if (titleEl) titleEl.textContent = T('Aucune équipe attribuée', 'No team assigned');
+        container.innerHTML = `<div class="sc-empty-box"><strong>${esc(T('Compte connecté, mais aucune équipe attribuée', 'Account connected, but no team assigned'))}</strong>`
+          + `<p>${esc(T('Votre compte est reconnu par le serveur, mais n’appartient à aucune équipe active. Demandez une attribution à votre administrateur.', 'Your account is recognized by the server, but does not belong to any active team. Ask your administrator to assign a team.'))}</p>`
+          + `<div class="sc-actions-group" style="justify-content:center;margin-top:10px">`
+          + `<button type="button" class="btn btn-secondary btn-sm" id="sc-retry-status-btn">${esc(T('Actualiser mon accès', 'Refresh access'))}</button></div></div>`;
+        if ($('sc-retry-status-btn')) $('sc-retry-status-btn').onclick = () => refreshStatusAndOverview();
+        if (selBar) selBar.hidden = true;
+        if (pagBar) pagBar.hidden = true;
+        return;
+      }
+      if (!sess.active_team_id) {
+        if (titleEl) titleEl.textContent = T('Choisir une équipe', 'Choose a team');
+        container.innerHTML = `<div class="sc-empty-box"><strong>${esc(T('Sélectionnez votre équipe active', 'Select your active team'))}</strong>`
+          + `<p>${esc(T('Choisissez une équipe dans le menu en haut pour lancer une recherche dans le catalogue partagé.', 'Choose a team in the top bar before searching the shared catalog.'))}</p></div>`;
+        if (selBar) selBar.hidden = true;
+        if (pagBar) pagBar.hidden = true;
+        return;
+      }
+    }
+
     if (state.status?.enabled && !state.status?.authenticated) {
       if (titleEl) titleEl.textContent = state.tab === 'decision_makers' ? T('Décideurs', 'Decision makers') : T('Entreprises', 'Companies');
-      container.innerHTML = `<div class="sc-empty-box"><strong>${esc(T('Session expirée ou non connectée', 'Session expired or signed out'))}</strong>`
-        + `<p>${esc(T('Connectez-vous avec votre compte individuel pour rechercher et enrichir les annuaires partagés.', 'Sign in with your individual account to search and enrich shared directories.'))}</p>`
+      container.innerHTML = `<div class="sc-empty-box"><strong>${esc(T('Rechercher dans Lodége', 'Search Lodége'))}</strong>`
+        + `<p>${esc(T('Saisissez un critère puis cliquez sur Rechercher pour découvrir jusqu’à 20 fiches professionnelles, ou connectez-vous avec votre compte Lodége.', 'Enter a criterion and click Search to discover up to 20 business cards, or sign in with your Lodége account.'))}</p>`
         + '<div class="sc-actions-group" style="justify-content:center;margin-top:10px">'
-        + `<button type="button" class="btn btn-primary btn-sm" id="sc-empty-login-btn">${esc(T('Se connecter', 'Sign in'))}</button></div></div>`;
-      if ($('sc-empty-login-btn') && $('sc-login-btn')) $('sc-empty-login-btn').onclick = () => $('sc-login-btn').click();
+        + `<button type="button" class="btn btn-primary btn-sm" id="sc-empty-login-btn">${esc(T('Se connecter', 'Sign in'))}</button>`
+        + `<button type="button" class="btn btn-secondary btn-sm" id="sc-empty-import">${esc(T('Importer un fichier', 'Import a file'))}</button></div></div>`;
+      if ($('sc-empty-login-btn')) $('sc-empty-login-btn').onclick = () => connectToLodegeCatalog();
+      if ($('sc-empty-import')) $('sc-empty-import').onclick = openImportWizard;
       if (selBar) selBar.hidden = true;
       if (pagBar) pagBar.hidden = true;
       return;
@@ -1182,12 +1441,13 @@
     const total = Number(res.total || 0);
     if (titleEl) {
       const noun = state.tab === 'decision_makers'
-        ? (total > 1 ? 'décideurs' : 'décideur')
-        : (total > 1 ? 'entreprises' : 'entreprise');
+        ? (T(total > 1 ? 'décideurs' : 'décideur', total === 1 ? 'decision maker' : 'decision makers'))
+        : (T(total > 1 ? 'entreprises' : 'entreprise', total === 1 ? 'company' : 'companies'));
       titleEl.textContent = `${fmtNum(total)} ${noun}`;
     }
 
     if (!items.length) {
+      if ($('sc-review-bar')) $('sc-review-bar').hidden = true;
       const compCount = Number(state.matchingCompaniesCount || 0);
       const canTryFree = hasConfiguredFreeConnector() && ($('sc-search-mode')?.value || 'internal') === 'internal';
       const usefulBtns = [];
@@ -1228,11 +1488,55 @@
     }
 
     const initials = str => String(str || '?').trim().split(/\s+/).slice(0, 2).map(w => w[0] || '').join('').toUpperCase() || '?';
+    const viewInfo = getVisibleResultItems();
+    const visibleItems = viewInfo.visibleItems;
+    renderReviewBar(viewInfo);
+
+    if (reviewState.active && !visibleItems.length) {
+      const emptyLabel = reviewState.reason === 'all'
+        ? T('Aucune fiche signalée à vérifier sur cette page', 'No records flagged for review on this page')
+        : T('Aucune fiche ne correspond à ce motif sur cette page', 'No records match this reason on this page');
+      container.innerHTML = `<div class="sc-empty-box"><strong>${esc(emptyLabel)}</strong>`
+        + `<p>${esc(T('Vos sélections et filtres de recherche sont conservés. Ce constat concerne uniquement la page affichée.', 'Your selections and search filters are preserved. This applies only to the displayed page.'))}</p>`
+        + `<div class="sc-actions-group" style="justify-content:center;margin-top:10px">`
+        + `<button type="button" class="btn btn-secondary btn-sm" id="sc-review-show-all">${esc(T('Voir toute la page', 'Show full page'))}</button>`
+        + `</div></div>`;
+      if ($('sc-review-show-all')) {
+        $('sc-review-show-all').onclick = () => {
+          reviewState.active = false;
+          reviewState.reason = 'all';
+          renderResults();
+        };
+      }
+      updateSelectionBar();
+      if (pagBar) {
+        pagBar.hidden = false;
+        const totalPages = Math.max(1, Math.ceil((res.total || 0) / (res.page_size || 25)));
+        $('sc-page-info').textContent = `${fmtNum(res.total)} résultat(s) · Page ${res.page} / ${totalPages}`;
+        $('sc-prev-page').disabled = (res.page || 1) <= 1;
+        $('sc-next-page').disabled = !res.has_more;
+      }
+      return;
+    }
+
+    const renderReasonBadges = cardKey => {
+      const entry = viewInfo.reviewEntriesByKey.get(cardKey);
+      if (!entry || !entry.reasons.length) return '';
+      // Avoid duplicating the pre-existing "Sans e-mail pro" chip already shown on decision-maker rows.
+      const badges = state.tab === 'decision_makers'
+        ? entry.reasons.filter(rs => rs.key !== 'no_work_email')
+        : entry.reasons;
+      if (!badges.length) return '';
+      return `<div class="sc-review-reasons">${badges.slice(0, 3).map(rs => (
+        `<span class="sc-badge ${esc(rs.tone)}" title="${esc(rs.detail)}">${esc(rs.label)}</span>`
+      )).join('')}${badges.length > 3 ? `<span class="sc-badge">+${badges.length - 3}</span>` : ''}</div>`;
+    };
 
     if (state.tab === 'decision_makers') {
-      const rowsHtml = items.map((it, idx) => {
+      const rowsHtml = visibleItems.map((it, idx) => {
         const id = it.person_id;
-        const checked = state.selectedIds.has(id) ? 'checked' : '';
+        const cardKey = currentCardKey('decision_makers', it);
+        const checked = state.selectedIds.has(cardKey) ? 'checked' : '';
         const emails = it.shared_emails || [];
         const phones = it.shared_phones || [];
         const linkedins = it.shared_linkedin || [];
@@ -1243,33 +1547,43 @@
         ].filter(Boolean).join('');
         const workCountryLabel = it.work_country || 'Pays à préciser';
         const workLoc = [it.work_city || it.establishment_city, workCountryLabel].filter(Boolean).join(', ');
+        const provLabel = (it.source_code || it.source_name || it.provenance)
+          ? sourceLabelHonest(it.source_code, it.source_name || it.provenance)
+          : '';
+        const freshDate = fmtDateHonest(it.verified_at || it.observed_at || it.updated_at);
+        const provFreshLine = [
+          provLabel ? `${T('Source', 'Source')} : ${provLabel}` : '',
+          freshDate ? `${T('Observé', 'Observed')} : ${freshDate}` : T('Date non renseignée', 'Date not provided'),
+        ].filter(Boolean).join(' · ');
         return `<tr>
           <td><input type="checkbox" class="sc-row-chk" data-id="${esc(id)}" ${checked} aria-label="Sélectionner ${esc(it.full_name)}"></td>
-          <td><div class="sc-name-cell"><span class="sc-avatar" aria-hidden="true">${esc(initials(it.full_name))}</span><div><span class="sc-cell-main">${esc(it.full_name)}</span><span class="sc-cell-sub">${esc(it.title || '—')}</span></div></div></td>
-          <td><span class="sc-cell-main">${esc(it.company_name || '—')}</span><span class="sc-cell-sub">${esc([workLoc, it.industry].filter(Boolean).join(' · '))}</span></td>
+          <td><div class="sc-name-cell"><span class="sc-avatar" aria-hidden="true">${esc(initials(it.full_name))}</span><div><span class="sc-cell-main" data-no-i18n>${esc(it.full_name)}</span><span class="sc-cell-sub" data-no-i18n>${esc(it.title || '—')}</span></div></div></td>
+          <td><span class="sc-cell-main" data-no-i18n>${esc(it.company_name || '—')}</span><span class="sc-cell-sub" data-no-i18n>${esc([workLoc, it.industry].filter(Boolean).join(' · '))}</span></td>
           <td>
             <div>${coordBadges}</div>
-            <span class="sc-cell-sub">${esc(fmtDateHonest(it.verified_at) ? `${T('Observation', 'Observed')} : ${fmtDateHonest(it.verified_at)}` : T('Date non renseignée', 'Date not provided'))}</span>
+            <span class="sc-cell-sub">${esc(provFreshLine)}</span>
+            ${renderReasonBadges(cardKey)}
           </td>
           <td>
-            <button type="button" class="btn btn-secondary btn-sm" data-sc-view-person="${idx}">Voir</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-sc-view-person="${idx}">${T('Voir', 'View')}</button>
           </td>
         </tr>`;
       }).join('');
       container.innerHTML = `<div class="sc-table-wrap"><table class="sc-table">
         <thead><tr>
-          <th style="width:36px"><input type="checkbox" id="sc-chk-all" aria-label="Sélectionner la page"></th>
-          <th>Décideur et fonction</th>
-          <th>Entreprise et lieu</th>
-          <th>Vérification</th>
-          <th>Fiche</th>
+          <th style="width:36px"><input type="checkbox" id="sc-chk-all" aria-label="${T('Sélectionner la page', 'Select page')}"></th>
+          <th>${T('Décideur et fonction', 'Decision maker and role')}</th>
+          <th>${T('Entreprise et lieu', 'Company and location')}</th>
+          <th>${T('Vérification', 'Verification')}</th>
+          <th>${T('Fiche', 'Record')}</th>
         </tr></thead>
         <tbody>${rowsHtml}</tbody>
       </table></div>`;
     } else {
-      const rowsHtml = items.map((it, idx) => {
+      const rowsHtml = visibleItems.map((it, idx) => {
         const id = it.company_id;
-        const checked = state.selectedIds.has(id) ? 'checked' : '';
+        const cardKey = currentCardKey('companies', it);
+        const checked = state.selectedIds.has(cardKey) ? 'checked' : '';
         const estCountryLabel = it.establishment_country || 'Pays à préciser';
         const estLoc = [it.establishment_city, estCountryLabel].filter(Boolean).join(', ');
         const roleBadge = it.is_headquarters
@@ -1285,53 +1599,64 @@
           hasMail ? '<span class="sc-badge accent">E-mail générique</span>' : '',
           !hasPhone && !hasMail ? '<span class="sc-badge">Entreprise seule</span>' : '',
         ].filter(Boolean).join('');
+        const provLabel = (it.source_code || it.source_name || it.provenance)
+          ? sourceLabelHonest(it.source_code, it.source_name || it.provenance)
+          : '';
+        const freshDate = fmtDateHonest(it.verified_at || it.observed_at || it.updated_at);
+        const provFreshLine = [
+          provLabel ? `${T('Source', 'Source')} : ${provLabel}` : '',
+          freshDate ? `${T('Observé', 'Observed')} : ${freshDate}` : T('Date non renseignée', 'Date not provided'),
+        ].filter(Boolean).join(' · ');
         return `<tr>
           <td><input type="checkbox" class="sc-row-chk" data-id="${esc(id)}" ${checked} aria-label="Sélectionner ${esc(it.company_name)}"></td>
-          <td><div class="sc-name-cell"><span class="sc-avatar" aria-hidden="true">${esc(initials(it.company_name))}</span><div><span class="sc-cell-main">${esc(it.company_name)}</span><div>${roleBadge}${statusBadge}</div><span class="sc-cell-sub">${esc(it.industry || it.domain || '—')}</span></div></div></td>
-          <td><span class="sc-cell-main">${esc(estLoc)}</span><span class="sc-cell-sub">${esc(it.domain || '—')}</span></td>
+          <td><div class="sc-name-cell"><span class="sc-avatar" aria-hidden="true">${esc(initials(it.company_name))}</span><div><span class="sc-cell-main" data-no-i18n>${esc(it.company_name)}</span><div>${roleBadge}${statusBadge}</div><span class="sc-cell-sub" data-no-i18n>${esc(it.industry || it.domain || '—')}</span></div></div></td>
+          <td><span class="sc-cell-main" data-no-i18n>${esc(estLoc)}</span><span class="sc-cell-sub" data-no-i18n>${esc(it.domain || '—')}</span></td>
           <td>
             <div>${coordBadges}</div>
-            <span class="sc-cell-sub">${esc(fmtDateHonest(it.verified_at) ? `${T('Observation', 'Observed')} : ${fmtDateHonest(it.verified_at)}` : T('Date non renseignée', 'Date not provided'))}</span>
+            <span class="sc-cell-sub">${esc(provFreshLine)}</span>
+            ${renderReasonBadges(cardKey)}
           </td>
           <td>
-            <button type="button" class="btn btn-secondary btn-sm" data-sc-view-company="${idx}">Voir</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-sc-view-company="${idx}">${T('Voir', 'View')}</button>
           </td>
         </tr>`;
       }).join('');
       container.innerHTML = `<div class="sc-table-wrap"><table class="sc-table">
         <thead><tr>
-          <th style="width:36px"><input type="checkbox" id="sc-chk-all" aria-label="Sélectionner la page"></th>
-          <th>Entreprise</th>
-          <th>Établissement</th>
-          <th>Vérification</th>
-          <th>Fiche</th>
+          <th style="width:36px"><input type="checkbox" id="sc-chk-all" aria-label="${T('Sélectionner la page', 'Select page')}"></th>
+          <th>${T('Entreprise', 'Company')}</th>
+          <th>${T('Établissement', 'Establishment')}</th>
+          <th>${T('Vérification', 'Verification')}</th>
+          <th>${T('Fiche', 'Record')}</th>
         </tr></thead>
         <tbody>${rowsHtml}</tbody>
       </table></div>`;
     }
 
-    // Bind checkboxes & detail drawer open action (preserves scroll position)
+    // Bind checkboxes & detail drawer open action (preserves scroll position & hidden selections)
     const chkAll = $('sc-chk-all');
     if (chkAll) {
-      const ids = items.map(it => state.tab === 'decision_makers' ? it.person_id : it.company_id);
-      chkAll.checked = ids.length > 0 && ids.every(id => state.selectedIds.has(id));
+      const visIds = visibleItems.map(it => currentCardKey(state.tab, it));
+      chkAll.checked = visIds.length > 0 && visIds.every(id => state.selectedIds.has(id));
       chkAll.onchange = () => {
-        ids.forEach(id => chkAll.checked ? state.selectedIds.add(id) : state.selectedIds.delete(id));
+        visIds.forEach(id => chkAll.checked ? state.selectedIds.add(id) : state.selectedIds.delete(id));
         renderResults();
       };
     }
-    container.querySelectorAll('.sc-row-chk').forEach(chk => {
+    container.querySelectorAll('.sc-row-chk').forEach((chk, index) => {
+      const key = currentCardKey(state.tab, visibleItems[index]);
       chk.onchange = () => {
-        if (chk.checked) state.selectedIds.add(chk.dataset.id);
-        else state.selectedIds.delete(chk.dataset.id);
+        if (chk.checked) state.selectedIds.add(key);
+        else state.selectedIds.delete(key);
+        if (chkAll) chkAll.checked = visibleItems.every(it => state.selectedIds.has(currentCardKey(state.tab, it)));
         updateSelectionBar();
       };
     });
     container.querySelectorAll('[data-sc-view-person]').forEach(btn => {
-      btn.onclick = () => openDetailDrawer('decision_makers', items[Number(btn.dataset.scViewPerson)]);
+      btn.onclick = () => openDetailDrawer('decision_makers', visibleItems[Number(btn.dataset.scViewPerson)], visibleItems);
     });
     container.querySelectorAll('[data-sc-view-company]').forEach(btn => {
-      btn.onclick = () => openDetailDrawer('companies', items[Number(btn.dataset.scViewCompany)]);
+      btn.onclick = () => openDetailDrawer('companies', visibleItems[Number(btn.dataset.scViewCompany)], visibleItems);
     });
 
     updateSelectionBar();
@@ -1357,6 +1682,2564 @@
   let proofsState = null;
   let conflictsState = null;
   let corrState = null;
+
+  // ── Quality Review on Current Page & Walkthrough (Gemini 09) ──────────────────────────
+  let reviewSerial = 0;
+  let reviewState = createEmptyReviewState();
+
+  function createEmptyReviewState() {
+    return {
+      active: false,
+      reason: 'all',
+      conflictsStatus: 'idle', // idle | loading | ready | forbidden | error | malformed
+      conflictsItems: [],
+      conflictsError: '',
+      conflictsCheckedAt: null,
+    };
+  }
+
+  // ── Team Lists Panel, Members Viewer & Confirmed 2-Step List Addition (Missions 10–11) ──
+  const LISTS_SERVER_LIMIT = 100;
+  const LISTS_PAGE_SIZE = 25;
+  const LIST_MEMBERS_PAGE_SIZE = 25;
+  let listsPanelSerial = 0;
+  let listsSearchTimer = null;
+  let listsTriggerEl = null;
+  let listsScroll = null;
+  let listsPanelState = createEmptyListsPanelState();
+
+  let listMembersSerial = 0;
+  let listMembersTriggerEl = null;
+  let listMembersSaveBusy = false;
+  let listMembersState = createEmptyListMembersState();
+
+  let addListSerial = 0;
+  let addListBusy = false;
+  let addListTriggerEl = null;
+  let addListCtx = null;
+
+  function createEmptyListsPanelState() {
+    return {
+      status: 'idle', // idle | loading | ready | forbidden | error | malformed
+      items: [],
+      error: '',
+      checkedAt: null,
+      snap: null,
+      teamName: '',
+      search: '',
+      sort: 'date_desc',
+      page: 1,
+      pageSize: LISTS_PAGE_SIZE,
+      total: null,
+      hasMore: false,
+      serverPaged: false,
+    };
+  }
+
+  function createEmptyListMembersState() {
+    return {
+      listId: '',
+      listName: '',
+      status: 'idle', // idle | loading | ready | forbidden | missing | error | malformed
+      items: [],
+      error: '',
+      checkedAt: null,
+      snap: null,
+      teamName: '',
+      entityType: '',
+      page: 1,
+      pageSize: LIST_MEMBERS_PAGE_SIZE,
+      total: 0,
+      hasMore: false,
+      selectedMap: new Map(), // key `${entity_type}:${entity_id}` -> card snapshot
+      confirmOpen: false,
+      saveResult: null,
+    };
+  }
+
+  function memberSelectionKey(it) {
+    return `${it.entity_type}:${it.entity_id}`;
+  }
+
+  function foldListName(s) {
+    return String(s || '')
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function isValidTeamListItem(it) {
+    return Boolean(
+      it && typeof it === 'object'
+      && typeof it.id === 'string' && it.id.trim()
+      && typeof it.name === 'string'
+    );
+  }
+
+  function isValidListMemberItem(it) {
+    return Boolean(
+      it && typeof it === 'object'
+      && (it.entity_type === 'person' || it.entity_type === 'company')
+      && typeof it.entity_id === 'string' && it.entity_id.trim()
+      && typeof it.available === 'boolean'
+    );
+  }
+
+  function clearListMembersDialog(reasonMsg = '') {
+    ++listMembersSerial;
+    listMembersSaveBusy = false;
+    listMembersState = createEmptyListMembersState();
+    if ($('sc-list-members-filter')) $('sc-list-members-filter').value = '';
+    const mm = $('sc-list-members-meta');
+    if (mm) mm.replaceChildren();
+    const me = $('sc-list-members-errors');
+    if (me) { me.hidden = true; me.replaceChildren(); }
+    const mb = $('sc-list-members-body');
+    if (mb) {
+      if (reasonMsg && $('sc-list-members-dialog')?.open) {
+        mb.innerHTML = `<div class="sc-banner warn" role="alert">${esc(reasonMsg)}</div>`;
+      } else {
+        mb.replaceChildren();
+      }
+    }
+    const mp = $('sc-list-members-pagination');
+    if (mp) mp.hidden = true;
+    const mc = $('sc-list-members-confirm-box');
+    if (mc) { mc.hidden = true; mc.replaceChildren(); }
+    const mr = $('sc-list-members-result');
+    if (mr) { mr.hidden = true; mr.className = 'sc-banner'; mr.textContent = ''; }
+    const ms = $('sc-list-members-sel-info');
+    if (ms) ms.textContent = '';
+    const sb = $('sc-list-members-save-btn');
+    if (sb) { sb.disabled = true; sb.textContent = T('Enregistrer dans mes contacts', 'Save to my contacts'); }
+    const cc = $('sc-list-members-cancel-confirm');
+    if (cc) cc.hidden = true;
+    const rf = $('sc-list-members-refresh');
+    if (rf) rf.disabled = Boolean(reasonMsg);
+  }
+
+  function clearListsAndAddListDialogs(reasonMsg = '') {
+    ++listsPanelSerial;
+    if (listsSearchTimer) { clearTimeout(listsSearchTimer); listsSearchTimer = null; }
+    ++addListSerial;
+    addListBusy = false;
+    listsPanelState = createEmptyListsPanelState();
+    addListCtx = null;
+
+    if ($('sc-lists-search')) $('sc-lists-search').value = '';
+    if ($('sc-lists-sort')) $('sc-lists-sort').value = 'date_desc';
+    const lm = $('sc-lists-meta');
+    if (lm) lm.replaceChildren();
+    const le = $('sc-lists-errors');
+    if (le) { le.hidden = true; le.replaceChildren(); }
+    const lb = $('sc-lists-body');
+    if (lb) {
+      if (reasonMsg && $('sc-lists-dialog')?.open) {
+        lb.innerHTML = `<div class="sc-banner warn" role="alert">${esc(reasonMsg)}</div>`;
+      } else {
+        lb.replaceChildren();
+      }
+    }
+    const lp = $('sc-lists-pagination');
+    if (lp) lp.hidden = true;
+    const lr = $('sc-lists-refresh');
+    if (lr) lr.disabled = Boolean(reasonMsg);
+
+    clearListMembersDialog(reasonMsg);
+
+    const as = $('sc-add-list-summary');
+    if (as) {
+      if (reasonMsg && $('sc-add-list-dialog')?.open) {
+        as.innerHTML = `<div class="sc-banner warn" role="alert">${esc(reasonMsg)}</div>`;
+      } else {
+        as.replaceChildren();
+      }
+    }
+    const am = $('sc-add-list-matches');
+    if (am) { am.hidden = true; am.replaceChildren(); }
+    const ast = $('sc-add-list-status');
+    if (ast) { ast.hidden = true; ast.className = 'sc-banner'; ast.textContent = ''; }
+    const ar = $('sc-add-list-refresh-btn');
+    if (ar) { ar.hidden = true; ar.disabled = false; }
+    const ac = $('sc-add-list-confirm');
+    if (ac) ac.disabled = true;
+  }
+
+  function restoreListsFocusAndScroll() {
+    if ($('sc-list-members-dialog')?.open) return;
+    if (listsScroll) {
+      const { y, wrapTop } = listsScroll;
+      listsScroll = null;
+      const wrap = document.querySelector('#sc-results-area .sc-table-wrap');
+      if (wrap && typeof wrapTop === 'number') wrap.scrollTop = wrapTop;
+      if (typeof y === 'number') window.scrollTo({ top: y, behavior: 'auto' });
+    }
+    const el = listsTriggerEl;
+    listsTriggerEl = null;
+    if (el && el.isConnected && typeof el.focus === 'function') {
+      setTimeout(() => {
+        if (el.isConnected && !$('sc-lists-dialog')?.open && !$('sc-add-list-dialog')?.open && !$('sc-list-members-dialog')?.open) {
+          el.focus({ preventScroll: true });
+        }
+      }, 0);
+    }
+  }
+
+  function openListsDialog() {
+    const dlg = $('sc-lists-dialog');
+    if (!dlg || !state.status?.authenticated || !activeSession().active_team_id) return;
+    if (!dlg.open) {
+      listsTriggerEl = document.activeElement;
+      const wrap = document.querySelector('#sc-results-area .sc-table-wrap');
+      listsScroll = { y: window.scrollY, wrapTop: wrap ? wrap.scrollTop : null };
+    }
+    listsPanelState.search = $('sc-lists-search')?.value || '';
+    listsPanelState.sort = $('sc-lists-sort')?.value || 'date_desc';
+    listsPanelState.page = 1;
+    listsPanelState.snap = currentContextSnapshot('lists');
+    listsPanelState.teamName = activeTeamDisplayName();
+    if (!dlg.open) dlg.showModal();
+    loadTeamListsReadOnly({ page: 1 });
+  }
+
+  async function loadTeamListsReadOnly(opts = {}) {
+    const snap = currentContextSnapshot('lists');
+    if (!snap.authenticated || !snap.teamId) {
+      clearListsAndAddListDialogs(qualityContextChangedMsg());
+      return;
+    }
+    if (typeof opts.page === 'number' && opts.page >= 1) {
+      listsPanelState.page = opts.page;
+    }
+    const rawQ = $('sc-lists-search') ? $('sc-lists-search').value.trim() : (listsPanelState.search || '');
+    const sortVal = $('sc-lists-sort') ? ($('sc-lists-sort').value || 'date_desc') : (listsPanelState.sort || 'date_desc');
+    listsPanelState.search = rawQ;
+    listsPanelState.sort = sortVal;
+
+    const serial = ++listsPanelSerial;
+    listsPanelState.snap = snap;
+    listsPanelState.teamName = activeTeamDisplayName();
+    listsPanelState.status = 'loading';
+    listsPanelState.error = '';
+    renderListsDialog();
+
+    const params = new URLSearchParams();
+    if (rawQ) params.set('q', rawQ);
+    params.set('sort', sortVal);
+    params.set('page', String(listsPanelState.page || 1));
+    params.set('page_size', String(LISTS_PAGE_SIZE));
+    const url = `/api/shared-catalog/lists?${params.toString()}`;
+
+    try {
+      const res = await req(url);
+      if (serial !== listsPanelSerial || !sameQualityContext(snap)) return;
+      if (!res || typeof res !== 'object' || !Array.isArray(res.items) || !res.items.every(isValidTeamListItem)) {
+        listsPanelState.status = 'malformed';
+        listsPanelState.items = [];
+        listsPanelState.serverPaged = false;
+        listsPanelState.total = null;
+        listsPanelState.hasMore = false;
+        listsPanelState.error = T(
+          'Réponse serveur mal formée : impossible d’afficher les listes.',
+          'Malformed server response: unable to display lists.'
+        );
+      } else {
+        const isServerPaged = (
+          typeof res.total === 'number'
+          && typeof res.page === 'number'
+          && typeof res.has_more === 'boolean'
+        );
+        listsPanelState.status = 'ready';
+        listsPanelState.items = res.items;
+        listsPanelState.serverPaged = isServerPaged;
+        listsPanelState.total = isServerPaged ? res.total : null;
+        listsPanelState.page = isServerPaged ? Math.max(1, res.page) : 1;
+        listsPanelState.pageSize = (isServerPaged && typeof res.page_size === 'number' && res.page_size > 0)
+          ? res.page_size
+          : LISTS_PAGE_SIZE;
+        listsPanelState.hasMore = isServerPaged ? Boolean(res.has_more) : false;
+        listsPanelState.checkedAt = new Date().toISOString();
+        if (!rawQ && (!isServerPaged || listsPanelState.page === 1)) {
+          state.lists = res.items;
+          populateListDropdowns();
+        }
+      }
+    } catch (e) {
+      if (serial !== listsPanelSerial || !sameQualityContext(snap)) return;
+      listsPanelState.items = [];
+      listsPanelState.serverPaged = false;
+      listsPanelState.total = null;
+      listsPanelState.hasMore = false;
+      if (e.status === 403) {
+        listsPanelState.status = 'forbidden';
+        listsPanelState.error = T(
+          'Accès refusé (403) : vous n’avez pas les droits pour consulter les listes de cette équipe.',
+          'Access denied (403): you do not have permission to view lists for this team.'
+        );
+      } else {
+        listsPanelState.status = 'error';
+        listsPanelState.error = e.message || T('Service indisponible.', 'Service unavailable.');
+      }
+    }
+    if (serial === listsPanelSerial && sameQualityContext(snap)) {
+      renderListsDialog();
+    }
+  }
+
+  function renderListsDialog() {
+    const dlg = $('sc-lists-dialog');
+    const metaEl = $('sc-lists-meta');
+    const errEl = $('sc-lists-errors');
+    const bodyEl = $('sc-lists-body');
+    const refreshBtn = $('sc-lists-refresh');
+    const pagEl = $('sc-lists-pagination');
+    if (!dlg || !metaEl || !errEl || !bodyEl) return;
+
+    if (listsPanelState.snap && !sameQualityContext(listsPanelState.snap)) {
+      clearListsAndAddListDialogs(qualityContextChangedMsg());
+      return;
+    }
+
+    if (refreshBtn) refreshBtn.disabled = listsPanelState.status === 'loading';
+    const metaParts = [];
+    const teamLbl = listsPanelState.teamName || activeTeamDisplayName();
+    if (teamLbl) {
+      metaParts.push(`<span><strong>${esc(T('Équipe', 'Team'))} :</strong> <span data-no-i18n>${esc(teamLbl)}</span></span>`);
+    }
+    if (listsPanelState.status === 'loading') {
+      metaParts.push(`<span>${esc(T('Chargement des listes…', 'Loading lists…'))}</span>`);
+    } else if (listsPanelState.checkedAt) {
+      metaParts.push(`<span><strong>${esc(T('Actualisé à', 'Refreshed at'))} :</strong> ${esc(fmtDateTime(listsPanelState.checkedAt))}</span>`);
+    }
+    if (listsPanelState.status === 'ready') {
+      if (listsPanelState.serverPaged && typeof listsPanelState.total === 'number') {
+        const totalPages = Math.max(1, Math.ceil(listsPanelState.total / (listsPanelState.pageSize || LISTS_PAGE_SIZE)));
+        metaParts.push(`<span>${esc(T(
+          `Page ${fmtNum(listsPanelState.page)} / ${fmtNum(totalPages)} · ${fmtNum(listsPanelState.total)} liste(s)`,
+          `Page ${fmtNum(listsPanelState.page)} / ${fmtNum(totalPages)} · ${fmtNum(listsPanelState.total)} list(s)`
+        ))}</span>`);
+      } else {
+        metaParts.push(`<span>${esc(T(`${fmtNum(listsPanelState.items.length)} liste(s) affichée(s)`, `${fmtNum(listsPanelState.items.length)} list(s) shown`))}</span>`);
+        if (listsPanelState.items.length >= LISTS_SERVER_LIMIT) {
+          metaParts.push(`<span><strong>${esc(T(
+            `Limite atteinte : au maximum ${LISTS_SERVER_LIMIT} listes récentes retournées (total non garanti).`,
+            `Limit reached: at most ${LISTS_SERVER_LIMIT} recent lists returned (total not guaranteed).`
+          ))}</strong></span>`);
+        }
+      }
+    }
+    metaEl.innerHTML = metaParts.join('');
+
+    if (listsPanelState.status === 'forbidden' || listsPanelState.status === 'error' || listsPanelState.status === 'malformed') {
+      errEl.hidden = false;
+      errEl.innerHTML = `<strong>${esc(T('Impossible de lire les listes :', 'Unable to read lists:'))}</strong> <span data-no-i18n>${esc(listsPanelState.error)}</span>`;
+      bodyEl.innerHTML = `<div class="sc-activity-empty"><strong>${esc(T('Listes indisponibles', 'Lists unavailable'))}</strong><span>${esc(T('Une erreur de lecture ne signifie pas que votre équipe n’a aucune liste.', 'A read error does not mean your team has no lists.'))}</span></div>`;
+      if (pagEl) pagEl.hidden = true;
+      return;
+    }
+    errEl.hidden = true;
+    errEl.replaceChildren();
+
+    if (listsPanelState.status === 'loading' && !listsPanelState.items.length) {
+      bodyEl.innerHTML = `<div class="sc-activity-empty">${esc(T('Chargement des listes de votre équipe…', 'Loading your team lists…'))}</div>`;
+      if (pagEl) pagEl.hidden = true;
+      return;
+    }
+
+    const rawSearch = $('sc-lists-search') ? $('sc-lists-search').value : (listsPanelState.search || '');
+    const sortKey = $('sc-lists-sort') ? ($('sc-lists-sort').value || 'date_desc') : (listsPanelState.sort || 'date_desc');
+    let displayed = listsPanelState.items.slice();
+
+    if (!listsPanelState.serverPaged) {
+      // Legacy server fallback (no total/page/has_more): client-side filter & sort
+      const q = foldListName(rawSearch);
+      displayed = displayed.filter(l => !q || foldListName(l.name).includes(q));
+      const listCountSort = val => (val === null || val === undefined || val === '' || Number.isNaN(Number(val))) ? -1 : Number(val);
+      displayed.sort((a, b) => {
+        if (sortKey === 'name_asc') {
+          return foldListName(a.name).localeCompare(foldListName(b.name), loc());
+        }
+        if (sortKey === 'count_desc') {
+          const ca = listCountSort(a.item_count);
+          const cb = listCountSort(b.item_count);
+          return cb - ca || foldListName(a.name).localeCompare(foldListName(b.name), loc());
+        }
+        const ta = a.created_at ? Date.parse(a.created_at) : NaN;
+        const tb = b.created_at ? Date.parse(b.created_at) : NaN;
+        if (Number.isNaN(ta) && Number.isNaN(tb)) return 0;
+        if (Number.isNaN(ta)) return 1;
+        if (Number.isNaN(tb)) return -1;
+        return tb - ta;
+      });
+    }
+
+    if (!listsPanelState.items.length) {
+      if (rawSearch.trim()) {
+        bodyEl.innerHTML = `<div class="sc-activity-empty"><strong>${esc(T('Aucune liste ne correspond à cette recherche', 'No lists match this search'))}</strong></div>`;
+      } else {
+        bodyEl.innerHTML = `<div class="sc-activity-empty"><strong>${esc(T('Aucune liste enregistrée pour cette équipe', 'No lists saved for this team yet'))}</strong><span>${esc(T('Sélectionnez des fiches puis saisissez un nom de liste pour en créer une.', 'Select records then enter a list name to create one.'))}</span></div>`;
+      }
+      if (pagEl) pagEl.hidden = true;
+      return;
+    }
+
+    if (!displayed.length) {
+      bodyEl.innerHTML = `<div class="sc-activity-empty"><strong>${esc(T('Aucune liste ne correspond à cette recherche', 'No lists match this search'))}</strong></div>`;
+      if (pagEl) pagEl.hidden = true;
+      return;
+    }
+
+    bodyEl.innerHTML = `<div class="sc-lists-grid">${displayed.map((l, idx) => {
+      const countTxt = fmtOptNum(l.item_count);
+      const dateTxt = fmtDateHonest(l.created_at) || T('Date non renseignée', 'Date not provided');
+      return `<div class="sc-list-card">
+        <div class="sc-list-card-main">
+          <strong data-no-i18n>${esc(l.name)}</strong>
+          <div class="sc-list-card-meta">${esc(T('Membres', 'Members'))} : <b>${esc(countTxt)}</b> · ${esc(T('Créée le', 'Created'))} : ${esc(dateTxt)}</div>
+        </div>
+        <div class="sc-list-card-actions">
+          <button type="button" class="btn btn-secondary btn-sm" data-open-list-members="${idx}">${esc(T('Ouvrir les membres', 'Open members'))}</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-pick-list="${idx}">${esc(T('Choisir cette liste', 'Select this list'))}</button>
+        </div>
+      </div>`;
+    }).join('')}</div>`;
+
+    if (pagEl) {
+      if (listsPanelState.serverPaged && typeof listsPanelState.total === 'number') {
+        const totalPages = Math.max(1, Math.ceil(listsPanelState.total / (listsPanelState.pageSize || LISTS_PAGE_SIZE)));
+        pagEl.hidden = false;
+        const info = $('sc-lists-page-info');
+        if (info) {
+          info.textContent = T(
+            `Page ${fmtNum(listsPanelState.page)} / ${fmtNum(totalPages)} · ${fmtNum(listsPanelState.total)} liste(s)`,
+            `Page ${fmtNum(listsPanelState.page)} / ${fmtNum(totalPages)} · ${fmtNum(listsPanelState.total)} list(s)`
+          );
+        }
+        if ($('sc-lists-prev')) $('sc-lists-prev').disabled = listsPanelState.page <= 1 || listsPanelState.status === 'loading';
+        if ($('sc-lists-next')) $('sc-lists-next').disabled = !listsPanelState.hasMore || listsPanelState.status === 'loading';
+      } else {
+        pagEl.hidden = true;
+      }
+    }
+
+    bodyEl.querySelectorAll('[data-open-list-members]').forEach(btn => {
+      btn.onclick = () => {
+        const picked = displayed[Number(btn.dataset.openListMembers)];
+        if (!picked) return;
+        openListMembersDialog(picked, btn);
+      };
+    });
+
+    bodyEl.querySelectorAll('[data-pick-list]').forEach(btn => {
+      btn.onclick = () => {
+        const picked = displayed[Number(btn.dataset.pickList)];
+        if (!picked) return;
+        const sel = $('sc-target-list-select');
+        if (sel) {
+          if (![...sel.options].some(o => o.value === picked.id)) {
+            sel.insertAdjacentHTML('beforeend', `<option value="${esc(picked.id)}" data-name="${esc(picked.name)}">${esc(picked.name)} (${fmtOptNum(picked.item_count)})</option>`);
+          }
+          sel.value = picked.id;
+        }
+        if ($('sc-new-list-input')) $('sc-new-list-input').value = '';
+        dlg.close();
+      };
+    });
+  }
+
+  function openListMembersDialog(listObj, triggerEl = null) {
+    const dlg = $('sc-list-members-dialog');
+    if (!dlg || !listObj || !state.status?.authenticated || !activeSession().active_team_id) return;
+    listMembersTriggerEl = triggerEl || document.activeElement;
+    listMembersState = createEmptyListMembersState();
+    listMembersState.listId = listObj.id;
+    listMembersState.listName = listObj.name;
+    listMembersState.snap = currentContextSnapshot('lists');
+    listMembersState.teamName = activeTeamDisplayName();
+    if ($('sc-list-members-filter')) $('sc-list-members-filter').value = '';
+    if (!dlg.open) dlg.showModal();
+    loadListMembers({ page: 1 });
+  }
+
+  async function loadListMembers(opts = {}) {
+    const snap = listMembersState.snap || currentContextSnapshot('lists');
+    if (!snap.authenticated || !snap.teamId || !sameQualityContext(snap)) {
+      clearListsAndAddListDialogs(qualityContextChangedMsg());
+      return;
+    }
+    if (!listMembersState.listId) return;
+    if (typeof opts.page === 'number' && opts.page >= 1) {
+      listMembersState.page = opts.page;
+    }
+    const entityType = $('sc-list-members-filter') ? $('sc-list-members-filter').value : listMembersState.entityType;
+    listMembersState.entityType = (entityType === 'person' || entityType === 'company') ? entityType : '';
+    listMembersState.confirmOpen = false;
+    const serial = ++listMembersSerial;
+    listMembersState.status = 'loading';
+    listMembersState.error = '';
+    renderListMembersDialog();
+
+    const params = new URLSearchParams();
+    params.set('page', String(listMembersState.page || 1));
+    params.set('page_size', String(LIST_MEMBERS_PAGE_SIZE));
+    if (listMembersState.entityType) params.set('entity_type', listMembersState.entityType);
+    const url = `/api/shared-catalog/lists/${encodeURIComponent(listMembersState.listId)}/items?${params.toString()}`;
+
+    try {
+      const res = await req(url);
+      if (serial !== listMembersSerial || !sameQualityContext(snap)) return;
+      if (!res || typeof res !== 'object' || !Array.isArray(res.items) || !res.items.every(isValidListMemberItem)) {
+        listMembersState.status = 'malformed';
+        listMembersState.items = [];
+        listMembersState.error = T(
+          'Réponse serveur mal formée : impossible d’afficher les membres.',
+          'Malformed server response: unable to display members.'
+        );
+      } else {
+        listMembersState.status = 'ready';
+        listMembersState.items = res.items;
+        if (typeof res.name === 'string' && res.name) listMembersState.listName = res.name;
+        listMembersState.total = typeof res.total === 'number' ? res.total : res.items.length;
+        listMembersState.page = typeof res.page === 'number' ? Math.max(1, res.page) : (listMembersState.page || 1);
+        listMembersState.pageSize = typeof res.page_size === 'number' && res.page_size > 0 ? res.page_size : LIST_MEMBERS_PAGE_SIZE;
+        listMembersState.hasMore = typeof res.has_more === 'boolean' ? res.has_more : false;
+        listMembersState.checkedAt = new Date().toISOString();
+      }
+    } catch (e) {
+      if (serial !== listMembersSerial || !sameQualityContext(snap)) return;
+      listMembersState.items = [];
+      if (e.status === 429) {
+        listMembersState.status = 'quota';
+        listMembersState.error = T(
+          'Limite de consultation de fiches distinctes atteinte (429). Aucune donnée de cette page n’a été chargée ; aucune relance automatique n’est effectuée.',
+          'Distinct-card consultation limit reached (429). No data from this page was loaded; no automatic retry will occur.'
+        );
+      } else if (e.status === 409) {
+        listMembersState.status = 'error';
+        listMembersState.error = T(
+          'Conflit d’équipe active (409) : l’équipe a changé sur le serveur. Actualisez les listes avant de réessayer.',
+          'Active team conflict (409): the team changed on the server. Refresh lists before retrying.'
+        );
+      } else if (e.status === 403) {
+        listMembersState.status = 'forbidden';
+        listMembersState.error = T(
+          'Accès refusé (403) : vous n’avez pas les droits pour lire les membres de cette liste.',
+          'Access denied (403): you do not have permission to read members of this list.'
+        );
+      } else if (e.status === 404 || e.status === 405) {
+        listMembersState.status = 'missing';
+        listMembersState.error = T(
+          'Endpoint des membres indisponible ou liste introuvable (404/405). Un ancien serveur peut ne pas encore exposer les membres.',
+          'Members endpoint unavailable or list not found (404/405). An older server may not expose list members yet.'
+        );
+      } else {
+        listMembersState.status = 'error';
+        listMembersState.error = e.message || T('Service indisponible.', 'Service unavailable.');
+      }
+    }
+    if (serial === listMembersSerial && sameQualityContext(snap)) {
+      renderListMembersDialog();
+    }
+  }
+
+  function getVisibleSelectedMembers() {
+    const visibleAvailKeys = new Set(
+      listMembersState.items.filter(it => it.available).map(memberSelectionKey)
+    );
+    const out = [];
+    for (const [k, card] of listMembersState.selectedMap.entries()) {
+      if (visibleAvailKeys.has(k)) out.push(card);
+    }
+    return out;
+  }
+
+  function renderListMembersDialog() {
+    const dlg = $('sc-list-members-dialog');
+    if (!dlg) return;
+    if (listMembersState.snap && !sameQualityContext(listMembersState.snap)) {
+      clearListsAndAddListDialogs(qualityContextChangedMsg());
+      return;
+    }
+
+    const titleEl = $('sc-list-members-title');
+    if (titleEl) {
+      titleEl.textContent = listMembersState.listName
+        ? `${T('Membres', 'Members')} · ${listMembersState.listName}`
+        : T('Membres de la liste', 'List members');
+    }
+
+    const metaEl = $('sc-list-members-meta');
+    const errEl = $('sc-list-members-errors');
+    const bodyEl = $('sc-list-members-body');
+    const pagEl = $('sc-list-members-pagination');
+    const selInfoEl = $('sc-list-members-sel-info');
+    const selPageEl = $('sc-list-members-select-page');
+    const clearBtn = $('sc-list-members-clear-sel');
+    const saveBtn = $('sc-list-members-save-btn');
+    const confirmBox = $('sc-list-members-confirm-box');
+    const cancelConfirmBtn = $('sc-list-members-cancel-confirm');
+    const resultEl = $('sc-list-members-result');
+    const refreshBtn = $('sc-list-members-refresh');
+
+    if (refreshBtn) refreshBtn.disabled = listMembersState.status === 'loading' || listMembersSaveBusy;
+
+    const metaParts = [];
+    if (listMembersState.teamName) {
+      metaParts.push(`<span><strong>${esc(T('Équipe', 'Team'))} :</strong> <span data-no-i18n>${esc(listMembersState.teamName)}</span></span>`);
+    }
+    if (listMembersState.status === 'loading') {
+      metaParts.push(`<span>${esc(T('Chargement des membres…', 'Loading members…'))}</span>`);
+    } else if (listMembersState.checkedAt) {
+      metaParts.push(`<span><strong>${esc(T('Actualisé à', 'Refreshed at'))} :</strong> ${esc(fmtDateTime(listMembersState.checkedAt))}</span>`);
+    }
+    if (listMembersState.status === 'ready') {
+      metaParts.push(`<span>${esc(T(`${fmtNum(listMembersState.total)} membre(s)`, `${fmtNum(listMembersState.total)} member(s)`))}</span>`);
+    }
+    if (metaEl) metaEl.innerHTML = metaParts.join('');
+
+    if (resultEl) {
+      if (listMembersState.saveResult) {
+        const sr = listMembersState.saveResult;
+        const parts = [];
+        if (sr.created > 0) parts.push(T(`${fmtNum(sr.created)} créé(e)(s)`, `${fmtNum(sr.created)} created`));
+        if (sr.existing > 0) parts.push(T(`${fmtNum(sr.existing)} déjà présent(e)(s) / complété(e)(s)`, `${fmtNum(sr.existing)} already present / merged`));
+        if (sr.failed > 0) parts.push(T(`${fmtNum(sr.failed)} en échec`, `${fmtNum(sr.failed)} failed`));
+        if (sr.error) parts.push(sr.error);
+        resultEl.hidden = false;
+        resultEl.className = `sc-banner ${sr.tone}`;
+        resultEl.textContent = `${T('Résultat contacts privés :', 'Private contacts result:')} ${parts.join(' · ')}`;
+      } else {
+        resultEl.hidden = true;
+        resultEl.textContent = '';
+      }
+    }
+
+    const visAvail = listMembersState.items.filter(it => it.available);
+    const visSelected = getVisibleSelectedMembers();
+    const totalSelected = listMembersState.selectedMap.size;
+    const hiddenSelected = Math.max(0, totalSelected - visSelected.length);
+
+    if (selPageEl) {
+      selPageEl.disabled = !visAvail.length || listMembersSaveBusy || listMembersState.status !== 'ready';
+      selPageEl.checked = visAvail.length > 0 && visSelected.length === visAvail.length;
+      selPageEl.indeterminate = visSelected.length > 0 && visSelected.length < visAvail.length;
+    }
+    if (clearBtn) clearBtn.disabled = totalSelected === 0 || listMembersSaveBusy;
+    if (selInfoEl) {
+      if (totalSelected === 0) {
+        selInfoEl.textContent = T('Aucune fiche sélectionnée.', 'No record selected.');
+      } else {
+        let msg = T(
+          `${fmtNum(visSelected.length)} sélectionnée(s) sur cette page`,
+          `${fmtNum(visSelected.length)} selected on this page`
+        );
+        if (hiddenSelected > 0) {
+          msg += ` · ${T(
+            `${fmtNum(hiddenSelected)} hors vue actuelle (non incluse(s) dans l’action tant qu’elle(s) ne sont pas visibles)`,
+            `${fmtNum(hiddenSelected)} outside current view (excluded from action while hidden)`
+          )}`;
+        }
+        selInfoEl.textContent = msg;
+      }
+    }
+
+    if (saveBtn) {
+      saveBtn.disabled = visSelected.length === 0 || listMembersSaveBusy || listMembersState.status !== 'ready';
+      saveBtn.textContent = listMembersState.confirmOpen
+        ? T('Confirmer l’enregistrement', 'Confirm save')
+        : T('Enregistrer dans mes contacts', 'Save to my contacts');
+    }
+    if (cancelConfirmBtn) {
+      cancelConfirmBtn.hidden = !listMembersState.confirmOpen || listMembersSaveBusy;
+    }
+    if (confirmBox) {
+      if (listMembersState.confirmOpen && visSelected.length > 0) {
+        const nbPeople = visSelected.filter(c => c.entity_type === 'person').length;
+        const nbCompanies = visSelected.filter(c => c.entity_type === 'company').length;
+        confirmBox.hidden = false;
+        confirmBox.innerHTML = `<strong>${esc(T('Confirmation avant enregistrement dans vos contacts privés', 'Confirm before saving to your private contacts'))}</strong>
+          <div>${esc(T(
+            `${fmtNum(visSelected.length)} fiche(s) visible(s) sélectionnée(s) : ${fmtNum(nbPeople)} personne(s), ${fmtNum(nbCompanies)} entreprise(s).`,
+            `${fmtNum(visSelected.length)} visible selected record(s): ${fmtNum(nbPeople)} people, ${fmtNum(nbCompanies)} companies.`
+          ))}</div>
+          ${hiddenSelected > 0 ? `<div class="sc-member-meta">${esc(T(
+            `Attention : ${fmtNum(hiddenSelected)} sélection(s) masquée(s) par le filtre ou la pagination ne seront PAS enregistrées lors de cette validation.`,
+            `Note: ${fmtNum(hiddenSelected)} selection(s) hidden by filter or pagination will NOT be saved in this confirmation.`
+          ))}</div>` : ''}
+          <div class="sc-member-meta">${esc(T('Provenance « Catalogue commun » conservée. Aucun e-mail envoyé.', 'Shared catalog provenance preserved. No email sent.'))}</div>`;
+      } else {
+        confirmBox.hidden = true;
+        confirmBox.replaceChildren();
+      }
+    }
+
+    if (listMembersState.status === 'forbidden' || listMembersState.status === 'missing' || listMembersState.status === 'quota' || listMembersState.status === 'error' || listMembersState.status === 'malformed') {
+      if (errEl) {
+        errEl.hidden = false;
+        errEl.innerHTML = `<strong>${esc(T('Impossible de lire les membres :', 'Unable to read members:'))}</strong> <span data-no-i18n>${esc(listMembersState.error)}</span>`;
+      }
+      if (bodyEl) {
+        const emptyHeading = listMembersState.status === 'quota'
+          ? T('Quota de consultation atteint', 'Consultation quota reached')
+          : T('Membres indisponibles', 'Members unavailable');
+        const emptySub = listMembersState.status === 'quota'
+          ? T('Votre recherche, vos filtres et votre contexte restent intacts. Attendez la fin de la fenêtre de quota avant de réessayer.', 'Your search, filters, and context remain intact. Wait for the quota window to reset before retrying.')
+          : T('Une erreur de lecture ne signifie pas que cette liste est vide.', 'A read error does not mean this list is empty.');
+        bodyEl.innerHTML = `<div class="sc-activity-empty"><strong>${esc(emptyHeading)}</strong><span>${esc(emptySub)}</span></div>`;
+      }
+      if (pagEl) pagEl.hidden = true;
+      return;
+    }
+    if (errEl) { errEl.hidden = true; errEl.replaceChildren(); }
+
+    if (listMembersState.status === 'loading' && !listMembersState.items.length) {
+      if (bodyEl) bodyEl.innerHTML = `<div class="sc-activity-empty">${esc(T('Chargement des membres…', 'Loading members…'))}</div>`;
+      if (pagEl) pagEl.hidden = true;
+      return;
+    }
+
+    if (!listMembersState.items.length) {
+      if (bodyEl) {
+        bodyEl.innerHTML = `<div class="sc-activity-empty"><strong>${esc(T('Aucun membre dans cette vue', 'No members in this view'))}</strong><span>${esc(T(
+          listMembersState.entityType ? 'Essayez le filtre « Tous ».' : 'Ajoutez des fiches depuis la recherche pour remplir cette liste.',
+          listMembersState.entityType ? 'Try the "All" filter.' : 'Add records from search to populate this list.'
+        ))}</span></div>`;
+      }
+      if (pagEl) pagEl.hidden = true;
+      return;
+    }
+
+    if (bodyEl) {
+      bodyEl.innerHTML = `<div class="sc-member-list">${listMembersState.items.map((it, idx) => {
+        const key = memberSelectionKey(it);
+        const typeLbl = it.entity_type === 'person' ? T('Personne', 'Person') : T('Entreprise', 'Company');
+        if (!it.available) {
+          return `<div class="sc-member-row is-unavailable">
+            <input type="checkbox" class="sc-member-check" disabled aria-label="${esc(T('Fiche indisponible', 'Unavailable record'))}">
+            <div class="sc-member-main">
+              <div class="sc-member-title-line">
+                <strong>${esc(T('Fiche retirée ou indisponible', 'Withdrawn or unavailable record'))}</strong>
+                <span class="sc-badge">${esc(typeLbl)}</span>
+                <span class="sc-badge bad">${esc(T('Indisponible', 'Unavailable'))}</span>
+              </div>
+              <div class="sc-member-meta">${esc(T('Les données de cette fiche ne sont plus exposées.', 'This record data is no longer exposed.'))}</div>
+            </div>
+          </div>`;
+        }
+        const checked = listMembersState.selectedMap.has(key);
+        const heading = it.entity_type === 'person' ? (it.full_name || T('Nom non renseigné', 'Unnamed')) : (it.company_name || it.domain || T('Entreprise', 'Company'));
+        const details = [];
+        if (it.entity_type === 'person') {
+          if (it.title) details.push(it.title);
+          if (it.company_name) details.push(it.company_name);
+          const locTxt = [it.work_city || it.establishment_city, it.work_country || it.company_hq_country].filter(Boolean).join(', ');
+          if (locTxt) details.push(locTxt);
+          if (Array.isArray(it.shared_emails) && it.shared_emails.length) details.push(it.shared_emails[0]);
+        } else {
+          if (it.domain) details.push(it.domain);
+          const locTxt = [it.establishment_city, it.establishment_country || it.hq_country].filter(Boolean).join(', ');
+          if (locTxt) details.push(locTxt);
+          if (it.industry) details.push(it.industry);
+          if (Array.isArray(it.generic_emails) && it.generic_emails.length) details.push(it.generic_emails[0]);
+        }
+        return `<div class="sc-member-row">
+          <input type="checkbox" class="sc-member-check" data-member-idx="${idx}" ${checked ? 'checked' : ''} ${listMembersSaveBusy ? 'disabled' : ''} aria-label="${esc(T(`Sélectionner ${heading}`, `Select ${heading}`))}">
+          <div class="sc-member-main">
+            <div class="sc-member-title-line">
+              <strong data-no-i18n>${esc(heading)}</strong>
+              <span class="sc-badge ${it.entity_type === 'person' ? 'accent' : ''}">${esc(typeLbl)}</span>
+            </div>
+            ${details.length ? `<div class="sc-member-meta" data-no-i18n>${esc(details.join(' · '))}</div>` : ''}
+          </div>
+        </div>`;
+      }).join('')}</div>`;
+
+      bodyEl.querySelectorAll('[data-member-idx]').forEach(cb => {
+        cb.onchange = () => {
+          const it = listMembersState.items[Number(cb.dataset.memberIdx)];
+          if (!it || !it.available) return;
+          const k = memberSelectionKey(it);
+          if (cb.checked) listMembersState.selectedMap.set(k, it);
+          else listMembersState.selectedMap.delete(k);
+          listMembersState.confirmOpen = false;
+          renderListMembersDialog();
+        };
+      });
+    }
+
+    if (pagEl) {
+      const totalPages = Math.max(1, Math.ceil((listMembersState.total || 0) / (listMembersState.pageSize || LIST_MEMBERS_PAGE_SIZE)));
+      pagEl.hidden = false;
+      const info = $('sc-list-members-page-info');
+      if (info) {
+        info.textContent = T(
+          `Page ${fmtNum(listMembersState.page)} / ${fmtNum(totalPages)} · ${fmtNum(listMembersState.total)} membre(s)`,
+          `Page ${fmtNum(listMembersState.page)} / ${fmtNum(totalPages)} · ${fmtNum(listMembersState.total)} member(s)`
+        );
+      }
+      if ($('sc-list-members-prev')) $('sc-list-members-prev').disabled = listMembersState.page <= 1 || listMembersState.status === 'loading' || listMembersSaveBusy;
+      if ($('sc-list-members-next')) $('sc-list-members-next').disabled = !listMembersState.hasMore || listMembersState.status === 'loading' || listMembersSaveBusy;
+    }
+  }
+
+  async function handleListMembersSaveAction() {
+    if (listMembersSaveBusy) return;
+    const visSelected = getVisibleSelectedMembers();
+    if (!visSelected.length) return;
+    if (!listMembersState.confirmOpen) {
+      listMembersState.confirmOpen = true;
+      listMembersState.saveResult = null;
+      renderListMembersDialog();
+      return;
+    }
+    const snap = listMembersState.snap || currentContextSnapshot('lists');
+    if (!snap.authenticated || !snap.teamId || !sameQualityContext(snap)) {
+      clearListsAndAddListDialogs(qualityContextChangedMsg());
+      return;
+    }
+    listMembersSaveBusy = true;
+    listMembersState.saveResult = null;
+    renderListMembersDialog();
+
+    const people = visSelected.filter(it => it.entity_type === 'person');
+    const companies = visSelected.filter(it => it.entity_type === 'company');
+    let createdCount = 0;
+    let existingCount = 0;
+    let failedCount = 0;
+    const failMessages = [];
+
+    for (const group of [{ kind: 'person', items: people }, { kind: 'company', items: companies }]) {
+      if (!group.items.length) continue;
+      try {
+        const res = await req('/api/shared-catalog/save-to-crm', postJson({ kind: group.kind, items: group.items }));
+        if (!sameQualityContext(snap)) { listMembersSaveBusy = false; return; }
+        const results = Array.isArray(res?.results) ? res.results : [];
+        if (results.length > 0) {
+          for (const rr of results) {
+            if (rr && rr.created === true) createdCount += 1;
+            else existingCount += 1;
+          }
+          if (results.length < group.items.length) {
+            failedCount += group.items.length - results.length;
+          }
+        } else if (typeof res?.saved_count === 'number') {
+          existingCount += res.saved_count;
+          if (res.saved_count < group.items.length) failedCount += group.items.length - res.saved_count;
+        } else {
+          failedCount += group.items.length;
+        }
+        group.items.forEach(it => listMembersState.selectedMap.delete(memberSelectionKey(it)));
+      } catch (e) {
+        if (!sameQualityContext(snap)) { listMembersSaveBusy = false; return; }
+        failedCount += group.items.length;
+        failMessages.push(e.message || T('Erreur d’enregistrement.', 'Save failed.'));
+      }
+    }
+
+    listMembersSaveBusy = false;
+    listMembersState.confirmOpen = false;
+    listMembersState.saveResult = {
+      tone: failedCount > 0 ? (createdCount + existingCount > 0 ? 'warn' : 'bad') : 'good',
+      created: createdCount,
+      existing: existingCount,
+      failed: failedCount,
+      error: failMessages[0] || '',
+    };
+    renderListMembersDialog();
+  }
+
+  function findSimilarLists(newName) {
+    const folded = foldListName(newName);
+    if (!folded) return { exact: [], similar: [] };
+    const exact = [];
+    const similar = [];
+    const tokens = folded.split(' ').filter(t => t.length >= 4);
+    for (const l of (Array.isArray(state.lists) ? state.lists : [])) {
+      if (!isValidTeamListItem(l)) continue;
+      const lf = foldListName(l.name);
+      if (lf === folded) {
+        exact.push(l);
+      } else if (
+        (folded.length >= 3 && lf.includes(folded))
+        || (lf.length >= 3 && folded.includes(lf))
+        || (tokens.length > 0 && tokens.some(tok => lf.includes(tok)))
+      ) {
+        similar.push(l);
+      }
+    }
+    return { exact, similar: similar.slice(0, 5) };
+  }
+
+  function openAddListDialog() {
+    const dlg = $('sc-add-list-dialog');
+    if (!dlg || addListBusy) return;
+    if (!state.status?.authenticated || !activeSession().active_team_id) {
+      setBanner(T('Connectez-vous et sélectionnez une équipe active.', 'Sign in and select an active team.'), 'warn');
+      return;
+    }
+    const visCards = getVisibleSelectedCards();
+    if (!visCards.length) return;
+    const entityType = state.tab === 'decision_makers' ? 'person' : 'company';
+    const idKey = entityType === 'person' ? 'person_id' : 'company_id';
+    const entityIds = [...new Set(visCards.map(it => it[idKey]).filter(Boolean))];
+    if (!entityIds.length) {
+      setBanner(T('Identifiants manquants sur les lignes sélectionnées.', 'Missing IDs on the selected rows.'), 'warn');
+      return;
+    }
+    const newName = ($('sc-new-list-input')?.value || '').trim();
+    const selListId = $('sc-target-list-select')?.value || '';
+    const selListObj = state.lists.find(l => l.id === selListId) || null;
+    const selListName = selListObj?.name || ($('sc-target-list-select')?.selectedOptions?.[0]?.dataset?.name || '');
+
+    if (!newName && !selListId) {
+      setBanner(T('Choisissez une liste ou saisissez un nom de nouvelle liste.', 'Choose a list or enter a new list name.'), 'warn');
+      return;
+    }
+
+    ++addListSerial;
+    addListTriggerEl = document.activeElement;
+    const hiddenSelectedCount = Math.max(0, state.selectedIds.size - visCards.length);
+    addListCtx = {
+      snap: currentContextSnapshot('add_list'),
+      teamName: activeTeamDisplayName(),
+      entityType,
+      entityIds,
+      visibleRowCount: visCards.length,
+      hiddenSelectedCount,
+      newName,
+      resolvedList: (!newName && selListId) ? { id: selListId, name: selListName || selListId } : null,
+      step1Done: false,
+      allowConfirm: true,
+      showRefresh: false,
+      statusMsg: '',
+      statusTone: '',
+      done: false,
+    };
+    renderAddListDialog();
+    if (!dlg.open) dlg.showModal();
+  }
+
+  function renderAddListDialog() {
+    const dlg = $('sc-add-list-dialog');
+    const sumEl = $('sc-add-list-summary');
+    const matchEl = $('sc-add-list-matches');
+    const statusEl = $('sc-add-list-status');
+    const confirmBtn = $('sc-add-list-confirm');
+    const refreshBtn = $('sc-add-list-refresh-btn');
+    if (!dlg || !sumEl || !matchEl || !statusEl || !confirmBtn || !refreshBtn) return;
+
+    const ctx = addListCtx;
+    if (!ctx) {
+      sumEl.replaceChildren();
+      matchEl.hidden = true;
+      statusEl.hidden = true;
+      refreshBtn.hidden = true;
+      confirmBtn.disabled = true;
+      return;
+    }
+    if (!sameQualityContext(ctx.snap)) {
+      clearListsAndAddListDialogs(qualityContextChangedMsg());
+      return;
+    }
+
+    const typeLbl = ctx.entityType === 'person'
+      ? T('personne(s) distincte(s)', 'distinct person(s)')
+      : T('entreprise(s) distincte(s)', 'distinct company(ies)');
+    const destLabelHtml = ctx.resolvedList
+      ? `<strong data-no-i18n>${esc(ctx.resolvedList.name)}</strong> <span class="sc-badge good">${esc(ctx.step1Done ? T('Destination vérifiée', 'Verified destination') : T('Liste existante', 'Existing list'))}</span>`
+      : `<strong data-no-i18n>${esc(ctx.newName)}</strong> <span class="sc-badge accent">${esc(T('Création ou réutilisation côté serveur', 'Server create or reuse'))}</span>`;
+
+    const dedupNote = ctx.visibleRowCount > ctx.entityIds.length
+      ? T(
+        `${fmtNum(ctx.visibleRowCount)} ligne(s) visible(s) sélectionnée(s) → ${fmtNum(ctx.entityIds.length)} ${typeLbl} (doublons d’identifiant regroupés, homonymes distincts conservés).`,
+        `${fmtNum(ctx.visibleRowCount)} visible row(s) selected → ${fmtNum(ctx.entityIds.length)} ${typeLbl} (duplicate IDs merged, distinct homonyms kept).`
+      )
+      : T(
+        `${fmtNum(ctx.visibleRowCount)} ligne(s) visible(s) sélectionnée(s) → ${fmtNum(ctx.entityIds.length)} ${typeLbl}.`,
+        `${fmtNum(ctx.visibleRowCount)} visible row(s) selected → ${fmtNum(ctx.entityIds.length)} ${typeLbl}.`
+      );
+
+    sumEl.innerHTML = `<dl class="sc-cancel-dl">
+      <div><dt>${esc(T('Destination', 'Destination'))}</dt><dd>${destLabelHtml}</dd></div>
+      <div><dt>${esc(T('Équipe', 'Team'))}</dt><dd data-no-i18n>${esc(ctx.teamName || ctx.snap.teamId)}</dd></div>
+      <div><dt>${esc(T('Sélection transmise', 'Selection to add'))}</dt><dd>${esc(dedupNote)}</dd></div>
+      <div><dt>${esc(T('Sélections masquées', 'Hidden selections'))}</dt><dd>${ctx.hiddenSelectedCount > 0 ? esc(T(`${fmtNum(ctx.hiddenSelectedCount)} autre(s) ligne(s) hors filtre (préservée(s), non envoyée(s))`, `${fmtNum(ctx.hiddenSelectedCount)} other row(s) outside filter (preserved, not sent)`)) : esc(T('Aucune', 'None'))}</dd></div>
+    </dl>
+    <div class="sc-drawer-note">${esc(T('Aucune donnée privée de suivi (envoi, brouillon) n’est synchronisée vers le catalogue partagé. Aucune action n’est effectuée avant confirmation.', 'No private outreach data (sent mail, drafts) is synced to the shared catalog. No write occurs before confirmation.'))}</div>`;
+
+    if (!ctx.resolvedList && ctx.newName && !ctx.done) {
+      const { exact, similar } = findSimilarLists(ctx.newName);
+      if (exact.length || similar.length) {
+        matchEl.hidden = false;
+        const rows = [
+          ...exact.map(l => `<div class="sc-list-match-row"><span><strong data-no-i18n>${esc(l.name)}</strong> · ${esc(T('Nom identique', 'Exact match'))} (${fmtOptNum(l.item_count)})</span><button type="button" class="btn btn-secondary btn-sm" data-reuse-list="${esc(l.id)}">${esc(T('Réutiliser cette liste', 'Reuse this list'))}</button></div>`),
+          ...similar.map(l => `<div class="sc-list-match-row"><span><strong data-no-i18n>${esc(l.name)}</strong> · ${esc(T('Nom ressemblant', 'Similar name'))} (${fmtOptNum(l.item_count)})</span><button type="button" class="btn btn-ghost btn-sm" data-reuse-list="${esc(l.id)}">${esc(T('Réutiliser', 'Reuse'))}</button></div>`),
+        ];
+        matchEl.innerHTML = `<strong>${esc(exact.length ? T('Une liste de même nom existe déjà :', 'A list with the same name already exists:') : T('Listes existantes proches :', 'Similar existing lists:'))}</strong>${rows.join('')}`;
+        matchEl.querySelectorAll('[data-reuse-list]').forEach(btn => {
+          btn.onclick = () => {
+            if (addListBusy) return;
+            const found = state.lists.find(l => l.id === btn.dataset.reuseList);
+            if (!found) return;
+            ctx.resolvedList = { id: found.id, name: found.name };
+            ctx.newName = '';
+            renderAddListDialog();
+          };
+        });
+      } else {
+        matchEl.hidden = true;
+        matchEl.replaceChildren();
+      }
+    } else {
+      matchEl.hidden = true;
+      matchEl.replaceChildren();
+    }
+
+    if (ctx.statusMsg) {
+      statusEl.hidden = false;
+      statusEl.className = 'sc-banner' + (ctx.statusTone ? ' ' + ctx.statusTone : '');
+      statusEl.textContent = ctx.statusMsg;
+    } else {
+      statusEl.hidden = true;
+      statusEl.textContent = '';
+    }
+
+    confirmBtn.disabled = addListBusy || !ctx.allowConfirm || ctx.done;
+    confirmBtn.textContent = ctx.step1Done && !ctx.done
+      ? T('Réessayer l’ajout des fiches', 'Retry adding records')
+      : T('Confirmer l’ajout', 'Confirm addition');
+    refreshBtn.hidden = !ctx.showRefresh;
+    refreshBtn.disabled = addListBusy;
+    dlg.querySelectorAll('[data-sc-close]').forEach(btn => { btn.disabled = addListBusy; });
+  }
+
+  async function submitAddList() {
+    const ctx = addListCtx;
+    if (!ctx || addListBusy || !ctx.allowConfirm || ctx.done) return;
+    if (!sameQualityContext(ctx.snap)) {
+      clearListsAndAddListDialogs(qualityContextChangedMsg());
+      return;
+    }
+    const serial = ++addListSerial;
+    addListBusy = true;
+    ctx.statusMsg = T('Envoi vers le serveur en cours…', 'Sending to server…');
+    ctx.statusTone = '';
+    ctx.showRefresh = false;
+    renderAddListDialog();
+
+    try {
+      // Step 1: Create or retrieve existing team list ONLY when resolvedList is not yet verified.
+      if (!ctx.resolvedList) {
+        const created = await req('/api/shared-catalog/lists', postJson({ name: ctx.newName, expected_team_id: ctx.snap.teamId }));
+        if (serial !== addListSerial || ctx !== addListCtx || !sameQualityContext(ctx.snap)) return;
+        if (!isValidTeamListItem(created) || created.name.trim() !== ctx.newName.trim()) {
+          ctx.allowConfirm = false;
+          ctx.showRefresh = true;
+          ctx.statusMsg = T(
+            'Réponse mal formée lors de l’ouverture/création de la liste. Aucune relance automatique ; actualisez les listes avant de réessayer.',
+            'Malformed response when creating/opening the list. No automatic retry; refresh lists before retrying.'
+          );
+          ctx.statusTone = 'warn';
+          return;
+        }
+        ctx.resolvedList = { id: created.id, name: created.name };
+        ctx.step1Done = true;
+        if (!state.lists.some(l => l.id === created.id)) {
+          state.lists = [created, ...state.lists];
+          populateListDropdowns();
+        }
+        if ($('sc-new-list-input')) $('sc-new-list-input').value = '';
+        if ($('sc-target-list-select')) $('sc-target-list-select').value = created.id;
+      }
+
+      // Step 2: Re-check context strictly before sending items to the resolved destination.
+      if (serial !== addListSerial || ctx !== addListCtx || !sameQualityContext(ctx.snap)) return;
+      const targetId = ctx.resolvedList.id;
+      const r = await req(`/api/shared-catalog/lists/${encodeURIComponent(targetId)}/items`, postJson({
+        entity_type: ctx.entityType,
+        entity_ids: ctx.entityIds,
+        expected_team_id: ctx.snap.teamId,
+      }));
+      if (serial !== addListSerial || ctx !== addListCtx || !sameQualityContext(ctx.snap)) return;
+
+      const sentCount = ctx.entityIds.length;
+      const hasCounts = r?.already_present !== undefined || r?.skipped_unavailable !== undefined;
+      const validCounts = !hasCounts || (
+        Number.isSafeInteger(r.already_present) && r.already_present >= 0 &&
+        Number.isSafeInteger(r.skipped_unavailable) && r.skipped_unavailable >= 0 &&
+        r.added + r.already_present + r.skipped_unavailable === sentCount
+      );
+      if (!r || typeof r !== 'object'
+          || !validCounts
+          || String(r.list_id) !== String(targetId)
+          || typeof r.name !== 'string'
+          || !Number.isSafeInteger(r.added)
+          || r.added < 0 || r.added > sentCount) {
+        ctx.allowConfirm = false;
+        ctx.showRefresh = true;
+        ctx.statusMsg = T(
+          `Réponse mal formée après l’ajout dans « ${ctx.resolvedList.name} ». Aucune relance automatique ; actualisez les listes pour vérifier.`,
+          `Malformed response after adding to "${ctx.resolvedList.name}". No automatic retry; refresh lists to verify.`
+        );
+        ctx.statusTone = 'warn';
+        return;
+      }
+
+      const alreadyPresent = r.already_present ?? 0;
+      const unavailable = r.skipped_unavailable ?? 0;
+      ctx.done = true;
+      ctx.allowConfirm = false;
+      ctx.showRefresh = false;
+      ctx.statusMsg = alreadyPresent > 0
+        ? T(
+          `Liste « ${r.name} » : ${fmtNum(r.added)} ajoutée(s), ${fmtNum(alreadyPresent)} déjà présente(s).`,
+          `List "${r.name}": ${fmtNum(r.added)} added, ${fmtNum(alreadyPresent)} already present.`
+        )
+        : T(
+          `Liste « ${r.name} » : ${fmtNum(r.added)} fiche(s) ajoutée(s).`,
+          `List "${r.name}": ${fmtNum(r.added)} record(s) added.`
+        );
+      if (unavailable) ctx.statusMsg += T(
+        ` ${fmtNum(unavailable)} fiche(s) indisponible(s).`,
+        ` ${fmtNum(unavailable)} unavailable record(s).`
+      );
+      if (!hasCounts && sentCount > r.added) ctx.statusMsg += T(
+        ' Le serveur ne précise pas pourquoi les autres fiches n’ont pas été ajoutées.',
+        ' The server did not specify why the remaining records were not added.'
+      );
+      ctx.statusTone = unavailable || (!hasCounts && sentCount > r.added) ? 'warn' : 'good';
+      setBanner(ctx.statusMsg, ctx.statusTone);
+      if ($('sc-target-list-select')) $('sc-target-list-select').value = targetId;
+      refreshStatusAndOverview();
+    } catch (e) {
+      if (serial !== addListSerial || ctx !== addListCtx || !sameQualityContext(ctx.snap)) return;
+      const st = Number(e?.status || 0);
+      const listHint = ctx.step1Done && ctx.resolvedList
+        ? T(` La liste vérifiée « ${ctx.resolvedList.name} » est conservée et ne sera pas recréée.`, ` Verified list "${ctx.resolvedList.name}" is kept and will not be recreated.`)
+        : '';
+      if (st === 403) {
+        ctx.allowConfirm = false;
+        ctx.showRefresh = false;
+        ctx.statusMsg = T(
+          `Accès refusé (403) : vous n’avez pas les droits pour modifier cette liste.${listHint}`,
+          `Access denied (403): you do not have permission to modify this list.${listHint}`
+        );
+        ctx.statusTone = 'bad';
+      } else if (st === 409) {
+        ctx.allowConfirm = false;
+        ctx.showRefresh = true;
+        ctx.statusMsg = T(
+          `Conflit (409) signalé par le serveur.${listHint} Actualisez les listes avant de réessayer.`,
+          `Conflict (409) reported by the server.${listHint} Refresh lists before retrying.`
+        );
+        ctx.statusTone = 'warn';
+      } else if (!st || st >= 500 || st === 502 || st === 503 || st === 504) {
+        ctx.allowConfirm = false;
+        ctx.showRefresh = true;
+        ctx.statusMsg = T(
+          `Résultat inconnu : la réponse du serveur a été perdue ou interrompue. Aucune relance automatique.${listHint} Cliquez sur « Actualiser les listes » pour vérifier.`,
+          `Unknown result: the server response was lost or interrupted. No automatic retry.${listHint} Click "Refresh lists" to verify.`
+        );
+        ctx.statusTone = 'warn';
+      } else {
+        ctx.allowConfirm = true;
+        ctx.showRefresh = true;
+        ctx.statusMsg = `${e.message || T('Ajout refusé.', 'Addition refused.')}${listHint}`;
+        ctx.statusTone = 'bad';
+      }
+    } finally {
+      if (serial === addListSerial && ctx === addListCtx) {
+        addListBusy = false;
+        renderAddListDialog();
+      }
+    }
+  }
+
+  async function refreshListsForAddDialog() {
+    const ctx = addListCtx;
+    if (!ctx || addListBusy) return;
+    if (!sameQualityContext(ctx.snap)) {
+      clearListsAndAddListDialogs(qualityContextChangedMsg());
+      return;
+    }
+    const serial = ++addListSerial;
+    addListBusy = true;
+    ctx.statusMsg = T('Actualisation des listes en lecture seule…', 'Refreshing lists read-only…');
+    ctx.statusTone = '';
+    renderAddListDialog();
+    try {
+      const res = await req('/api/shared-catalog/lists');
+      if (serial !== addListSerial || ctx !== addListCtx || !sameQualityContext(ctx.snap)) return;
+      if (!res || typeof res !== 'object' || !Array.isArray(res.items) || !res.items.every(isValidTeamListItem)) {
+        ctx.statusMsg = T('Réponse mal formée lors de la relecture des listes.', 'Malformed response while reloading lists.');
+        ctx.statusTone = 'warn';
+        return;
+      }
+      state.lists = res.items;
+      populateListDropdowns();
+      const target = ctx.resolvedList ? res.items.find(l => l.id === ctx.resolvedList.id) : null;
+      ctx.statusMsg = target
+        ? T(
+          `Liste « ${target.name} » retrouvée (${fmtOptNum(target.item_count)} membre(s) actuellement).`,
+          `List "${target.name}" found (${fmtOptNum(target.item_count)} member(s) currently).`
+        )
+        : T('Listes actualisées. Vérifiez la destination avant de confirmer.', 'Lists refreshed. Check the destination before confirming.');
+      ctx.statusTone = 'good';
+      if (target) ctx.allowConfirm = true;
+    } catch (e) {
+      if (serial !== addListSerial || ctx !== addListCtx || !sameQualityContext(ctx.snap)) return;
+      ctx.statusMsg = T(`Actualisation impossible : ${e.message}`, `Refresh failed: ${e.message}`);
+      ctx.statusTone = 'warn';
+    } finally {
+      if (serial === addListSerial && ctx === addListCtx) {
+        addListBusy = false;
+        renderAddListDialog();
+      }
+    }
+  }
+
+  function clearReviewState(resetFilter = true) {
+    ++reviewSerial;
+    if (resetFilter) {
+      reviewState = createEmptyReviewState();
+    } else {
+      reviewState.conflictsStatus = 'idle';
+      reviewState.conflictsItems = [];
+      reviewState.conflictsError = '';
+      reviewState.conflictsCheckedAt = null;
+    }
+    const bar = $('sc-review-bar');
+    if (bar && resetFilter) bar.hidden = true;
+    const strip = $('sc-review-team-conflicts-strip');
+    if (strip && resetFilter) {
+      strip.hidden = true;
+      strip.className = 'sc-review-strip';
+      strip.replaceChildren();
+    }
+  }
+
+  function reviewReasonOptions(kind) {
+    if (kind === 'companies') {
+      return [
+        ['all', T('Tous les motifs', 'All reasons')],
+        ['conflict', T('Désaccord attesté', 'Attested conflict')],
+        ['inaccessible', T('Site inaccessible / à revoir', 'Site inaccessible / needs review')],
+        ['no_contact', T('Aucun contact partagé fourni', 'No shared contact provided')],
+        ['empty_field', T('Champ explicitement vide', 'Explicitly empty field')],
+        ['missing_date', T('Date non renseignée', 'Date not provided')],
+      ];
+    }
+    return [
+      ['all', T('Tous les motifs', 'All reasons')],
+      ['conflict', T('Désaccord attesté', 'Attested conflict')],
+      ['no_contact', T('Aucun contact partagé fourni', 'No shared contact provided')],
+      ['no_work_email', T('E-mail pro absent', 'Work email missing')],
+      ['empty_field', T('Champ explicitement vide', 'Explicitly empty field')],
+      ['missing_date', T('Date non renseignée', 'Date not provided')],
+    ];
+  }
+
+  function isValidConflictItem(c) {
+    return Boolean(
+      c && typeof c === 'object'
+      && typeof c.entity_type === 'string' && c.entity_type.trim()
+      && typeof c.entity_id === 'string' && c.entity_id.trim()
+      && typeof c.field_name === 'string' && c.field_name.trim()
+    );
+  }
+
+  function matchConflictsForCard(kind, card) {
+    if (reviewState.conflictsStatus !== 'ready' || !Array.isArray(reviewState.conflictsItems) || !card) {
+      return [];
+    }
+    const pairs = kind === 'decision_makers'
+      ? [
+        card.person_id ? ['person', String(card.person_id)] : null,
+        card.employment_id ? ['employment', String(card.employment_id)] : null,
+      ].filter(Boolean)
+      : [
+        card.company_id ? ['company', String(card.company_id)] : null,
+        card.establishment_id ? ['establishment', String(card.establishment_id)] : null,
+      ].filter(Boolean);
+    if (!pairs.length) return [];
+    return reviewState.conflictsItems.filter(c => pairs.some(([t, id]) => c.entity_type === t && String(c.entity_id) === id));
+  }
+
+  function classifyCardReviewReasons(kind, card, matchedConflicts = []) {
+    const reasons = [];
+    const seen = new Set();
+    const push = (key, label, detail, tone = 'warn') => {
+      if (seen.has(key)) return;
+      seen.add(key);
+      reasons.push({ key, label, detail, tone });
+    };
+
+    if (matchedConflicts.length > 0) {
+      const fields = matchedConflicts.map(c => fieldLabelFr(c.field_name)).join(', ');
+      push(
+        'conflict',
+        T(`Désaccord (${matchedConflicts.length})`, `Conflict (${matchedConflicts.length})`),
+        T(`Désaccord attesté par le serveur sur : ${fields}.`, `Server-attested conflict on: ${fields}.`),
+        'bad'
+      );
+    }
+
+    if (kind === 'decision_makers') {
+      const emails = Array.isArray(card.shared_emails) ? card.shared_emails.filter(x => String(x || '').trim()) : [];
+      const phones = Array.isArray(card.shared_phones) ? card.shared_phones.filter(x => String(x || '').trim()) : [];
+      const linkedins = Array.isArray(card.shared_linkedin) ? card.shared_linkedin.filter(x => String(x || '').trim()) : [];
+      if (!emails.length && !phones.length && !linkedins.length) {
+        push(
+          'no_contact',
+          T('Aucun contact partagé', 'No shared contact'),
+          T(
+            'Aucun moyen de contact partagé fourni (e-mail pro, standard ou LinkedIn). Les téléphones directs restent privés par équipe et ne sont pas supposés absents en base.',
+            'No shared contact channel provided (work email, switchboard, or LinkedIn). Direct phones stay private per team and are not assumed missing in the database.'
+          ),
+          'warn'
+        );
+      } else if (!emails.length) {
+        push(
+          'no_work_email',
+          T('Sans e-mail pro', 'No work email'),
+          T('Aucun e-mail professionnel partagé sur ce contrat.', 'No shared work email returned on this contract.'),
+          'warn'
+        );
+      }
+      const emptyFields = [];
+      if (!String(card.title || '').trim()) emptyFields.push(T('fonction', 'role'));
+      if (!String(card.work_country || '').trim()) emptyFields.push(T('pays du lieu de travail (distinct du siège)', 'work country (distinct from HQ)'));
+      if (!String(card.work_city || card.establishment_city || '').trim()) emptyFields.push(T('ville de travail', 'work city'));
+      if (!String(card.company_domain || '').trim()) emptyFields.push(T('domaine entreprise', 'company domain'));
+      if (emptyFields.length) {
+        push(
+          'empty_field',
+          T('Champ vide', 'Empty field'),
+          T(`Champ(s) explicitement vide(s) : ${emptyFields.join(', ')}.`, `Explicitly empty field(s): ${emptyFields.join(', ')}.`),
+          'warn'
+        );
+      }
+    } else {
+      const hasMail = Array.isArray(card.generic_emails) && card.generic_emails.some(x => String(x || '').trim());
+      const hasPhone = Boolean(String(card.shared_phone || '').trim());
+      if (!hasPhone && !hasMail) {
+        push(
+          'no_contact',
+          T('Aucun contact standard', 'No shared contact'),
+          T(
+            'Aucun téléphone standard ni e-mail générique partagé fourni pour cet établissement (les contacts directs privés ne sont pas visibles ici).',
+            'No shared switchboard phone or generic email provided for this establishment (private direct contacts are not visible here).'
+          ),
+          'warn'
+        );
+      }
+      if (card.domain_status === 'blocked' || card.domain_status === 'needs_review') {
+        push(
+          'inaccessible',
+          card.domain_status === 'blocked' ? T('Site inaccessible', 'Site inaccessible') : T('Domaine à revoir', 'Domain needs review'),
+          card.domain_status === 'blocked'
+            ? T('Accès au site restreint ou bloqué lors de la vérification serveur.', 'Website access was restricted or blocked during server check.')
+            : T('Statut de domaine signalé « à revoir » par le serveur.', 'Domain status flagged as "needs review" by the server.'),
+          card.domain_status === 'blocked' ? 'bad' : 'warn'
+        );
+      }
+      const emptyFields = [];
+      if (!String(card.industry || '').trim()) emptyFields.push(T('secteur', 'industry'));
+      if (!String(card.domain || '').trim()) emptyFields.push(T('domaine web', 'web domain'));
+      if (!String(card.establishment_country || '').trim()) emptyFields.push(T('pays de l’établissement (distinct du siège)', 'establishment country (distinct from HQ)'));
+      if (!String(card.establishment_city || '').trim()) emptyFields.push(T('ville de l’établissement', 'establishment city'));
+      if (emptyFields.length) {
+        push(
+          'empty_field',
+          T('Champ vide', 'Empty field'),
+          T(`Champ(s) explicitement vide(s) : ${emptyFields.join(', ')}.`, `Explicitly empty field(s): ${emptyFields.join(', ')}.`),
+          'warn'
+        );
+      }
+    }
+
+    if (!fmtDateHonest(card.verified_at)) {
+      push(
+        'missing_date',
+        T('Date absente', 'Date missing'),
+        T('Date d’observation catalogue non renseignée.', 'Catalog observation date not provided.'),
+        'warn'
+      );
+    }
+
+    return reasons;
+  }
+
+  function getVisibleResultItems() {
+    const allItems = Array.isArray(state.searchResult?.items) ? state.searchResult.items : [];
+    const kind = state.tab;
+    const reviewEntriesByKey = new Map();
+    const matchedConflictIds = new Set();
+    const reasonCounts = {};
+    let flaggedCount = 0;
+
+    for (const card of allItems) {
+      const key = currentCardKey(kind, card);
+      const matched = matchConflictsForCard(kind, card);
+      matched.forEach(c => matchedConflictIds.add(`${c.entity_type}:${c.entity_id}:${c.field_name}`));
+      const reasons = classifyCardReviewReasons(kind, card, matched);
+      reviewEntriesByKey.set(key, { key, card, reasons, conflicts: matched });
+      if (reasons.length > 0) {
+        flaggedCount += 1;
+        for (const r of reasons) {
+          reasonCounts[r.key] = (reasonCounts[r.key] || 0) + 1;
+        }
+      }
+    }
+
+    const validReasons = new Set(reviewReasonOptions(kind).map(([v]) => v));
+    if (!validReasons.has(reviewState.reason)) reviewState.reason = 'all';
+
+    const visibleItems = reviewState.active
+      ? allItems.filter(card => {
+        const entry = reviewEntriesByKey.get(currentCardKey(kind, card));
+        if (!entry || !entry.reasons.length) return false;
+        if (reviewState.reason === 'all') return true;
+        return entry.reasons.some(r => r.key === reviewState.reason);
+      })
+      : allItems;
+
+    const outsideConflictsCount = reviewState.conflictsStatus === 'ready'
+      ? reviewState.conflictsItems.filter(c => !matchedConflictIds.has(`${c.entity_type}:${c.entity_id}:${c.field_name}`)).length
+      : 0;
+
+    return {
+      allItems,
+      visibleItems,
+      reviewEntriesByKey,
+      flaggedCount,
+      reasonCounts,
+      pageConflictsCount: matchedConflictIds.size,
+      outsideConflictsCount,
+    };
+  }
+
+  async function loadReviewConflictsReadOnly() {
+    const snap = currentContextSnapshot('review_conflicts');
+    if (!snap.authenticated || !snap.teamId) {
+      clearReviewState(true);
+      return;
+    }
+    const serial = ++reviewSerial;
+    reviewState.conflictsStatus = 'loading';
+    reviewState.conflictsError = '';
+    renderReviewBar();
+    try {
+      const res = await req('/api/shared-catalog/conflicts');
+      if (serial !== reviewSerial || !sameQualityContext(snap)) return;
+      if (!res || typeof res !== 'object' || !Array.isArray(res.items) || !res.items.every(isValidConflictItem)) {
+        reviewState.conflictsStatus = 'malformed';
+        reviewState.conflictsItems = [];
+        reviewState.conflictsError = T(
+          'Réponse serveur mal formée : impossible de vérifier les conflits.',
+          'Malformed server response: unable to verify conflicts.'
+        );
+      } else {
+        reviewState.conflictsStatus = 'ready';
+        reviewState.conflictsItems = res.items;
+        reviewState.conflictsError = '';
+        reviewState.conflictsCheckedAt = new Date().toISOString();
+      }
+    } catch (e) {
+      if (serial !== reviewSerial || !sameQualityContext(snap)) return;
+      reviewState.conflictsItems = [];
+      if (e.status === 403) {
+        reviewState.conflictsStatus = 'forbidden';
+        reviewState.conflictsError = T(
+          'Accès refusé (403) : vous n’avez pas les droits pour lire les conflits de cette équipe.',
+          'Access denied (403): you do not have permission to read conflicts for this team.'
+        );
+      } else {
+        reviewState.conflictsStatus = 'error';
+        reviewState.conflictsError = e.message || T('Service indisponible.', 'Service unavailable.');
+      }
+    }
+    if (serial === reviewSerial && sameQualityContext(snap)) {
+      if (state.hasSearched) renderResults();
+      else renderReviewBar();
+      if ($('sc-detail-drawer')?.open) renderDetailDrawer();
+    }
+  }
+
+  function renderReviewBar(precomputed = null) {
+    const bar = $('sc-review-bar');
+    const toggleBtn = $('sc-review-toggle');
+    const reasonSel = $('sc-review-reason');
+    const refreshBtn = $('sc-review-refresh-conflicts-btn');
+    const teamBtn = $('sc-review-team-conflicts-btn');
+    const strip = $('sc-review-team-conflicts-strip');
+    if (!bar || !toggleBtn || !reasonSel || !strip) return;
+
+    const allItems = Array.isArray(state.searchResult?.items) ? state.searchResult.items : [];
+    if (!state.hasSearched || !allItems.length) {
+      bar.hidden = true;
+      return;
+    }
+
+    const info = precomputed || getVisibleResultItems();
+    bar.hidden = false;
+    toggleBtn.setAttribute('aria-pressed', String(reviewState.active));
+    toggleBtn.textContent = T(
+      `À vérifier (sur cette page) : ${fmtNum(info.flaggedCount)} fiche(s)`,
+      `To review (this page): ${fmtNum(info.flaggedCount)} record(s)`
+    );
+
+    const opts = reviewReasonOptions(state.tab);
+    reasonSel.hidden = !reviewState.active;
+    reasonSel.innerHTML = opts.map(([val, lbl]) => {
+      const cnt = val === 'all' ? info.flaggedCount : (info.reasonCounts[val] || 0);
+      return `<option value="${esc(val)}"${reviewState.reason === val ? ' selected' : ''}>${esc(lbl)} (${fmtNum(cnt)})</option>`;
+    }).join('');
+
+    if (refreshBtn) {
+      refreshBtn.disabled = reviewState.conflictsStatus === 'loading';
+      refreshBtn.textContent = reviewState.conflictsStatus === 'loading'
+        ? T('Vérification…', 'Checking…')
+        : T('Vérifier les conflits', 'Check conflicts');
+    }
+    if (teamBtn) {
+      const totalC = reviewState.conflictsStatus === 'ready' ? reviewState.conflictsItems.length : null;
+      teamBtn.textContent = totalC !== null
+        ? T(`Conflits d’équipe (${fmtNum(totalC)})`, `Team conflicts (${fmtNum(totalC)})`)
+        : T('Conflits d’équipe', 'Team conflicts');
+    }
+
+    strip.className = 'sc-review-strip';
+    if (reviewState.conflictsStatus === 'loading') {
+      strip.hidden = false;
+      strip.innerHTML = `<span>${esc(T('Lecture des conflits d’équipe côté serveur…', 'Reading team conflicts from server…'))}</span>`;
+    } else if (reviewState.conflictsStatus === 'forbidden') {
+      strip.hidden = false;
+      strip.classList.add('is-warn');
+      strip.innerHTML = `<span>${esc(reviewState.conflictsError)}</span>`;
+    } else if (reviewState.conflictsStatus === 'error' || reviewState.conflictsStatus === 'malformed') {
+      strip.hidden = false;
+      strip.classList.add('is-bad');
+      strip.innerHTML = `<span>${esc(T(`Conflits non vérifiés : ${reviewState.conflictsError} Cela ne signifie pas que les fiches sont complètes.`, `Conflicts not verified: ${reviewState.conflictsError} This does not mean records are complete.`))}</span>`;
+    } else if (reviewState.conflictsStatus === 'ready') {
+      strip.hidden = false;
+      const parts = [
+        T(
+          `${fmtNum(info.pageConflictsCount)} conflit(s) sur cette page`,
+          `${fmtNum(info.pageConflictsCount)} conflict(s) on this page`
+        ),
+        T(
+          `${fmtNum(info.outsideConflictsCount)} conflit(s) d’équipe hors de cette page`,
+          `${fmtNum(info.outsideConflictsCount)} team conflict(s) outside this page`
+        ),
+      ];
+      if (reviewState.conflictsCheckedAt) {
+        parts.push(`${T('Lu à', 'Read at')} ${fmtDateTime(reviewState.conflictsCheckedAt)}`);
+      }
+      strip.innerHTML = `<span>${esc(parts.join(' · '))}</span>`
+        + `<span>${esc(T('Portée serveur indépendante des filtres de recherche.', 'Server scope independent of search filters.'))}</span>`;
+    } else {
+      const ovConf = state.overview && Number.isFinite(Number(state.overview.open_conflicts))
+        ? Number(state.overview.open_conflicts)
+        : null;
+      if (ovConf !== null && ovConf > 0) {
+        strip.hidden = false;
+        strip.innerHTML = `<span>${esc(T(
+          `${fmtNum(ovConf)} conflit(s) ouvert(s) signalé(s) sur l’équipe (portée équipe, pas uniquement cette page).`,
+          `${fmtNum(ovConf)} open conflict(s) reported for the team (team scope, not just this page).`
+        ))}</span>`;
+      } else {
+        strip.hidden = true;
+        strip.replaceChildren();
+      }
+    }
+  }
+
+  // ── Team Activity & Centralized Batch Cancellation (Gemini 08) ────────────────────────
+  const ACTIVITY_LIST_LIMIT = 30;
+  let activitySerial = 0;
+  let activityLoading = false;
+  let activityTriggerEl = null;
+  let activityScroll = null;
+  let activitySession = null;
+  let activityState = createEmptyActivityState();
+
+  let cancelBatchSerial = 0;
+  let cancelBatchBusy = false;
+  let cancelBatchTriggerEl = null;
+  let cancelBatchCtx = null;
+
+  function createEmptyActivityState() {
+    return {
+      items: [],
+      loaded: false,
+      lastSuccessAt: null,
+      limited: false,
+      hasUnownedLegacy: false,
+      errors: [],
+      sourcesOk: 0,
+      filterType: 'all',
+      filterStatus: 'all',
+      teamName: '',
+      colDetailBusy: {},
+      colDetailErrors: {},
+    };
+  }
+
+  function formatOperationStatus(op) {
+    const raw = String(op?.status || '').trim().toLowerCase();
+    const kind = op?.kind === 'collection' ? 'collection' : 'import';
+    const decision = String(op?.decision || '').trim().toLowerCase();
+    if (kind === 'collection' && decision === 'unavailable' && (!raw || raw === 'completed')) {
+      return {
+        key: 'unavailable',
+        group: 'attention',
+        tone: 'warn',
+        label: T('Source indisponible', 'Source unavailable'),
+        note: '',
+      };
+    }
+    switch (raw) {
+      case 'committed':
+      case 'completed':
+        return {
+          key: 'completed',
+          group: 'completed',
+          tone: 'good',
+          label: kind === 'import' ? T('Validé', 'Committed') : T('Terminée', 'Completed'),
+          note: '',
+        };
+      case 'partial':
+        return {
+          key: 'partial',
+          group: 'attention',
+          tone: 'warn',
+          label: T('Partiel', 'Partial'),
+          note: T('Une partie seulement des éléments a été traitée.', 'Only part of the items were processed.'),
+        };
+      case 'cancelled':
+      case 'canceled':
+        return {
+          key: 'cancelled',
+          group: 'cancelled',
+          tone: 'warn',
+          label: kind === 'import' ? T('Annulé', 'Cancelled') : T('Annulée', 'Cancelled'),
+          note: '',
+        };
+      case 'running':
+        return {
+          key: 'running',
+          group: 'running',
+          tone: 'accent',
+          label: T('En cours', 'Running'),
+          note: '',
+        };
+      case 'paused':
+        return {
+          key: 'paused',
+          group: 'attention',
+          tone: 'warn',
+          label: T('En pause', 'Paused'),
+          note: '',
+        };
+      case 'pending':
+      case 'queued':
+        return {
+          key: 'pending',
+          group: 'running',
+          tone: 'accent',
+          label: T('En attente', 'Pending'),
+          note: '',
+        };
+      case 'not_received':
+        return {
+          key: 'not_received',
+          group: 'attention',
+          tone: 'warn',
+          label: T('Non retrouvée côté serveur', 'Not found on server'),
+          note: T(
+            'Non retrouvée côté serveur — ne prouve pas une absence d’écriture.',
+            'Not found on server — does not prove nothing was written.'
+          ),
+        };
+      case 'failed':
+      case 'error':
+        return {
+          key: 'failed',
+          group: 'attention',
+          tone: 'bad',
+          label: T('Échec', 'Failed'),
+          note: '',
+        };
+      case 'conflict':
+        return {
+          key: 'conflict',
+          group: 'attention',
+          tone: 'warn',
+          label: T('Conflit à examiner', 'Conflict to review'),
+          note: '',
+        };
+      case 'skipped_sufficient':
+        return {
+          key: 'skipped_sufficient',
+          group: 'completed',
+          tone: 'good',
+          label: T('Ignorée (couverture suffisante)', 'Skipped (sufficient coverage)'),
+          note: '',
+        };
+      case 'unavailable':
+        return {
+          key: 'unavailable',
+          group: 'attention',
+          tone: 'warn',
+          label: T('Source indisponible', 'Source unavailable'),
+          note: '',
+        };
+      case 'mutualized':
+        return {
+          key: 'mutualized',
+          group: 'completed',
+          tone: 'good',
+          label: T('Mutualisée', 'Mutualized'),
+          note: '',
+        };
+      default:
+        return {
+          key: raw || 'unknown',
+          group: 'attention',
+          tone: 'warn',
+          label: raw
+            ? T(`Statut inconnu (${raw})`, `Unknown status (${raw})`)
+            : T('Statut non renseigné', 'Status not provided'),
+          note: '',
+        };
+    }
+  }
+
+  function parseOpTime(op) {
+    const raw = op?.updated_at || op?.created_at || op?.cancelled_at || op?.completed_at || op?.started_at || '';
+    if (!raw) return null;
+    const ms = Date.parse(raw);
+    return Number.isNaN(ms) ? null : ms;
+  }
+
+  function buildActivityTimeline({ batches = [], collections = [], pendingOps = [], recoveredOps = [], activeTeamId = '' }) {
+    const entries = [];
+    const byPrimary = new Map();
+    const byIdem = new Map();
+
+    const register = (entry, primaryKey, idemKey) => {
+      if (primaryKey) byPrimary.set(primaryKey, entry);
+      if (idemKey) byIdem.set(idemKey, entry);
+      entries.push(entry);
+    };
+
+    const normalizeBatch = (b, origin) => ({
+      kind: 'import',
+      origin,
+      batch_id: b.batch_id || '',
+      job_id: '',
+      _idemKey: b.idempotency_key ? `import:${b.idempotency_key}` : '',
+      file_name: b.file_name || '',
+      file_format: b.file_format || '',
+      source_code: b.source_code || '',
+      destination_kind: b.destination_kind || '',
+      list_name: b.list_name || '',
+      status: b.status || '',
+      counters: b.counters && typeof b.counters === 'object' ? {...b.counters} : null,
+      created_at: b.created_at || b.updated_at || '',
+      updated_at: b.updated_at || b.cancelled_at || b.created_at || '',
+      cancelled_at: b.cancelled_at || '',
+      error_message: b.error_message || '',
+      error_rows_count: Array.isArray(b.error_rows) ? b.error_rows.length : (typeof b.error_rows === 'number' ? b.error_rows : null),
+      country_breakdown: b.country_breakdown && typeof b.country_breakdown === 'object' ? b.country_breakdown : null,
+      raw: b,
+    });
+
+    const normalizeCollection = (c, origin) => ({
+      kind: 'collection',
+      origin,
+      batch_id: '',
+      job_id: c.job_id || '',
+      _idemKey: c.idempotency_key ? `collection:${c.idempotency_key}` : '',
+      source_code: c.source_code || '',
+      directory_kind: c.directory_kind || '',
+      status: c.status || '',
+      decision: c.decision || '',
+      decision_reason: c.decision_reason || '',
+      source_limitation: c.source_limitation || '',
+      counters: c.counters && typeof c.counters === 'object' ? {...c.counters} : null,
+      last_completed_page: c.last_completed_page,
+      total_pages: c.total_pages,
+      created_at: c.created_at || c.started_at || c.updated_at || '',
+      updated_at: c.updated_at || c.completed_at || c.created_at || '',
+      error_message: c.error_message || '',
+      raw: c,
+    });
+
+    const mergeNonAuthoritative = (target, extra, originLabel) => {
+      if (!target.origins.includes(originLabel)) target.origins.push(originLabel);
+      if (!target.error_message && extra.error_message) target.error_message = extra.error_message;
+      if (!target.created_at && extra.created_at) target.created_at = extra.created_at;
+      if (!target.updated_at && extra.updated_at) target.updated_at = extra.updated_at;
+      if (!target.source_code && extra.source_code) target.source_code = extra.source_code;
+      if (!target.directory_kind && extra.directory_kind) target.directory_kind = extra.directory_kind;
+      if (target.kind === 'collection') {
+        if (target.last_completed_page === undefined && extra.last_completed_page !== undefined) {
+          target.last_completed_page = extra.last_completed_page;
+        }
+        if (target.total_pages === undefined && extra.total_pages !== undefined) {
+          target.total_pages = extra.total_pages;
+        }
+      }
+      if (!target.counters && extra.counters && typeof extra.counters === 'object') {
+        target.counters = {...extra.counters};
+      }
+      target.timeMs = parseOpTime(target);
+    };
+
+    for (const b of (Array.isArray(batches) ? batches : [])) {
+      if (!b || typeof b !== 'object') continue;
+      const entry = normalizeBatch(b, 'server_batches');
+      entry.authoritative = true;
+      entry.origins = ['server_batches'];
+      entry.timeMs = parseOpTime(entry);
+      const pk = entry.batch_id ? `import:${entry.batch_id}` : '';
+      const ik = entry._idemKey;
+      if ((pk && byPrimary.has(pk)) || (ik && byIdem.has(ik))) continue;
+      register(entry, pk, ik);
+    }
+
+    for (const c of (Array.isArray(collections) ? collections : [])) {
+      if (!c || typeof c !== 'object') continue;
+      const entry = normalizeCollection(c, 'server_collections');
+      entry.authoritative = true;
+      entry.origins = ['server_collections'];
+      entry.timeMs = parseOpTime(entry);
+      const pk = entry.job_id ? `collection:${entry.job_id}` : '';
+      const ik = entry._idemKey;
+      if ((pk && byPrimary.has(pk)) || (ik && byIdem.has(ik))) continue;
+      register(entry, pk, ik);
+    }
+
+    const ingestPendingLike = (list, originLabel) => {
+      for (const op of (Array.isArray(list) ? list : [])) {
+        if (!op || typeof op !== 'object') continue;
+        if (op.expected_team_id && activeTeamId && op.expected_team_id !== activeTeamId) continue;
+        const kind = op.kind === 'collection' ? 'collection' : 'import';
+        const pk = kind === 'import'
+          ? (op.batch_id ? `import:${op.batch_id}` : '')
+          : (op.job_id ? `collection:${op.job_id}` : '');
+        const ik = op.idempotency_key ? `${kind}:${op.idempotency_key}` : '';
+        const existing = (pk && byPrimary.get(pk)) || (ik && byIdem.get(ik)) || null;
+        if (existing) {
+          mergeNonAuthoritative(existing, op, originLabel);
+          continue;
+        }
+        const entry = kind === 'import' ? normalizeBatch(op, originLabel) : normalizeCollection(op, originLabel);
+        entry.authoritative = false;
+        entry.origins = [originLabel];
+        entry.found_on_server = Boolean(op.found_on_server);
+        entry.timeMs = parseOpTime(entry);
+        register(entry, pk, ik);
+      }
+    };
+
+    ingestPendingLike(pendingOps, 'pending');
+    ingestPendingLike(recoveredOps, 'recovered');
+
+    entries.sort((a, b) => {
+      if (a.timeMs === null && b.timeMs === null) return 0;
+      if (a.timeMs === null) return 1;
+      if (b.timeMs === null) return -1;
+      return b.timeMs - a.timeMs;
+    });
+    return entries;
+  }
+
+  function clearActivityAndCancelDialogs(reasonMsg = '') {
+    ++activitySerial;
+    ++cancelBatchSerial;
+    activityLoading = false;
+    cancelBatchBusy = false;
+    activitySession = null;
+    cancelBatchCtx = null;
+    activityState = createEmptyActivityState();
+
+    const actRefresh = $('sc-activity-refresh');
+    if (actRefresh) actRefresh.disabled = Boolean(reasonMsg);
+    const actMeta = $('sc-activity-meta');
+    if (actMeta) actMeta.textContent = '';
+    const actErr = $('sc-activity-errors');
+    if (actErr) { actErr.hidden = true; actErr.replaceChildren(); }
+    const actList = $('sc-activity-list');
+    if (actList) {
+      if (reasonMsg && $('sc-activity-dialog')?.open) {
+        actList.innerHTML = `<div class="sc-banner warn" role="alert">${esc(reasonMsg)}</div>`;
+      } else {
+        actList.replaceChildren();
+      }
+    }
+
+    const cbBody = $('sc-cancel-batch-body');
+    if (cbBody) {
+      if (reasonMsg && $('sc-cancel-batch-dialog')?.open) {
+        cbBody.innerHTML = `<div class="sc-banner warn" role="alert">${esc(reasonMsg)}</div>`;
+      } else {
+        cbBody.replaceChildren();
+      }
+    }
+    const cbStatus = $('sc-cancel-batch-status');
+    if (cbStatus) {
+      cbStatus.hidden = true;
+      cbStatus.className = 'sc-banner';
+      cbStatus.textContent = '';
+    }
+    const cbReload = $('sc-cancel-batch-reload');
+    if (cbReload) { cbReload.hidden = true; cbReload.disabled = false; }
+    const cbConfirm = $('sc-cancel-batch-confirm');
+    if (cbConfirm) cbConfirm.disabled = true;
+    if ($('sc-activity-filter-type')) $('sc-activity-filter-type').value = 'all';
+    if ($('sc-activity-filter-status')) $('sc-activity-filter-status').value = 'all';
+  }
+
+  function restoreActivityFocusAndScroll() {
+    if (activityScroll) {
+      const { y, wrapTop } = activityScroll;
+      activityScroll = null;
+      const wrap = document.querySelector('#sc-results-area .sc-table-wrap');
+      if (wrap && typeof wrapTop === 'number') wrap.scrollTop = wrapTop;
+      if (typeof y === 'number') window.scrollTo({ top: y, behavior: 'auto' });
+    }
+    const el = activityTriggerEl;
+    activityTriggerEl = null;
+    if (el && el.isConnected && typeof el.focus === 'function') {
+      setTimeout(() => {
+        if (el.isConnected && !$('sc-activity-dialog')?.open && !$('sc-cancel-batch-dialog')?.open) {
+          el.focus({ preventScroll: true });
+        }
+      }, 0);
+    }
+  }
+
+  function activeTeamDisplayName() {
+    const sess = activeSession();
+    const found = (Array.isArray(sess.teams) ? sess.teams : []).find(t => t.team_id === sess.active_team_id);
+    return found?.team_name || sess.active_team_id || '';
+  }
+
+  function openActivityDialog() {
+    const dlg = $('sc-activity-dialog');
+    if (!dlg) return;
+    if (!state.status?.authenticated || !activeSession().active_team_id) return;
+    if (!dlg.open) {
+      activityTriggerEl = document.activeElement;
+      const wrap = document.querySelector('#sc-results-area .sc-table-wrap');
+      activityScroll = {
+        y: window.scrollY,
+        wrapTop: wrap ? wrap.scrollTop : null,
+      };
+    }
+    activitySession = currentContextSnapshot();
+    activityState.teamName = activeTeamDisplayName();
+    activityState.filterType = $('sc-activity-filter-type')?.value || 'all';
+    activityState.filterStatus = $('sc-activity-filter-status')?.value || 'all';
+    if (!dlg.open) dlg.showModal();
+    loadTeamActivity();
+  }
+
+  async function loadTeamActivity() {
+    const dlg = $('sc-activity-dialog');
+    if (!dlg) return;
+    const snap = currentContextSnapshot();
+    if (!snap.authenticated || !snap.teamId) {
+      clearActivityAndCancelDialogs(qualityContextChangedMsg());
+      return;
+    }
+    activitySession = snap;
+    activityState.teamName = activeTeamDisplayName();
+    const serial = ++activitySerial;
+    activityLoading = true;
+    renderActivityDialog();
+
+    const [batchSettled, colSettled, pendSettled] = await Promise.allSettled([
+      req('/api/shared-catalog/imports/batches'),
+      req('/api/shared-catalog/collections'),
+      req('/api/shared-catalog/operations/pending'),
+    ]);
+    if (serial !== activitySerial || !sameQualityContext(snap)) return;
+    activityLoading = false;
+
+    const errors = [];
+    let batches = [];
+    let collections = [];
+    let pendingOps = [];
+    let hasUnownedLegacy = false;
+    let sourcesOk = 0;
+
+    const hasItems = result => result.status === 'fulfilled'
+      && Array.isArray(result.value?.items)
+      && result.value.items.every(row => row && typeof row === 'object' && !Array.isArray(row));
+    if (hasItems(batchSettled)) {
+      batches = batchSettled.value.items;
+      sourcesOk += 1;
+    } else {
+      errors.push({
+        source: T('Lots importés', 'Imported batches'),
+        message: batchSettled.reason?.message || T('Indisponible', 'Unavailable'),
+      });
+    }
+
+    if (hasItems(colSettled)) {
+      collections = colSettled.value.items;
+      sourcesOk += 1;
+    } else {
+      errors.push({
+        source: T('Collectes', 'Collections'),
+        message: colSettled.reason?.message || T('Indisponible', 'Unavailable'),
+      });
+    }
+
+    if (hasItems(pendSettled)) {
+      pendingOps = pendSettled.value.items;
+      hasUnownedLegacy = Boolean(pendSettled.value?.has_unowned_legacy_entries);
+      sourcesOk += 1;
+    } else {
+      errors.push({
+        source: T('Opérations en attente', 'Pending operations'),
+        message: pendSettled.reason?.message || T('Indisponible', 'Unavailable'),
+      });
+    }
+
+    const ov = state.overview;
+    const ovBatches = ov && Number.isFinite(Number(ov.team_import_batches)) ? Number(ov.team_import_batches) : null;
+    const ovCols = ov && Number.isFinite(Number(ov.team_collection_jobs)) ? Number(ov.team_collection_jobs) : null;
+    const limited = Boolean(
+      errors.length
+      || batches.length >= ACTIVITY_LIST_LIMIT
+      || collections.length >= ACTIVITY_LIST_LIMIT
+      || (ovBatches !== null && batchSettled.status === 'fulfilled' && ovBatches > batches.length)
+      || (ovCols !== null && colSettled.status === 'fulfilled' && ovCols > collections.length)
+    );
+
+    const recovered = Array.isArray(state.recoveredOps) ? state.recoveredOps : [];
+    const items = buildActivityTimeline({
+      batches,
+      collections,
+      pendingOps,
+      recoveredOps: recovered,
+      activeTeamId: snap.teamId,
+    });
+
+    activityState.items = items;
+    activityState.loaded = true;
+    activityState.errors = errors;
+    activityState.sourcesOk = sourcesOk;
+    activityState.limited = limited;
+    activityState.hasUnownedLegacy = hasUnownedLegacy;
+    activityState.colDetailErrors = {};
+    if (sourcesOk > 0) {
+      activityState.lastSuccessAt = new Date().toISOString();
+    }
+    renderActivityDialog();
+  }
+
+  async function refreshActivityCollectionDetail(jobId) {
+    if (!jobId) return;
+    const snap = activitySession || currentContextSnapshot();
+    if (!sameQualityContext(snap)) {
+      clearActivityAndCancelDialogs(qualityContextChangedMsg());
+      return;
+    }
+    const serial = activitySerial;
+    activityState.colDetailBusy[jobId] = true;
+    delete activityState.colDetailErrors[jobId];
+    renderActivityDialog(true);
+    try {
+      const detail = await req(`/api/shared-catalog/collections/${encodeURIComponent(jobId)}`);
+      if (serial !== activitySerial || !sameQualityContext(snap)) return;
+      const idx = activityState.items.findIndex(it => it.kind === 'collection' && it.job_id === jobId);
+      if (idx >= 0 && detail && typeof detail === 'object') {
+        const prev = activityState.items[idx];
+        const updated = {
+          ...prev,
+          status: detail.status ?? prev.status,
+          decision: detail.decision ?? prev.decision,
+          decision_reason: detail.decision_reason ?? prev.decision_reason,
+          source_limitation: detail.source_limitation ?? prev.source_limitation,
+          source_code: detail.source_code || prev.source_code,
+          directory_kind: detail.directory_kind || prev.directory_kind,
+          counters: detail.counters && typeof detail.counters === 'object' ? {...detail.counters} : prev.counters,
+          last_completed_page: detail.last_completed_page ?? prev.last_completed_page,
+          total_pages: detail.total_pages ?? prev.total_pages,
+          updated_at: detail.updated_at || detail.completed_at || prev.updated_at,
+          error_message: detail.error_message ?? prev.error_message,
+          authoritative: true,
+          raw: detail,
+        };
+        updated.timeMs = parseOpTime(updated);
+        activityState.items[idx] = updated;
+      }
+      activityState.lastSuccessAt = new Date().toISOString();
+    } catch (e) {
+      if (serial !== activitySerial || !sameQualityContext(snap)) return;
+      activityState.colDetailErrors[jobId] = e.message || T('Actualisation indisponible.', 'Refresh unavailable.');
+    } finally {
+      if (serial === activitySerial && sameQualityContext(snap)) {
+        delete activityState.colDetailBusy[jobId];
+        renderActivityDialog(true);
+      }
+    }
+  }
+
+  function applyCancelledBatchLocally(batchId, cancelledAt) {
+    if (!batchId) return;
+    if (Array.isArray(state.wizBatches)) {
+      const wb = state.wizBatches.find(b => b.batch_id === batchId);
+      if (wb) {
+        wb.status = 'cancelled';
+        if (cancelledAt) wb.cancelled_at = cancelledAt;
+      }
+      if ($('sc-import-wizard')?.open) renderWizardHistory();
+    }
+    const ai = activityState.items.find(it => it.kind === 'import' && it.batch_id === batchId);
+    if (ai) {
+      ai.status = 'cancelled';
+      if (cancelledAt) ai.cancelled_at = cancelledAt;
+      if (ai.raw && typeof ai.raw === 'object') ai.raw.status = 'cancelled';
+      if ($('sc-activity-dialog')?.open) renderActivityDialog(true);
+    }
+  }
+
+  function renderActivityDialog(preserveScroll = false) {
+    const dlg = $('sc-activity-dialog');
+    const metaEl = $('sc-activity-meta');
+    const errEl = $('sc-activity-errors');
+    const listEl = $('sc-activity-list');
+    const refreshBtn = $('sc-activity-refresh');
+    if (!dlg || !listEl || !metaEl || !errEl) return;
+
+    const bodyEl = dlg.querySelector('.sc-modal-body');
+    const savedScrollTop = preserveScroll && bodyEl ? bodyEl.scrollTop : null;
+    if (refreshBtn) refreshBtn.disabled = activityLoading || !sameQualityContext(activitySession || currentContextSnapshot());
+
+    if (activitySession && !sameQualityContext(activitySession)) {
+      clearActivityAndCancelDialogs(qualityContextChangedMsg());
+      return;
+    }
+
+    const parts = [];
+    const teamLabel = activityState.teamName || activeTeamDisplayName();
+    if (teamLabel) {
+      parts.push(`<span><strong>${esc(T('Équipe', 'Team'))} :</strong> <span data-no-i18n>${esc(teamLabel)}</span></span>`);
+    }
+    if (activityLoading) {
+      parts.push(`<span>${esc(T('Actualisation en cours…', 'Refreshing…'))}</span>`);
+    } else if (activityState.lastSuccessAt) {
+      parts.push(`<span><strong>${esc(T('Dernière actualisation réussie', 'Last successful refresh'))} :</strong> ${esc(fmtDateTime(activityState.lastSuccessAt))}</span>`);
+    } else if (activityState.loaded) {
+      parts.push(`<span>${esc(T('Aucune actualisation réussie pour le moment', 'No successful refresh yet'))}</span>`);
+    }
+    if (activityState.limited) {
+      parts.push(`<span>${esc(T(
+        `Liste potentiellement partielle (limite serveur de ${ACTIVITY_LIST_LIMIT} éléments par source).`,
+        `List may be partial (server limit of ${ACTIVITY_LIST_LIMIT} items per source).`
+      ))}</span>`);
+    }
+    if (activityState.hasUnownedLegacy) {
+      parts.push(`<span>${esc(T(
+        'Certaines anciennes opérations sans équipe propriétaire ne sont pas affichées.',
+        'Some legacy operations without an owning team are hidden.'
+      ))}</span>`);
+    }
+    metaEl.innerHTML = parts.join('');
+
+    if (activityState.errors.length) {
+      errEl.hidden = false;
+      errEl.innerHTML = `<strong>${esc(T(
+        'Certaines sources n’ont pas répondu :',
+        'Some sources did not respond:'
+      ))}</strong><ul>${activityState.errors.map(er => (
+        `<li><strong>${esc(er.source)} :</strong> <span data-no-i18n>${esc(er.message)}</span></li>`
+      )).join('')}</ul>`;
+    } else {
+      errEl.hidden = true;
+      errEl.replaceChildren();
+    }
+
+    if (activityLoading && !activityState.loaded) {
+      listEl.innerHTML = `<div class="sc-activity-empty">${esc(T('Chargement de l’activité de votre équipe…', 'Loading your team activity…'))}</div>`;
+      return;
+    }
+
+    if (activityState.loaded && activityState.sourcesOk === 0) {
+      listEl.innerHTML = `<div class="sc-activity-empty"><strong>${esc(T(
+        'Impossible de charger l’activité de l’équipe',
+        'Unable to load team activity'
+      ))}</strong><span>${esc(T(
+        'Aucune source serveur n’a répondu. Votre base locale sur ce PC reste accessible.',
+        'No server source responded. Your local base on this PC remains accessible.'
+      ))}</span></div>`;
+      return;
+    }
+
+    const typeFilter = $('sc-activity-filter-type')?.value || activityState.filterType || 'all';
+    const statusFilter = $('sc-activity-filter-status')?.value || activityState.filterStatus || 'all';
+    activityState.filterType = typeFilter;
+    activityState.filterStatus = statusFilter;
+
+    const filtered = activityState.items.filter(op => {
+      if (typeFilter !== 'all' && op.kind !== typeFilter) return false;
+      if (statusFilter !== 'all') {
+        const st = formatOperationStatus(op);
+        if (st.group !== statusFilter) return false;
+      }
+      return true;
+    });
+
+    if (!activityState.items.length) {
+      listEl.innerHTML = `<div class="sc-activity-empty"><strong>${esc(T(
+        'Aucune activité enregistrée pour cette équipe',
+        'No recorded activity for this team'
+      ))}</strong><span>${esc(T(
+        'Les imports et collectes de cette équipe apparaîtront ici dès leur lancement.',
+        'Imports and collections for this team will appear here once started.'
+      ))}</span></div>`;
+      return;
+    }
+
+    if (!filtered.length) {
+      listEl.innerHTML = `<div class="sc-activity-empty"><strong>${esc(T(
+        'Aucune opération ne correspond aux filtres sélectionnés',
+        'No operations match the selected filters'
+      ))}</strong></div>`;
+      return;
+    }
+
+    listEl.innerHTML = filtered.map((op, idx) => {
+      const st = formatOperationStatus(op);
+      const isImport = op.kind === 'import';
+      const title = isImport
+        ? (op.file_name || T('Import sans nom de fichier', 'Import without file name'))
+        : `${T('Collecte', 'Collection')} · ${sourceLabelFr(op.source_code)}`;
+      const dateStr = op.created_at ? fmtDateTime(op.created_at) : (op.updated_at ? fmtDateTime(op.updated_at) : '—');
+      const subParts = [dateStr];
+      if (isImport) {
+        if (op.file_format) subParts.push(String(op.file_format).toUpperCase());
+        subParts.push(sourceLabelFr(op.source_code));
+        subParts.push(op.list_name || T('Sans liste', 'No list'));
+      } else {
+        subParts.push(entityLabelFr(op.directory_kind));
+      }
+
+      const c = op.counters || null;
+      const countersHtml = isImport
+        ? `<span>${esc(T('Créés', 'Created'))} : <b>${fmtOptNum(c?.created)}</b></span>`
+          + `<span>${esc(T('Complétés', 'Enriched'))} : <b>${fmtOptNum(c?.enriched)}</b></span>`
+          + `<span>${esc(T('Doublons', 'Duplicates'))} : <b>${fmtOptNum(c?.duplicates)}</b></span>`
+          + `<span>${esc(T('Erreurs', 'Errors'))} : <b>${fmtOptNum(c?.errors)}</b></span>`
+        : `<span>${esc(T('Pages', 'Pages'))} : <b>${fmtOptNum(op.last_completed_page)}</b> / <b>${fmtOptNum(op.total_pages)}</b></span>`
+          + `<span>${esc(T('Créés', 'Created'))} : <b>${fmtOptNum(c?.created)}</b></span>`
+          + `<span>${esc(T('Enrichis', 'Enriched'))} : <b>${fmtOptNum(c?.enriched)}</b></span>`
+          + `<span>${esc(T('Erreurs', 'Errors'))} : <b>${fmtOptNum(c?.errors)}</b></span>`;
+
+      const originLabels = [];
+      if (op.origins?.includes('server_batches') || op.origins?.includes('server_collections')) {
+        originLabels.push(T('Serveur', 'Server'));
+      } else if (op.origins?.includes('pending')) {
+        originLabels.push(T('Suivi local / en attente', 'Local / pending tracker'));
+      } else if (op.origins?.includes('recovered')) {
+        originLabels.push(T('Reprise de session', 'Session recovery'));
+      }
+
+      const canCancel = isImport && Boolean(op.batch_id) && st.key !== 'cancelled';
+      const canRefreshCol = !isImport && Boolean(op.job_id);
+      const colBusy = canRefreshCol && Boolean(activityState.colDetailBusy[op.job_id]);
+      const colErr = canRefreshCol ? activityState.colDetailErrors[op.job_id] : '';
+
+      const detailLines = [];
+      if (st.note) detailLines.push(`<div><strong>${esc(T('À savoir', 'Note'))} :</strong> ${esc(st.note)}</div>`);
+      if (op.error_message) detailLines.push(`<div><strong>${esc(T('Message', 'Message'))} :</strong> <span data-no-i18n>${esc(op.error_message)}</span></div>`);
+      if (op.decision_reason) detailLines.push(`<div><strong>${esc(T('Motif', 'Reason'))} :</strong> <span data-no-i18n>${esc(op.decision_reason)}</span></div>`);
+      if (op.source_limitation) detailLines.push(`<div><strong>${esc(T('Limite de source', 'Source limitation'))} :</strong> <span data-no-i18n>${esc(op.source_limitation)}</span></div>`);
+      if (op.cancelled_at) detailLines.push(`<div><strong>${esc(T('Annulé le', 'Cancelled on'))} :</strong> ${esc(fmtDateTime(op.cancelled_at))}</div>`);
+      if (isImport && op.error_rows_count !== null) {
+        detailLines.push(`<div><strong>${esc(T('Lignes refusées détaillées', 'Detailed error rows'))} :</strong> ${fmtOptNum(op.error_rows_count)}</div>`);
+      }
+      if (originLabels.length) {
+        detailLines.push(`<div><strong>${esc(T('Origine', 'Origin'))} :</strong> ${esc(originLabels.join(' · '))}</div>`);
+      }
+
+      const actionsHtml = (canCancel || canRefreshCol)
+        ? `<div class="sc-activity-actions">`
+          + (canRefreshCol
+            ? `<button type="button" class="btn btn-secondary btn-sm" data-act-refresh-col="${esc(op.job_id)}" ${colBusy ? 'disabled' : ''}>${esc(colBusy ? T('Actualisation…', 'Refreshing…') : T('Actualiser cette collecte', 'Refresh this collection'))}</button>`
+            : '')
+          + (canCancel
+            ? `<button type="button" class="btn btn-ghost btn-sm" data-act-cancel-batch="${idx}">${esc(T('Annuler ce lot', 'Cancel batch'))}</button>`
+            : '')
+          + `</div>`
+        : '';
+
+      return `<article class="sc-activity-card" data-op-kind="${esc(op.kind)}" data-op-status="${esc(st.key)}">
+        <div class="sc-activity-card-head">
+          <div class="sc-activity-card-title">
+            <strong data-no-i18n>${esc(title)}</strong>
+            <div class="sc-activity-card-sub" data-no-i18n>${esc(subParts.join(' · '))}</div>
+          </div>
+          <div class="sc-activity-badges">
+            <span class="sc-badge">${esc(isImport ? T('Import', 'Import') : T('Collecte', 'Collection'))}</span>
+            <span class="sc-badge ${esc(st.tone)}">${esc(st.label)}</span>
+          </div>
+        </div>
+        ${st.note ? `<div class="sc-activity-card-sub">${esc(st.note)}</div>` : ''}
+        <div class="sc-activity-counters">${countersHtml}</div>
+        ${colErr ? `<div class="sc-banner warn" role="alert" data-no-i18n>${esc(colErr)}</div>` : ''}
+        ${actionsHtml}
+        ${detailLines.length ? `<details class="sc-activity-details"><summary>${esc(T('Détails', 'Details'))}</summary><div class="sc-activity-details-body">${detailLines.join('')}</div></details>` : ''}
+      </article>`;
+    }).join('');
+
+    listEl.querySelectorAll('[data-act-refresh-col]').forEach(btn => {
+      btn.onclick = () => refreshActivityCollectionDetail(btn.dataset.actRefreshCol);
+    });
+    listEl.querySelectorAll('[data-act-cancel-batch]').forEach(btn => {
+      btn.onclick = () => {
+        const op = filtered[Number(btn.dataset.actCancelBatch)];
+        if (op && op.kind === 'import' && op.batch_id) {
+          openCancelBatchDialog(op.raw || op, 'activity', btn);
+        }
+      };
+    });
+
+    if (savedScrollTop !== null && bodyEl) bodyEl.scrollTop = savedScrollTop;
+  }
+
+  function openCancelBatchDialog(batch, source = 'activity', triggerEl = null) {
+    const dlg = $('sc-cancel-batch-dialog');
+    if (!dlg || !batch || !batch.batch_id) return;
+    if (cancelBatchBusy) return;
+    const snap = currentContextSnapshot();
+    if (!snap.authenticated || !snap.teamId) {
+      clearActivityAndCancelDialogs(qualityContextChangedMsg());
+      return;
+    }
+    ++cancelBatchSerial;
+    cancelBatchTriggerEl = triggerEl || document.activeElement;
+    cancelBatchCtx = {
+      batch: {...batch},
+      snap,
+      source,
+      teamName: activeTeamDisplayName(),
+      outcome: 'confirm',
+      statusMsg: '',
+      statusTone: '',
+      allowConfirm: true,
+      showReload: false,
+    };
+    renderCancelBatchDialog();
+    if (!dlg.open) dlg.showModal();
+  }
+
+  function renderCancelBatchDialog() {
+    const dlg = $('sc-cancel-batch-dialog');
+    const bodyEl = $('sc-cancel-batch-body');
+    const statusEl = $('sc-cancel-batch-status');
+    const confirmBtn = $('sc-cancel-batch-confirm');
+    const reloadBtn = $('sc-cancel-batch-reload');
+    if (!dlg || !bodyEl || !statusEl || !confirmBtn || !reloadBtn) return;
+
+    const ctx = cancelBatchCtx;
+    if (!ctx) {
+      bodyEl.replaceChildren();
+      statusEl.hidden = true;
+      statusEl.textContent = '';
+      reloadBtn.hidden = true;
+      confirmBtn.disabled = true;
+      return;
+    }
+    if (!sameQualityContext(ctx.snap)) {
+      clearActivityAndCancelDialogs(qualityContextChangedMsg());
+      return;
+    }
+
+    const b = ctx.batch;
+    const c = b.counters || {};
+    const st = formatOperationStatus({ kind: 'import', status: b.status });
+    bodyEl.innerHTML = `<div class="sc-banner warn">${esc(T(
+      'Cette action demande au serveur d’annuler ce lot. Les champs apportés par ce lot seront retirés, tandis que les modifications humaines ou ultérieures seront préservées.',
+      'This asks the server to cancel this batch. Fields added by this batch will be reverted, while human or later edits will be preserved.'
+    ))}</div>
+    <dl class="sc-cancel-dl">
+      <div><dt>${esc(T('Fichier', 'File'))}</dt><dd data-no-i18n><strong>${esc(b.file_name || T('Import sans nom de fichier', 'Import without file name'))}</strong></dd></div>
+      <div><dt>${esc(T('Équipe', 'Team'))}</dt><dd data-no-i18n>${esc(ctx.teamName || ctx.snap.teamId)}</dd></div>
+      <div><dt>${esc(T('Liste', 'List'))}</dt><dd data-no-i18n>${esc(b.list_name || T('Sans liste', 'No list'))}</dd></div>
+      <div><dt>${esc(T('Date', 'Date'))}</dt><dd>${esc(fmtDateTime(b.created_at))}</dd></div>
+      <div><dt>${esc(T('Statut actuel', 'Current status'))}</dt><dd><span class="sc-badge ${esc(st.tone)}">${esc(st.label)}</span></dd></div>
+      <div><dt>${esc(T('Bilan du lot', 'Batch summary'))}</dt><dd>${esc(T('Créés', 'Created'))} : ${fmtOptNum(c.created)} · ${esc(T('Complétés', 'Enriched'))} : ${fmtOptNum(c.enriched)} · ${esc(T('Doublons', 'Duplicates'))} : ${fmtOptNum(c.duplicates)} · ${esc(T('Erreurs', 'Errors'))} : ${fmtOptNum(c.errors)}</dd></div>
+    </dl>`;
+
+    if (ctx.statusMsg) {
+      statusEl.hidden = false;
+      statusEl.className = 'sc-banner' + (ctx.statusTone ? ' ' + ctx.statusTone : '');
+      statusEl.textContent = ctx.statusMsg;
+    } else {
+      statusEl.hidden = true;
+      statusEl.textContent = '';
+    }
+
+    confirmBtn.disabled = cancelBatchBusy || !ctx.allowConfirm;
+    reloadBtn.hidden = !ctx.showReload;
+    reloadBtn.disabled = cancelBatchBusy;
+    dlg.querySelectorAll('[data-sc-close]').forEach(btn => {
+      btn.disabled = cancelBatchBusy;
+    });
+  }
+
+  async function submitCancelBatch() {
+    const ctx = cancelBatchCtx;
+    if (!ctx || cancelBatchBusy || !ctx.allowConfirm) return;
+    if (!sameQualityContext(ctx.snap)) {
+      clearActivityAndCancelDialogs(qualityContextChangedMsg());
+      return;
+    }
+    const serial = ++cancelBatchSerial;
+    cancelBatchBusy = true;
+    ctx.statusMsg = T('Envoi de la demande d’annulation au serveur…', 'Sending cancellation request to the server…');
+    ctx.statusTone = '';
+    ctx.showReload = false;
+    renderCancelBatchDialog();
+
+    try {
+      const r = await req(`/api/shared-catalog/imports/batches/${encodeURIComponent(ctx.batch.batch_id)}/cancel`, postJson({expected_team_id: ctx.snap.teamId}));
+      if (serial !== cancelBatchSerial || ctx !== cancelBatchCtx || !sameQualityContext(ctx.snap)) return;
+      if (r?.batch_id !== ctx.batch.batch_id || r.status !== 'cancelled') throw new Error('Unconfirmed cancellation');
+      ctx.batch.status = 'cancelled';
+      ctx.outcome = 'done';
+      ctx.allowConfirm = false;
+      ctx.showReload = false;
+      const deactivated = r.deactivated_private_records !== undefined && r.deactivated_private_records !== null
+        ? T(
+          `, ${fmtOptNum(r.deactivated_private_records)} fiche(s) privée(s) désactivée(s)`,
+          `, ${fmtOptNum(r.deactivated_private_records)} private record(s) deactivated`
+        )
+        : '';
+      ctx.statusMsg = T(
+        `Lot annulé : ${fmtOptNum(r.reverted_fields)} champ(s) retiré(s), ${fmtOptNum(r.preserved_later_edits)} modification(s) ultérieure(s) préservée(s)${deactivated}.`,
+        `Batch cancelled: ${fmtOptNum(r.reverted_fields)} field(s) reverted, ${fmtOptNum(r.preserved_later_edits)} later edit(s) preserved${deactivated}.`
+      );
+      ctx.statusTone = 'good';
+      applyCancelledBatchLocally(ctx.batch.batch_id, new Date().toISOString());
+      if ($('sc-import-wizard')?.open) {
+        setWizardError(ctx.statusMsg, 'good');
+        loadWizardTeamMetadata();
+      }
+      refreshStatusAndOverview();
+    } catch (e) {
+      if (serial !== cancelBatchSerial || ctx !== cancelBatchCtx || !sameQualityContext(ctx.snap)) return;
+      const st = Number(e?.status || 0);
+      if (st === 403) {
+        ctx.outcome = 'forbidden';
+        ctx.allowConfirm = false;
+        ctx.showReload = false;
+        ctx.statusMsg = T(
+          `Droits insuffisants (403) pour annuler ce lot : ${e.message || 'demande réservée à un administrateur d’équipe.'}`,
+          `Insufficient permissions (403) to cancel this batch: ${e.message || 'requires team administrator access.'}`
+        );
+        ctx.statusTone = 'bad';
+      } else if (!st || st >= 500 || st === 502 || st === 503 || st === 504) {
+        ctx.outcome = 'unknown';
+        ctx.allowConfirm = false;
+        ctx.showReload = true;
+        ctx.statusMsg = T(
+          'Résultat inconnu : la réponse du serveur a été perdue ou interrompue. Aucune relance automatique n’est effectuée. Cliquez sur « Recharger les lots » pour vérifier l’état réel côté serveur.',
+          'Unknown result: the server response was lost or interrupted. No automatic retry is performed. Click "Reload batches" to check the real status on the server.'
+        );
+        ctx.statusTone = 'warn';
+      } else {
+        ctx.outcome = 'error';
+        ctx.allowConfirm = true;
+        ctx.showReload = true;
+        ctx.statusMsg = T(
+          `Annulation non confirmée par le serveur : ${e.message}`,
+          `Cancellation not confirmed by the server: ${e.message}`
+        );
+        ctx.statusTone = 'bad';
+      }
+    } finally {
+      if (serial === cancelBatchSerial && ctx === cancelBatchCtx) {
+        cancelBatchBusy = false;
+        renderCancelBatchDialog();
+      }
+    }
+  }
+
+  async function reloadCancelBatchStatus() {
+    const ctx = cancelBatchCtx;
+    if (!ctx || cancelBatchBusy) return;
+    if (!sameQualityContext(ctx.snap)) {
+      clearActivityAndCancelDialogs(qualityContextChangedMsg());
+      return;
+    }
+    const serial = ++cancelBatchSerial;
+    cancelBatchBusy = true;
+    ctx.statusMsg = T('Vérification en lecture seule auprès du serveur…', 'Checking batch status read-only on server…');
+    ctx.statusTone = '';
+    renderCancelBatchDialog();
+    try {
+      const res = await req('/api/shared-catalog/imports/batches');
+      if (serial !== cancelBatchSerial || ctx !== cancelBatchCtx || !sameQualityContext(ctx.snap)) return;
+      const items = Array.isArray(res?.items) ? res.items : [];
+      const found = items.find(it => it.batch_id === ctx.batch.batch_id);
+      if (found) {
+        ctx.batch = {...found};
+        if (String(found.status || '').toLowerCase() === 'cancelled') {
+          ctx.outcome = 'done';
+          ctx.allowConfirm = false;
+          ctx.showReload = false;
+          ctx.statusMsg = T(
+            'État confirmé après rechargement : ce lot est annulé côté serveur.',
+            'Confirmed after reload: this batch is cancelled on the server.'
+          );
+          ctx.statusTone = 'good';
+          applyCancelledBatchLocally(ctx.batch.batch_id, found.cancelled_at || '');
+        } else {
+          ctx.outcome = 'confirm';
+          ctx.allowConfirm = true;
+          ctx.showReload = true;
+          ctx.statusMsg = T(
+            `Ce lot apparaît encore avec le statut « ${formatOperationStatus({ kind: 'import', status: found.status }).label} » côté serveur.`,
+            `This batch still shows status "${formatOperationStatus({ kind: 'import', status: found.status }).label}" on the server.`
+          );
+          ctx.statusTone = 'warn';
+        }
+      } else {
+        ctx.allowConfirm = false;
+        ctx.showReload = true;
+        ctx.statusMsg = T(
+          `Ce lot n’apparaît pas dans les ${ACTIVITY_LIST_LIMIT} derniers lots retournés par le serveur. Vérifiez votre historique avant toute nouvelle action.`,
+          `This batch was not found in the last ${ACTIVITY_LIST_LIMIT} batches returned by the server. Check your history before retrying.`
+        );
+        ctx.statusTone = 'warn';
+      }
+      if ($('sc-activity-dialog')?.open) loadTeamActivity();
+    } catch (e) {
+      if (serial !== cancelBatchSerial || ctx !== cancelBatchCtx || !sameQualityContext(ctx.snap)) return;
+      ctx.statusMsg = T(
+        `Impossible de vérifier le statut pour le moment : ${e.message}`,
+        `Unable to verify batch status right now: ${e.message}`
+      );
+      ctx.statusTone = 'warn';
+      ctx.showReload = true;
+    } finally {
+      if (serial === cancelBatchSerial && ctx === cancelBatchCtx) {
+        cancelBatchBusy = false;
+        renderCancelBatchDialog();
+      }
+    }
+  }
 
   const currentCardKey = (kind, card) => {
     if (!card) return '';
@@ -1428,6 +4311,9 @@
         box.replaceChildren();
       }
     }
+    clearActivityAndCancelDialogs(reasonMsg);
+    clearListsAndAddListDialogs(reasonMsg);
+    clearReviewState(true);
   }
 
   function restoreDrawerFocusAndScroll() {
@@ -1581,10 +4467,61 @@
       <p class="sc-drawer-note">${esc(T('La date d’observation catalogue ou d’ouverture de la fiche ne prouve pas que le contact est encore joignable. Ouvrez « Sources & preuves » pour consulter l’origine par champ.', 'A catalog observation date or opening this record does not prove the contact is still reachable. Open "Sources & proofs" to inspect field-level provenance.'))}</p>
     </section>`;
 
+    const matchedConflicts = matchConflictsForCard(kind, card);
+    const reviewReasons = classifyCardReviewReasons(kind, card, matchedConflicts);
+    const conflictHtml = matchedConflicts.length
+      ? matchedConflicts.map((c, ci) => {
+        const canEditConflict = Boolean(c.entity_id) && Number.isSafeInteger(c.revision) && c.revision >= 1;
+        const evs = Array.isArray(c.evidences) ? c.evidences : [];
+        return `<div class="sc-review-conflict-box" data-drawer-conflict="${ci}">
+          <div><strong>${esc(fieldLabelFr(c.field_name))}</strong> · <span class="sc-badge accent">${esc(T('Catalogue partagé', 'Shared catalog'))}</span> ${Number.isSafeInteger(c.revision) ? `<span class="sc-badge">rév. ${c.revision}</span>` : ''}</div>
+          <div>${esc(T('Valeur actuelle', 'Current value'))} : ${textOrMissing(c.current_value)}</div>
+          ${evs.map((ev, ei) => {
+            const eObs = fmtDateHonest(ev.observed_at);
+            const ePub = fmtDateHonest(ev.published_at);
+            return `<div class="sc-review-conflict-alt">
+              <div><strong data-no-i18n>${esc(ev.value ?? '')}</strong> · ${esc(sourceLabelHonest(ev.source_code, ev.source_name))}</div>
+              <div class="sc-proof-meta">${esc(eObs ? `${T('Observation', 'Observed')} : ${eObs}` : T('Observation non datée', 'Observation undated'))} · ${esc(ePub ? `${T('Source', 'Source')} : ${ePub}` : T('Source non datée', 'Source undated'))}</div>
+              ${canEditConflict ? `<div><button type="button" class="btn btn-secondary btn-sm" data-drawer-conf-propose="${ci}:${ei}">${esc(T('Proposer cette valeur…', 'Propose this value…'))}</button></div>` : ''}
+            </div>`;
+          }).join('')}
+          ${!canEditConflict ? `<p class="sc-drawer-note">${esc(T('Résolution directe impossible : identifiant ou révision vérifiable absent dans le contrat actuel. Le désaccord reste consultable.', 'Direct resolution unavailable: missing ID or verifiable revision in the current contract. The disagreement remains consultable.'))}</p>` : ''}
+        </div>`;
+      }).join('')
+      : '';
+    const reviewSectionHtml = (reviewReasons.length || reviewState.conflictsStatus === 'error' || reviewState.conflictsStatus === 'malformed')
+      ? `<section class="sc-drawer-section" id="sc-drawer-review-section">
+          <h3>${esc(T('Points à vérifier sur cette fiche', 'Items to review on this record'))}</h3>
+          ${reviewReasons.length ? `<ul class="sc-review-list">${reviewReasons.map(rs => `<li><span class="sc-badge ${esc(rs.tone)}">${esc(rs.label)}</span> ${esc(rs.detail)}</li>`).join('')}</ul>` : ''}
+          ${conflictHtml}
+          ${reviewState.conflictsStatus === 'idle' ? `<p class="sc-drawer-note">${esc(T('Les conflits serveur n’ont pas encore été lus. Utilisez « Vérifier les conflits » pour les contrôler en lecture seule.', 'Server conflicts have not been loaded yet. Use "Check conflicts" to inspect them read-only.'))}</p>` : ''}
+          ${(reviewState.conflictsStatus === 'error' || reviewState.conflictsStatus === 'malformed') ? `<p class="sc-drawer-note">${esc(T('Conflits serveur non vérifiés (échec de lecture).', 'Server conflicts not verified (read failure).'))}</p>` : ''}
+        </section>`
+      : '';
+
+    const navEl = $('sc-drawer-nav');
+    const prevBtn = $('sc-drawer-prev');
+    const nextBtn = $('sc-drawer-next');
+    const posEl = $('sc-drawer-pos');
+    const walkList = Array.isArray(detailSession.walkKeys) ? detailSession.walkKeys : [];
+    const walkIdx = walkList.indexOf(detailSession.cardKey);
+    if (navEl && prevBtn && nextBtn && posEl) {
+      if (walkList.length > 1 && walkIdx >= 0) {
+        navEl.hidden = false;
+        posEl.textContent = `${walkIdx + 1} / ${walkList.length}`;
+        prevBtn.disabled = walkIdx <= 0;
+        nextBtn.disabled = walkIdx >= walkList.length - 1;
+        prevBtn.onclick = () => stepDetailDrawer(-1);
+        nextBtn.onclick = () => stepDetailDrawer(1);
+      } else {
+        navEl.hidden = true;
+      }
+    }
+
     const listOpts = `<option value="">${esc(T('Choisir une liste…', 'Choose a list…'))}</option>`
       + state.lists.map(l => `<option value="${esc(l.id)}">${esc(l.name)}</option>`).join('');
 
-    body.innerHTML = heroHtml + sectionsHtml + provenanceHtml
+    body.innerHTML = heroHtml + reviewSectionHtml + sectionsHtml + provenanceHtml
       + `<div class="sc-actions-group">`
       + `<button type="button" class="btn btn-primary btn-sm" id="sc-drawer-crm">${esc(T('Enregistrer dans mes contacts', 'Save to my contacts'))}</button>`
       + `<button type="button" class="btn btn-secondary btn-sm" id="sc-drawer-proofs">${esc(T('Sources & preuves', 'Sources & proofs'))}</button>`
@@ -1636,9 +4573,16 @@
           const r = await req(`/api/shared-catalog/lists/${encodeURIComponent(lid)}/items`, postJson({
             entity_type: isPerson ? 'person' : 'company',
             entity_ids: [eid],
+            expected_team_id: snap.teamId,
           }));
           if (!sameQualityContext(snap)) return;
-          setFb(T(`Ajouté à la liste « ${r.name} ».`, `Added to list "${r.name}".`));
+          if (r?.list_id !== lid || typeof r.name !== 'string' || ![0, 1].includes(r.added)) {
+            setFb(T('Ajout non confirmé. Actualisez la liste.', 'Addition unconfirmed. Refresh the list.'), 'warn');
+            return;
+          }
+          setFb(r.added === 0
+            ? T(`Déjà dans la liste « ${r.name} ».`, `Already in list "${r.name}".`)
+            : T(`Ajouté à la liste « ${r.name} ».`, `Added to list "${r.name}".`));
           refreshStatusAndOverview();
         } catch (e) {
           if (!sameQualityContext(snap)) return;
@@ -1661,6 +4605,26 @@
         openProofsDialog(isPerson ? 'person' : 'company', card);
       };
     }
+    body.querySelectorAll('[data-drawer-conf-propose]').forEach(btn => {
+      btn.onclick = () => {
+        if (!sameQualityContext(snap)) return setFb(qualityContextChangedMsg(), 'bad');
+        const [ci, ei] = btn.dataset.drawerConfPropose.split(':').map(Number);
+        const c = matchedConflicts[ci];
+        const ev = (c?.evidences || [])[ei];
+        if (!c || !ev) return;
+        openCorrectionDialog({
+          entityType: c.entity_type,
+          entityId: c.entity_id,
+          entityLabel: c.entity_label || '',
+          fieldName: c.field_name,
+          currentValue: c.current_value || '',
+          proposedValue: ev.value || '',
+          revision: c.revision,
+          lockedByHuman: Boolean(c.locked_by_human),
+          card,
+        });
+      };
+    });
     if ($('sc-drawer-withdraw')) {
       $('sc-drawer-withdraw').onclick = async () => {
         if (drawerActionBusy) return;
@@ -1678,7 +4642,23 @@
     }
   }
 
-  function openDetailDrawer(kind, card) {
+  function stepDetailDrawer(delta) {
+    if (!detailSession || !Array.isArray(detailSession.walkKeys)) return;
+    if (!sameQualityContext(detailSession)) {
+      renderDetailDrawer();
+      return;
+    }
+    const idx = detailSession.walkKeys.indexOf(detailSession.cardKey);
+    const nextIdx = idx + delta;
+    if (idx < 0 || nextIdx < 0 || nextIdx >= detailSession.walkKeys.length) return;
+    const nextKey = detailSession.walkKeys[nextIdx];
+    const items = Array.isArray(state.searchResult?.items) ? state.searchResult.items : [];
+    const nextCard = items.find(it => currentCardKey(detailSession.kind, it) === nextKey);
+    if (!nextCard) return;
+    openDetailDrawer(detailSession.kind, nextCard, null, detailSession.walkKeys);
+  }
+
+  function openDetailDrawer(kind, card, walkItems = null, explicitWalkKeys = null) {
     const dlg = $('sc-detail-drawer');
     if (!dlg || !card) return;
     if (!dlg.open) {
@@ -1697,40 +4677,258 @@
       if ($('sc-corr-value')) $('sc-corr-value').value = '';
       if ($('sc-proofs-body') && $('sc-proofs-dialog')?.open) $('sc-proofs-body').replaceChildren();
     }
+    const walkKeys = Array.isArray(explicitWalkKeys)
+      ? explicitWalkKeys
+      : (Array.isArray(walkItems) ? walkItems.map(it => currentCardKey(kind, it)) : (detailSession?.walkKeys || [nextKey]));
     detailSession = {
       ...currentContextSnapshot(nextKey),
       kind,
       card,
+      walkKeys,
     };
     renderDetailDrawer();
     if (!dlg.open) dlg.showModal();
   }
 
+  function trialCardRef(card) {
+    if (card?.selection_ref) return String(card.selection_ref);
+    if (card?.person_id) return `person:${String(card.person_id).trim()}`;
+    const email = (Array.isArray(card?.shared_emails) && card.shared_emails[0]) ? String(card.shared_emails[0]).trim().toLowerCase() : '';
+    return `trial:${[email, card?.full_name || '', card?.company_name || '', card?.title || '', card?.work_city || '', card?.work_country || ''].map(x => String(x).trim().toLowerCase()).join('|')}`;
+  }
+
+  function isTrialSelectionView() {
+    return Boolean(!state.status?.authenticated && Array.isArray(state.trialResult?.items) && state.trialResult.items.length > 0 && !state.trialError);
+  }
+
+  function getVisibleSelectablePeopleCards() {
+    if (isTrialSelectionView()) return state.trialResult.items;
+    if (state.hasSearched && state.tab === 'decision_makers') return getVisibleResultItems().visibleItems;
+    return [];
+  }
+
+  function cardSelectionKey(card) {
+    if (isTrialSelectionView()) return trialCardRef(card);
+    return currentCardKey(state.tab, card);
+  }
+
+  function getVisibleSelectedCards() {
+    if (isTrialSelectionView()) {
+      return state.trialResult.items.filter(it => state.selectedIds.has(trialCardRef(it)));
+    }
+    const { visibleItems } = getVisibleResultItems();
+    return visibleItems.filter(it => state.selectedIds.has(currentCardKey(state.tab, it)));
+  }
+
   function updateSelectionBar() {
     const selBar = $('sc-selection-bar');
     if (!selBar) return;
-    selBar.hidden = !state.hasSearched || !state.searchResult?.items?.length;
-    $('sc-sel-count').textContent = `${state.selectedIds.size} sélectionné(s)`;
-    const disabled = state.selectedIds.size === 0;
-    $('sc-add-crm-btn').disabled = disabled;
-    $('sc-add-list-btn').disabled = disabled;
+    const trialView = isTrialSelectionView();
+    const hasAuthResults = Boolean(state.hasSearched && state.searchResult?.items?.length);
+    selBar.hidden = !(trialView || hasAuthResults);
+    if (selBar.hidden) return;
+
+    const visItems = trialView ? state.trialResult.items : getVisibleResultItems().visibleItems;
+    const visSelectedCards = getVisibleSelectedCards();
+    const visSelected = visSelectedCards.length;
+    const hiddenSelected = Math.max(0, state.selectedIds.size - visSelected);
+
+    const selAllChk = $('sc-select-all-visible');
+    if (selAllChk) {
+      selAllChk.disabled = visItems.length === 0;
+      selAllChk.checked = visItems.length > 0 && visSelected === visItems.length;
+      selAllChk.indeterminate = visSelected > 0 && visSelected < visItems.length;
+    }
+
+    const selCountEl = $('sc-sel-count');
+    if (selCountEl) {
+      if (reviewState.active && !trialView && hiddenSelected > 0) {
+        selCountEl.innerHTML = `${esc(T(`${fmtNum(visSelected)} sélectionné(s) dans cette vue`, `${fmtNum(visSelected)} selected in this view`))} <span class="sc-sel-hidden-note">· ${esc(T(`${fmtNum(hiddenSelected)} autre(s) hors filtre (préservé(s))`, `${fmtNum(hiddenSelected)} outside filter (preserved)`))}</span>`;
+      } else {
+        selCountEl.textContent = `${fmtNum(visSelected)} ${T(visSelected > 1 ? 'sélectionnés' : 'sélectionné', 'selected')}`;
+      }
+    }
+    const clearBtn = $('sc-clear-selection-btn');
+    if (clearBtn) clearBtn.disabled = state.selectedIds.size === 0;
+
+    const disabled = visSelected === 0;
+    const isPeople = trialView || state.tab === 'decision_makers';
+    const campBtn = $('sc-create-campaign-btn');
+    if (campBtn) {
+      campBtn.hidden = !isPeople;
+      campBtn.disabled = disabled;
+    }
+    if ($('sc-add-crm-btn')) $('sc-add-crm-btn').disabled = disabled;
+    if ($('sc-add-list-btn')) $('sc-add-list-btn').disabled = disabled;
+    const listSel = $('sc-target-list-select');
+    const newList = $('sc-new-list-input');
+    if (listSel) listSel.hidden = trialView;
+    if (newList) newList.hidden = trialView;
+  }
+
+  function showAuthContextNote(msg) {
+    const el = $('sc-auth-context-note');
+    if (!el) return;
+    if (msg) {
+      el.textContent = msg;
+      el.hidden = false;
+    } else {
+      el.textContent = '';
+      el.hidden = true;
+    }
+  }
+
+  async function launchDraftFromCards(cards, origin = 'shared_catalog') {
+    const payload = {
+      name: '',
+      objective: 'commercial',
+      source_origin: origin,
+      lang: window.sellbirdI18n?.lang || 'fr',
+      recipients: cards.map(c => ({
+        selection_ref: c.selection_ref || trialCardRef(c),
+        person_id: c.person_id || null,
+        full_name: c.full_name || '',
+        title: c.title || '',
+        company_name: c.company_name || '',
+        work_country: c.work_country || '',
+        work_city: c.work_city || '',
+        shared_emails: Array.isArray(c.shared_emails) ? c.shared_emails : [],
+        shared_phones: Array.isArray(c.shared_phones) ? c.shared_phones : [],
+        shared_linkedin: Array.isArray(c.shared_linkedin) ? c.shared_linkedin : [],
+        verified_at: c.verified_at || null,
+        email_status: c.email_status || '',
+        email_verified: c.email_verified === true,
+        provenance: c.provenance || origin,
+      })),
+    };
+    const draft = await req('/api/campaigns/draft-from-selection', postJson(payload));
+    if (window.sellbirdCampaignWorkbench?.openDraft) {
+      await window.sellbirdCampaignWorkbench.openDraft(draft.campaign_id, {
+        onReturnSelection: () => {
+          if (typeof goTab === 'function') goTab('directory');
+          chooseScope(true);
+        },
+      });
+    }
+  }
+
+  async function handleSelectionAction(action) {
+    const cards = getVisibleSelectedCards();
+    if (!cards.length) return;
+    if (state.status?.authenticated && activeSession().active_team_id) {
+      if (action === 'create_campaign') {
+        try {
+          await launchDraftFromCards(cards, 'shared_catalog');
+        } catch (e) {
+          setBanner(e.message || T('Impossible de préparer la campagne.', 'Unable to prepare campaign.'), 'bad');
+        }
+        return;
+      }
+      if (action === 'save_to_crm') {
+        $('sc-add-crm-btn')?.dispatchEvent(new Event('sc-run-crm'));
+        return;
+      }
+      if (action === 'add_to_list') {
+        openAddListDialog();
+        return;
+      }
+    }
+    // Visitor flow: store opaque temporary snapshot in Python (zero PII in URL/localStorage)
+    try {
+      const refs = cards.map(c => c.selection_ref || trialCardRef(c));
+      const prep = await req('/api/shared-catalog/selection/prepare', postJson({
+        action,
+        refs,
+        filters: currentCriteria(),
+        items: cards,
+      }));
+      state.pendingHandoff = {handoff_id: prep.handoff_id, action, count: prep.count};
+      const actionLabel = action === 'create_campaign'
+        ? T('créer votre campagne', 'create your campaign')
+        : (action === 'save_to_crm'
+          ? T('enregistrer ces fiches dans vos contacts', 'save these contacts')
+          : T('ajouter ces fiches à une liste', 'add these records to a list'));
+      showAuthContextNote(T(
+        `Connectez-vous ou créez un compte pour ${actionLabel}. Vos ${prep.count} fiche(s) sélectionnée(s) et vos filtres sont conservés sans relancer la recherche.`,
+        `Sign in or create an account to ${actionLabel}. Your ${prep.count} selected card(s) and filters are preserved without re-running the search.`
+      ));
+      await connectToLodegeCatalog();
+    } catch (e) {
+      setBanner(e.message || T('Impossible de préparer le transfert de votre sélection.', 'Unable to prepare selection handoff.'), 'bad');
+    }
+  }
+
+  async function resumePendingHandoffAfterAuth() {
+    const pending = state.pendingHandoff;
+    if (!pending?.handoff_id) return false;
+    const snapshot = currentContextSnapshot();
+    state.pendingHandoff = null;
+    try {
+      const res = await req(`/api/shared-catalog/selection/${encodeURIComponent(pending.handoff_id)}/consume`, postJson({}));
+      if (!sameQualityContext(snapshot) || !snapshot.authenticated || !snapshot.teamId) return true;
+      const items = Array.isArray(res.items) ? res.items : [];
+      if (!items.length) return false;
+      if (res.action === 'create_campaign') {
+        await launchDraftFromCards(items, res.origin === 'visitor' ? 'shared_catalog_trial' : 'shared_catalog');
+        return true;
+      }
+      if (res.action === 'save_to_crm') {
+        const saved = await req('/api/shared-catalog/save-to-crm', postJson({kind: 'person', items}));
+        setBanner(T(
+          `${fmtNum(saved.saved_count)} fiche(s) enregistrée(s) dans vos contacts (provenance préservée).`,
+          `${fmtNum(saved.saved_count)} card(s) saved to your contacts (provenance preserved).`
+        ), 'good');
+        return true;
+      }
+      if (res.action === 'add_to_list') {
+        if (res.server_contract_missing || items.some(card => !card.person_id)) {
+          setBanner(res.notice || T(
+            'Ces fiches issues de l’aperçu découverte ne peuvent pas encore être ajoutées directement à une liste d’équipe. Vous pouvez toutefois créer une campagne dès maintenant ou enregistrer ces contacts dans votre carnet privé.',
+            'These preview cards cannot yet be added directly to a team list. You can still create a campaign right away or save these contacts privately.'
+          ), 'warn');
+          return true;
+        }
+        // Restore only the consumed cards, never the entire visitor preview.
+        state.tab = 'decision_makers';
+        state.hasSearched = true;
+        state.searchResult = {items, total: items.length, page: 1, has_more: false};
+        state.selectedIds.clear();
+        items.forEach(card => state.selectedIds.add(currentCardKey(state.tab, card)));
+        setBanner(T(
+          `${items.length} fiche(s) récupérée(s). Choisissez votre liste d’équipe.`,
+          `${items.length} card(s) recovered. Choose your team list.`
+        ), 'good');
+        return true;
+      }
+    } catch (e) {
+      setBanner(e.message || T('Impossible de reprendre la sélection après connexion.', 'Unable to resume selection after sign-in.'), 'bad');
+    }
+    return false;
+  }
+
+  function renderAdminConfigSource() {
+    const el = $('sc-admin-config-source');
+    const cfg = state.config;
+    if (!el || !cfg) return;
+    const srcLabels = {
+      env: T('Paramètres environnement (dév)', 'Environment settings (dev)'),
+      admin: cfg.is_official_profile
+        ? T('Profil officiel Lodége Prospection', 'Official Lodége Prospection profile')
+        : T('Configuré dans Configuration', 'Configured in Settings'),
+      distribution: T('Fourni par la distribution', 'Supplied by distribution'),
+      override: T('Profil actif', 'Active profile'),
+      disabled: T('Non configuré', 'Not configured'),
+    };
+    el.textContent = `${T('Source active', 'Active source')} : ${srcLabels[cfg.config_source] || cfg.config_source || T('Non configuré', 'Not configured')}`;
   }
 
   async function refreshAdminConfig() {
     try {
       const cfg = await req('/api/shared-catalog/config');
+      state.config = cfg;
       if ($('sc-cfg-enabled')) $('sc-cfg-enabled').checked = Boolean(cfg.enabled);
       if ($('sc-cfg-url')) $('sc-cfg-url').value = cfg.service_url || '';
-      if ($('sc-admin-config-source')) {
-        const srcLabels = {
-          env: 'Paramètres environnement (dév)',
-          admin: 'Configuré dans Réglages',
-          distribution: 'Fourni par la distribution',
-          override: 'Profil actif',
-          disabled: 'Non configuré',
-        };
-        $('sc-admin-config-source').textContent = `Source active : ${srcLabels[cfg.config_source] || cfg.config_source || 'Non configuré'}`;
-      }
+      renderAdminConfigSource();
     } catch {}
   }
 
@@ -1738,14 +4936,81 @@
   function clearTeamView() {
     resetSearchView(false, qualityContextChangedMsg());
     setBanner('');
+    state.error = '';
+    state.quotaError = '';
     state.recoveredOps = [];
     state.overview = null;
     state.lists = [];
     state.connectors = [];
+    if ($('sc-target-list-select')) $('sc-target-list-select').value = '';
+    if ($('sc-new-list-input')) $('sc-new-list-input').value = '';
     renderRecoveryBanner();
     renderOverview();
     populateListDropdowns();
     populateConnectorDropdown();
+    clearActivityAndCancelDialogs(qualityContextChangedMsg());
+    clearListsAndAddListDialogs(qualityContextChangedMsg());
+    clearReviewState(true);
+  }
+
+  function openFirebaseSignInDialog(initialMode = 'login') {
+    const signIn = $('sc-sign-in');
+    if (!signIn) return;
+    $('sc-sign-in-server').textContent = state.status?.service_url || state.config?.service_url || '';
+    $('sc-sign-in-server').hidden = !state.config?.has_custom_config;
+    if (typeof signIn._setAuthMode === 'function') signIn._setAuthMode(initialMode);
+    const googleWrap = $('sc-auth-google-wrap');
+    if (googleWrap) googleWrap.hidden = !Boolean(state.status?.google_auth_available || state.config?.google_auth_available);
+    const signupTab = $('sc-auth-tab-signup');
+    if (signupTab) {
+      const canSignup = state.status?.signup_available !== false && state.config?.signup_available !== false;
+      signupTab.hidden = !canSignup;
+    }
+    signIn.showModal();
+    $('sc-email')?.focus();
+  }
+
+  async function connectToLodegeCatalog() {
+    if (typeof goTab === 'function' && !document.querySelector('#directory.active')) {
+      goTab('directory');
+    }
+    chooseScope(true);
+    if (!state.status) {
+      await refreshStatusAndOverview();
+    }
+    const kind = getConnectionStateKind(state.status);
+    if (kind === 'authenticated') return;
+    if (kind === 'logout_incomplete') {
+      setBanner(logoutIncompleteDesc(state.status), 'bad');
+      return;
+    }
+    // Preserve an already configured Firebase server (official or test/custom) without overwriting it.
+    if (state.status?.enabled && state.status?.auth_mode === 'firebase') {
+      openFirebaseSignInDialog();
+      return;
+    }
+    if (state.config?.has_custom_config) {
+      goFix('settings', 'sc-settings-catalog-card');
+      return;
+    }
+    try {
+      const res = await req('/api/shared-catalog/config/official', postJson({}));
+      await refreshStatusAndOverview();
+      if (state.status?.enabled && (state.status?.auth_mode === 'firebase' || res?.auth_mode === 'firebase')) {
+        openFirebaseSignInDialog();
+      } else {
+        setBanner(T('Profil officiel activé. Confirmez votre connexion avec votre compte invité.', 'Official profile enabled. Sign in with your invited account.'), '');
+      }
+    } catch (e) {
+      const msg = e.data?.error === 'official_profile_not_packaged'
+        ? T(
+          'Le profil officiel du catalogue Lodége n’est pas encore activé dans cette version. Votre mode hors ligne local reste intact.',
+          'The official Lodége catalog profile is not yet packaged in this build. Your offline local mode remains untouched.'
+        )
+        : (e.message || T('Impossible d’activer le profil officiel Lodége.', 'Unable to enable the official Lodége profile.'));
+      setBanner(msg, 'warn');
+      if ($('sc-cfg-status')) $('sc-cfg-status').textContent = msg;
+    }
   }
 
   async function refreshStatusAndOverview() {
@@ -1760,18 +5025,23 @@
       if (resp.status === 403) {
         st = {...st, enabled: true, authenticated: false, state_kind: 'forbidden', http_status: 403};
       } else if (!resp.ok) {
-        st = {enabled: true, authenticated: false, state_kind: resp.status === 401 ? 'session_expired' : 'service_down'};
+        const preservedKind = (st?.state_kind === 'logout_incomplete' || st?.state_kind === 'vault_unavailable')
+          ? st.state_kind
+          : (resp.status === 401 ? 'session_expired' : 'service_down');
+        st = {...st, enabled: true, authenticated: false, state_kind: preservedKind};
       }
       const prevTeamId = activeSession().active_team_id || '';
+      const prevUserId = activeSession().user_id || '';
       const prevAccount = activeSession().email || '';
       const prevAuth = Boolean(state.status?.authenticated);
       const prevEpoch = state.contextEpoch;
       if (current !== statusRequest) return;
       state.status = st;
-      if (!scopeChosen && (!st.enabled || st.state_kind === 'server_absent')) chooseScope(false);
-      if (st.context_epoch) state.contextEpoch = st.context_epoch;
+      // Stay in the selected view even when offline.
+      if (st.context_epoch != null) state.contextEpoch = st.context_epoch;
       if (prevTeamId !== (activeSession().active_team_id || '') || prevAuth !== Boolean(st.authenticated)
-          || prevEpoch !== state.contextEpoch || prevAccount !== (activeSession().email || '')) {
+          || prevEpoch !== state.contextEpoch || prevAccount !== (activeSession().email || '')
+          || prevUserId !== (activeSession().user_id || '')) {
         clearTeamView();
       }
       if ($('import-choice').open) applyImportChoiceState();
@@ -1831,7 +5101,7 @@
   }
 
   function populateListDropdowns() {
-    const options = '<option value="">Choisir une liste existante…</option>'
+    const options = `<option value="">${T('Choisir une liste existante…', 'Choose an existing list…')}</option>`
       + state.lists.map(l => `<option value="${esc(l.id)}" data-name="${esc(l.name)}">${esc(l.name)} (${fmtNum(l.item_count)})</option>`).join('');
     const sel1 = $('sc-target-list-select');
     if (sel1) sel1.innerHTML = options;
@@ -1877,8 +5147,178 @@
     };
   }
 
+  function renderTrialResults(container, titleEl, selBar, pagBar) {
+    if (selBar) selBar.hidden = true;
+    if (pagBar) pagBar.hidden = true;
+    if ($('sc-review-bar')) $('sc-review-bar').hidden = true;
+
+    if (state.trialError) {
+      const te = state.trialError;
+      if (titleEl) titleEl.textContent = te.history ? T('Mes découvertes', 'My discoveries') : T('Recherche interrompue', 'Search interrupted');
+      const exhausted = remainingDiscoveries() === 0;
+      const showAccountCta = exhausted || [401, 403, 429].includes(Number(te.status));
+      const showOfflineLocal = !te.status || Number(te.status) >= 500 || Number(te.status) === 404;
+      container.innerHTML = `<div class="sc-empty-box sc-error-box"><strong>${esc(te.title || T('Recherche indisponible', 'Search unavailable'))}</strong>`
+        + `<p>${esc(te.message || '')}</p>`
+        + `<div class="sc-actions-group" style="justify-content:center;margin-top:10px">`
+        + (exhausted && !te.history ? `<button type="button" class="btn btn-primary btn-sm" id="sc-show-history">${esc(T('Voir mes découvertes', 'View my discoveries'))}</button>` : '')
+        + (showAccountCta ? `<button type="button" class="btn btn-primary btn-sm" id="sc-trial-err-account">${esc(T('Mon compte Lodége', 'Your Lodége account'))}</button>` : '')
+        + (showOfflineLocal ? `<button type="button" class="btn btn-secondary btn-sm" id="sc-trial-err-local">${esc(T('Mes contacts', 'My contacts'))}</button>` : '')
+        + `<button type="button" class="btn btn-ghost btn-sm" id="sc-trial-err-retry">${esc(T('Réessayer', 'Retry'))}</button></div></div>`;
+      if ($('sc-show-history')) $('sc-show-history').onclick = () => runTrialSearch(true);
+      if ($('sc-trial-err-account')) $('sc-trial-err-account').onclick = () => connectToLodegeCatalog();
+      if ($('sc-trial-err-local')) $('sc-trial-err-local').onclick = () => chooseScope(false);
+      if ($('sc-trial-err-retry')) $('sc-trial-err-retry').onclick = () => runTrialSearch(!!state.trialError?.history);
+      return;
+    }
+
+    const tr = state.trialResult;
+    const items = Array.isArray(tr?.items) ? tr.items : [];
+    const remaining = Number.isFinite(Number(tr?.remaining)) ? Math.max(0, Number(tr.remaining)) : 20;
+    const exhausted = Boolean(tr?.account_required || remaining === 0);
+    if (titleEl) {
+      titleEl.textContent = tr?.history ? T(`Mes découvertes · ${items.length}`, `My discoveries · ${items.length}`) : items.length
+        ? T(`Aperçu découverte · ${items.length} affichée${items.length > 1 ? 's' : ''}`, `Discovery preview · ${items.length} shown`)
+        : T('Aperçu découverte', 'Discovery preview');
+    }
+
+    const bannerTitle = tr?.history ? T('Vos fiches déjà consultées', 'Previously viewed contacts') : exhausted
+      ? T('Vous avez atteint les 20 fiches découvertes.', 'You have reached the 20 discovery cards.')
+      : T(`Aperçu découverte · Il vous reste ${remaining} fiche${remaining > 1 ? 's' : ''} sur 20`, `Discovery preview · ${remaining} of 20 cards remaining`);
+    const bannerSub = tr?.history
+      ? T('Tous les postes et pays, sans utiliser de crédit. Seules les fiches encore disponibles sont affichées.', 'All roles and countries, at no extra credit. Only available contacts are shown.')
+      : exhausted
+      ? T('Retrouvez vos fiches gratuitement ou connectez-vous pour découvrir de nouveaux contacts.', 'Revisit your contacts for free or sign in to discover more.')
+      : T('Consultation seule (aucun export, aucun envoi, aucune donnée privée).', 'Read-only preview (no export, no sending, no private data).');
+    const bannerHtml = `<div class="sc-trial-banner${exhausted ? ' is-exhausted' : ''}" role="status" aria-live="polite">`
+      + `<div class="sc-trial-banner-copy"><strong>${esc(bannerTitle)}</strong><span>${esc(bannerSub)}</span></div>`
+      + (exhausted && !tr?.history ? `<button type="button" class="btn btn-primary btn-sm" id="sc-show-history">${esc(T('Voir mes découvertes', 'View my discoveries'))}</button>` : '')
+      + `<button type="button" class="btn btn-secondary btn-sm" id="sc-trial-account-cta">${esc(T('Mon compte Lodége', 'Your Lodége account'))}</button>`
+      + `</div>`;
+
+    const cardsHtml = items.length
+      ? `<div class="sc-trial-list">${items.map(card => {
+          const ref = trialCardRef(card);
+          const isChecked = state.selectedIds.has(ref);
+          const emails = Array.isArray(card.shared_emails) ? card.shared_emails : [];
+          const phones = Array.isArray(card.shared_phones) ? card.shared_phones : [];
+          const linkedins = Array.isArray(card.shared_linkedin) ? card.shared_linkedin : [];
+          const loc = [card.work_city, card.work_country ? countryName(card.work_country) : ''].filter(Boolean).join(', ');
+          const metaParts = [card.company_name, card.company_domain, card.industry, loc].filter(Boolean);
+          const coords = [
+            ...emails.map(e => `<span>${esc(e)}</span>`),
+            ...phones.map(p => `<span>${esc(p)}</span>`),
+            ...linkedins.filter(u => isSafeHttpsUrl(u)).map(u => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">LinkedIn ↗</a>`),
+          ];
+          const displayName = card.full_name || card.company_name || T('Contact professionnel', 'Business contact');
+          return `<article class="sc-trial-card${isChecked ? ' is-selected' : ''}" data-no-i18n data-trial-ref="${esc(ref)}">`
+            + `<div class="sc-trial-card-chk-wrap"><input type="checkbox" class="sc-trial-card-chk" data-trial-ref="${esc(ref)}" ${isChecked ? 'checked' : ''} aria-label="${esc(T('Sélectionner', 'Select'))} ${esc(displayName)}"></div>`
+            + `<div class="sc-trial-card-body">`
+            + `<div class="sc-trial-card-head"><strong>${esc(displayName)}</strong>`
+            + `<span class="sc-trial-card-role">${esc(card.title || '')}</span></div>`
+            + (metaParts.length ? `<div class="sc-trial-card-meta">${metaParts.map(m => `<span>${esc(m)}</span>`).join('')}</div>` : '')
+            + (coords.length ? `<div class="sc-trial-card-coords">${coords.join('')}</div>` : `<div class="sc-trial-card-meta"><span>${esc(T('Aucune coordonnée publique partagée sur cette fiche.', 'No shared public contact details on this card.'))}</span></div>`)
+            + `</div></article>`;
+        }).join('')}</div>`
+      : `<div class="sc-empty-box"><strong>${exhausted ? esc(T('Quota découverte atteint (20 fiches)', 'Discovery quota reached (20 cards)')) : esc(T('Aucun résultat pour ces critères', 'No results for these criteria'))}</strong>`
+        + `<p>${exhausted ? esc(T('Créez votre compte ou connectez-vous pour continuer vos recherches.', 'Create your account or sign in to continue searching.')) : esc(T('Modifiez vos critères (poste, pays, ville ou secteur) et réessayez.', 'Adjust your criteria (role, country, city or industry) and retry.'))}</p>`
+        + `<div class="sc-actions-group" style="justify-content:center;margin-top:10px">`
+        + `<button type="button" class="btn btn-secondary btn-sm" id="sc-trial-adjust">${esc(T('Modifier les filtres', 'Modify filters'))}</button>`
+        + `</div></div>`;
+
+    container.innerHTML = bannerHtml + (items.length ? cardsHtml : tr?.history
+      ? '<p>' + esc(T('Aucune fiche disponible dans votre historique.', 'No available contacts in your history.')) + '</p>'
+      : exhausted ? '' : cardsHtml);
+    if ($('sc-show-history')) $('sc-show-history').onclick = () => runTrialSearch(true);
+    container.querySelectorAll('.sc-trial-card-chk').forEach(chk => {
+      chk.onchange = () => {
+        const ref = chk.dataset.trialRef;
+        if (!ref) return;
+        if (chk.checked) state.selectedIds.add(ref);
+        else state.selectedIds.delete(ref);
+        chk.closest('.sc-trial-card')?.classList.toggle('is-selected', chk.checked);
+        updateSelectionBar();
+      };
+    });
+    if ($('sc-trial-account-cta')) $('sc-trial-account-cta').onclick = () => connectToLodegeCatalog();
+
+    if ($('sc-trial-adjust')) $('sc-trial-adjust').onclick = () => $('sc-f-role')?.focus();
+    updateSelectionBar();
+  }
+
+  async function runTrialSearch(history = false) {
+    if (state.loading || state.status?.authenticated) return;
+    if (!history && !hasEffectiveCriteria()) {
+      setBanner(T('Saisissez au moins un critère de recherche effectif.', 'Enter at least one effective search criterion.'), 'warn');
+      return;
+    }
+    const raw = currentCriteria();
+    const body = {};
+    for (const key of ['role', 'country', 'city', 'industry', 'query']) {
+      const val = typeof raw[key] === 'string' ? raw[key].trim() : '';
+      if (!val) continue;
+      if (key === 'country' && !/^[A-Za-z]{2}$/.test(val)) continue;
+      body[key] = key === 'country' ? val.toUpperCase() : val;
+    }
+    if (!history && !Object.keys(body).length) {
+      setBanner(T('Choisissez au moins un critère effectif (poste, pays ISO2, ville, secteur ou entreprise).', 'Choose at least one effective criterion (role, ISO2 country, city, industry or company).'), 'warn');
+      return;
+    }
+    state.loading = true;
+    state.trialError = null;
+    state.trialMode = true;
+    state.selectedIds.clear();
+    setBanner('');
+    renderChips();
+    renderResults();
+    try {
+      const resp = await req('/api/shared-catalog/trial/search', postJson(history ? {history:true} : body));
+      if (state.status?.authenticated) return;
+      state.trialResult = {
+        history,
+        items: Array.isArray(resp.items) ? resp.items : [],
+        remaining: Number(resp.remaining ?? 0),
+        account_required: Boolean(resp.account_required),
+        trial_limit: Number(resp.trial_limit || 20),
+      };
+      state.trialError = null;
+      if (state.status) state.status.trial_remaining = state.trialResult.remaining;
+      renderConnectionBar();
+      if (!state.status?.enabled) {
+        refreshStatusAndOverview().catch(() => {});
+      }
+      return resp;
+    } catch (e) {
+      const status = Number(e.status || 0);
+      const titles = {
+        401: T('Session découverte expirée', 'Discovery session expired'),
+        403: T('Accès refusé', 'Access denied'),
+        404: T('Recherche découverte indisponible', 'Discovery search unavailable'),
+        429: T('Limite temporaire atteinte', 'Temporary limit reached'),
+        503: T('Catalogue Lodége inaccessible', 'Lodége catalog unreachable'),
+      };
+      const connectionTitle = {
+        trial_timeout: T('Délai de réponse dépassé', 'Response timed out'),
+        trial_connection_error: T('Connexion à Lodége interrompue', 'Connection to Lodége interrupted'),
+      }[e.data?.error];
+      state.trialError = {
+        history,
+        status,
+        title: connectionTitle || titles[status] || T('Recherche indisponible', 'Search unavailable'),
+        message: e.message || T('Impossible de joindre le catalogue. Vos contacts privés restent utilisables hors ligne.', 'Unable to reach the catalog. Your private contacts stay available offline.'),
+      };
+    } finally {
+      state.loading = false;
+      renderChips();
+      renderResults();
+    }
+  }
+
   async function runSearch(page = 1, isPagination = false, refreshOnly = false, confirmPaid = false) {
-    if (!state.status?.authenticated || !activeSession().active_team_id) {
+    if (!state.status?.authenticated) {
+      return runTrialSearch();
+    }
+    if (!activeSession().active_team_id) {
       setBanner('Connectez-vous et sélectionnez une équipe avant de lancer une recherche.', 'warn');
       return;
     }
@@ -1889,9 +5329,12 @@
     if (!refreshOnly && !isPagination) resetSearchView();
     const serial = refreshOnly || !isPagination ? state.searchSerial : ++state.searchSerial;
     const epochAtStart = state.contextEpoch;
+    const teamAtStart = activeSession().active_team_id || '';
+    const userAtStart = activeSession().user_id || '';
     if (!refreshOnly) {
       state.loading = true;
       state.error = '';
+      state.quotaError = '';
       state.matchingCompaniesCount = 0;
       setBanner('');
       renderChips();
@@ -1933,7 +5376,9 @@
           context_epoch: epochAtStart,
           confirm_paid: Boolean(confirmPaid),
         }));
-        if (serial !== state.searchSerial || epochAtStart !== state.contextEpoch) return;
+        if (serial !== state.searchSerial || epochAtStart !== state.contextEpoch
+            || teamAtStart !== (activeSession().active_team_id || '')
+            || userAtStart !== (activeSession().user_id || '')) return;
         state.matchingCompaniesCount = Number(resp.matching_companies_count || 0);
         if (!refreshOnly) state.lastCollection = resp.collection || null;
         renderCollectionSummary();
@@ -1950,17 +5395,20 @@
         }
       }
 
-      if (serial !== state.searchSerial || epochAtStart !== state.contextEpoch || result?.discarded || result?.stale) {
+      if (serial !== state.searchSerial || epochAtStart !== state.contextEpoch
+          || teamAtStart !== (activeSession().active_team_id || '')
+          || userAtStart !== (activeSession().user_id || '')
+          || result?.discarded || result?.stale) {
         return; // Discard late response after filter/profile/team change!
       }
       state.hasSearched = true;
       state.searchResult = result;
-      if (!refreshOnly) {
-        state.selectedIds.clear();
-      }
+      state.selectedIds.clear();
       return result;
     } catch (e) {
-      if (serial !== state.searchSerial) return;
+      if (serial !== state.searchSerial || epochAtStart !== state.contextEpoch
+          || teamAtStart !== (activeSession().active_team_id || '')
+          || userAtStart !== (activeSession().user_id || '')) return;
       if (e.status === 409 && e.data?.error === 'paid_confirmation_required') {
         state.loading = false;
         renderChips();
@@ -1968,8 +5416,15 @@
         requestPaidConfirmation(e.data, () => runSearch(page, isPagination, refreshOnly, true));
         return;
       }
-      state.error = e.message || 'Erreur lors de la recherche.';
-      setBanner(state.error, 'bad');
+      if (e.status === 429 || e.data?.error === 'quota_exceeded') {
+        state.quotaError = e.message || T('Limite de consultation atteinte. Patientez avant de réessayer.', 'Consultation limit reached. Wait before retrying.');
+        setBanner(state.quotaError, 'warn');
+        return;
+      }
+      if (!refreshOnly) {
+        state.error = e.message || T('Erreur lors de la recherche.', 'Error while searching.');
+        setBanner(state.error, 'bad');
+      }
     } finally {
       if (serial === state.searchSerial) {
         state.loading = false;
@@ -2097,6 +5552,7 @@
     ctxBox.innerHTML = `<div><strong>${esc(T('Entité modifiée', 'Target entity'))} :</strong> ${esc(entityLabelFr(corrState.entityType))}${corrState.entityLabel ? ` · <span data-no-i18n>${esc(corrState.entityLabel)}</span>` : ''}</div>`
       + `<div><strong>${esc(T('Champ', 'Field'))} :</strong> ${esc(fieldLabelFr(corrState.fieldName))} · <strong>${esc(T('Révision attendue', 'Expected revision'))} :</strong> ${Number.isSafeInteger(corrState.revision) && corrState.revision >= 1 ? `rév. ${corrState.revision}` : esc(T('Absente', 'Missing'))}</div>`
       + `<div><strong>${esc(T('Valeur actuelle', 'Current value'))} :</strong> ${textOrMissing(corrState.currentValue)}</div>`
+      + `<div class="sc-proof-meta">${esc(T('Statut : proposition non envoyée. Une proposition seule ne clôt pas un conflit tant qu’elle n’est pas acceptée puis relue côté serveur.', 'Status: proposal not yet sent. A proposal alone does not close a conflict until accepted and re-read from the server.'))}</div>`
       + (corrState.lockedByHuman ? `<div><span class="sc-badge good">${esc(T('Protégée par décision humaine', 'Protected by human decision'))}</span></div>` : '')
       + (!validTarget ? `<div class="dir-error">${esc(T('Écriture impossible : identifiant de la fiche ou révision vérifiable manquant.', 'Write blocked: missing record ID or verifiable revision.'))}</div>` : '');
     if (submitBtn) submitBtn.disabled = corrBusy || corrState.needsReload || !validTarget || !sameQualityContext(corrState.snap);
@@ -3123,7 +6579,7 @@
       : getConnectionStateKind(state.status) === 'forbidden'
         ? T('Accès refusé (403) pour cette équipe. Ouvrez les réglages ou changez de compte.', 'Access denied (403) for this team. Open Settings or switch account.')
         : getConnectionStateKind(state.status) === 'server_absent'
-          ? T('Serveur d’équipe non configuré. Vous pouvez importer vos CSV dans Ma base privée hors connexion.', 'Team server not configured. You can import CSV files into My private base offline.')
+          ? T('Serveur d’équipe non configuré. Vous pouvez importer vos fichiers dans Mes contacts hors connexion.', 'Team server not configured. You can import files into My contacts offline.')
           : T('Ouvrez l’espace partagé pour vérifier votre connexion et choisir une équipe.', 'Open the shared workspace to check your connection and choose a team.');
     $('import-connect').hidden = !!teamId;
     $('import-connect').textContent = getConnectionStateKind(state.status) === 'server_absent'
@@ -3134,7 +6590,7 @@
         openingNextImportDialog = true;
         choice.close();
         openingNextImportDialog = false;
-        openImportWizard();
+        openImportOptions();
         return;
       }
       resumeImportAfterConnect = false;
@@ -3147,6 +6603,23 @@
     };
   }
   function openImportWizard() {
+    const picker = $('import-picker');
+    picker.accept = $('dir-file').accept;
+    picker.value = '';
+    picker.click();
+  }
+  function communityContext() {
+    const s = activeSession();
+    if (!state.status?.authenticated || !s.active_team_id || !s.user_id) return {};
+    return {teamId: s.active_team_id, userId: s.user_id, epoch: state.contextEpoch};
+  }
+  function startFileImport(files) {
+    const community = files?.length && communityContext().teamId;
+    chooseScope(false);
+    if (!$('directory').classList.contains('active')) showTab('directory');
+    localDirectory.openImport(files, community ? communityContext : null);
+  }
+  function openImportOptions() {
     const choice = $('import-choice');
     if (!$('import-choice').open && !$('sc-import-wizard').open && !$('dir-uploader')?.open) {
       lastImportTrigger = document.activeElement;
@@ -3257,46 +6730,27 @@
         <th>${esc(T('Statut', 'Status'))}</th>
         <th>${esc(T('Action', 'Action'))}</th>
       </tr></thead>
-      <tbody>${state.wizBatches.map(b => {
+      <tbody>${state.wizBatches.map((b, idx) => {
         const c = b.counters || {};
-        const cancelled = b.status === 'cancelled';
+        const st = formatOperationStatus({ kind: 'import', status: b.status });
+        const cancelled = st.key === 'cancelled';
         return `<tr>
           <td>${esc(fmtDateTime(b.created_at))}</td>
           <td data-no-i18n><b>${esc(b.file_name)}</b><span class="sc-cell-sub">${esc(b.list_name || T('Sans liste', 'No list'))}</span></td>
           <td>${esc((b.file_format || '').toUpperCase())} · ${esc(sourceLabelFr(b.source_code))}</td>
           <td>${esc(T('Créés', 'Created'))} : ${fmtOptNum(c.created)} · ${esc(T('Complétés', 'Enriched'))} : ${fmtOptNum(c.enriched)} · ${esc(T('Doublons', 'Duplicates'))} : ${fmtOptNum(c.duplicates)} · ${esc(T('Erreurs', 'Errors'))} : ${fmtOptNum(c.errors)}</td>
-          <td><span class="sc-badge ${cancelled ? 'warn' : 'good'}">${esc(cancelled ? T('Annulé', 'Cancelled') : T('Validé', 'Committed'))}</span></td>
-          <td>${cancelled ? '—' : `<button type="button" class="btn btn-ghost btn-sm" data-cancel-batch="${esc(b.batch_id)}">${esc(T('Annuler ce lot', 'Cancel batch'))}</button>`}</td>
+          <td><span class="sc-badge ${esc(st.tone)}">${esc(st.label)}</span></td>
+          <td>${cancelled ? '—' : `<button type="button" class="btn btn-ghost btn-sm" data-cancel-batch="${idx}">${esc(T('Annuler ce lot', 'Cancel batch'))}</button>`}</td>
         </tr>`;
       }).join('')}</tbody>
     </table></div>`;
     box.querySelectorAll('[data-cancel-batch]').forEach(btn => {
-      btn.onclick = async () => {
+      btn.onclick = () => {
         const session = importSession;
         if (!sameDestination(session)) return setWizardError(changedDestination(), 'bad');
-        btn.disabled = true;
-        try {
-          const r = await req(`/api/shared-catalog/imports/batches/${encodeURIComponent(btn.dataset.cancelBatch)}/cancel`, postJson({}));
-          if (!sameDestination(session)) return;
-          setWizardError(
-            T(
-              `Lot annulé : ${fmtOptNum(r.reverted_fields)} champ(s) annulé(s), ${fmtOptNum(r.preserved_later_edits)} modification(s) ultérieure(s) préservée(s).`,
-              `Batch cancelled: ${fmtOptNum(r.reverted_fields)} field(s) reverted, ${fmtOptNum(r.preserved_later_edits)} later edit(s) preserved.`
-            ),
-            'good'
-          );
-          await loadWizardTeamMetadata();
-          refreshStatusAndOverview();
-        } catch (e) {
-          if (!sameDestination(session)) return;
-          setWizardError(
-            T(
-              `Annulation non confirmée par le serveur : ${e.message}`,
-              `Cancellation not confirmed by the server: ${e.message}`
-            ),
-            'bad'
-          );
-          btn.disabled = false;
+        const batch = state.wizBatches[Number(btn.dataset.cancelBatch)];
+        if (batch && batch.batch_id) {
+          openCancelBatchDialog(batch, 'wizard', btn);
         }
       };
     });
@@ -4151,6 +7605,8 @@
       if (!sameDestination(session)) return;
       state.wizCommitInterrupted = false;
       state.wizCommit = res;
+      state.wizCommittedContacts = Array.isArray(body.rows) ? body.rows : buildSelectedRowsPayload();
+      state.wizCommittedListName = state.wizListName || state.wizFileName || '';
       state.wizStep = 6;
       renderStep5Summary();
       renderStep6Result(res);
@@ -4185,6 +7641,59 @@
       <div class="sc-kpi"><strong>${fmtOptNum(c.conflicts)}</strong><span>${esc(T('Conflits', 'Conflicts'))}</span></div>
       <div class="sc-kpi"><strong>${fmtOptNum(c.errors)}</strong><span>${esc(T('Erreurs', 'Errors'))}</span></div>
     </div>`;
+
+    const prepBtn = $('sc-wiz-prepare-campaign');
+    const campStatus = $('sc-wiz-campaign-status');
+    if (prepBtn) {
+      prepBtn.disabled = false;
+      if (campStatus) { campStatus.hidden = true; campStatus.textContent = ''; }
+      prepBtn.onclick = async () => {
+        const rawRows = Array.isArray(state.wizCommittedContacts) ? state.wizCommittedContacts : [];
+        const contacts = rawRows
+          .map(r => ({
+            email: String(r.email || '').trim(),
+            full_name: String(r.full_name || '').trim(),
+            company: String(r.company_name || r.company || '').trim(),
+            title: String(r.title || '').trim(),
+          }))
+          .filter(c => c.email && c.email.includes('@'));
+        if (!contacts.length) {
+          if (campStatus) {
+            campStatus.textContent = T('Aucun contact avec e-mail professionnel exploitable dans cet import.', 'No contact with a usable work email in this import.');
+            campStatus.hidden = false;
+          }
+          return;
+        }
+        prepBtn.disabled = true;
+        try {
+          const listLabel = state.wizCommittedListName || state.wizListName || state.wizFileName || T('Campagne importée', 'Imported campaign');
+          const draft = await req('/api/campaigns/draft-from-import', postJson({
+            name: listLabel,
+            list_name: listLabel,
+            source_scope: 'team',
+            contacts,
+          }));
+          $('sc-import-wizard')?.close();
+          if (window.sellbirdCampaignWorkbench?.openDraft) {
+            await window.sellbirdCampaignWorkbench.openDraft(draft.campaign_id);
+          } else if (typeof goTab === 'function') {
+            goTab('campaigns');
+          }
+          if (typeof showToast === 'function') {
+            showToast(T(
+              `Brouillon créé (${draft.recipient_count} contact(s), aucun envoi automatique).`,
+              `Draft created (${draft.recipient_count} contact(s), no automatic sending).`
+            ), 'success');
+          }
+        } catch (err) {
+          if (campStatus) {
+            campStatus.textContent = err.message || T('Impossible de créer le brouillon de campagne.', 'Unable to create draft campaign.');
+            campStatus.hidden = false;
+          }
+          prepBtn.disabled = false;
+        }
+      };
+    }
 
     const errs = Array.isArray(res.error_rows) ? res.error_rows : [];
     const errBox = $('sc-wiz-error-rows');
@@ -4337,10 +7846,13 @@
         }
       });
     });
-    // Filters -> update active chips & invalidate stale in-flight searches
+    // Clear stale hidden selections on filter change (zero hidden recipients)
     ['sc-f-country', 'sc-f-city', 'sc-f-industry', 'sc-f-query'].forEach(id => {
       const el = $(id);
       if (el) el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', () => {
+        state.selectedIds.clear();
+        state.trialResult = null;
+        state.trialError = null;
         resetSearchView();
         renderChips();
       });
@@ -4378,10 +7890,24 @@
     // Search form submit & reset
     const form = $('sc-search-form');
     if (form) {
-      form.onsubmit = ev => { ev.preventDefault(); runSearch(1, false); };
+      form.onsubmit = ev => {
+        ev.preventDefault();
+        if (state.loading) return;
+        runSearch(1, false);
+        if (ev.submitter === $('sc-search-bottom')) {
+          const head = $('sc-results-head');
+          const bounds = head.getBoundingClientRect();
+          if (bounds.top < 0 || bounds.bottom > window.innerHeight / 2) {
+            head.scrollIntoView({block: 'start'});
+          }
+        }
+      };
       form.onreset = () => {
         for (const key of Object.keys(pinned)) pinned[key] = [];
-        queueMicrotask(() => { resetSearchView(true); renderChips(); });
+        state.selectedIds.clear();
+        state.trialResult = null;
+        state.trialError = null;
+        queueMicrotask(() => { resetSearchView(true); renderChips(); updateSourceHint(); });
       };
     }
 
@@ -4390,59 +7916,301 @@
     if ($('sc-next-page')) $('sc-next-page').onclick = () => runSearch((state.searchResult?.page || 1) + 1, true);
 
     // Login / Team Switch / Logout / Refresh
+    if ($('sc-connect-lodege-btn')) {
+      $('sc-connect-lodege-btn').onclick = () => connectToLodegeCatalog();
+    }
     const signIn = $('sc-sign-in');
     if (signIn) {
       const form = $('sc-sign-in-form'), error = $('sc-sign-in-error');
       const submit = $('sc-sign-in-submit'), cancel = $('sc-sign-in-cancel');
       const password = $('sc-password'), email = $('sc-email');
-      signIn.oncancel = event => { if (submit.disabled) event.preventDefault(); };
-      signIn.onclose = () => {
-        form.reset();
+      const pwToggle = $('sc-password-toggle');
+      const tabLogin = $('sc-auth-tab-login'), tabSignup = $('sc-auth-tab-signup');
+      const tabsWrap = $('sc-auth-tabs'), modeHint = $('sc-auth-mode-hint');
+      const googleWrap = $('sc-auth-google-wrap'), googleBtn = $('sc-google-login-btn');
+      const verifyPanel = $('sc-auth-verify-panel'), verifyText = $('sc-auth-verify-text');
+      const verifyErr = $('sc-auth-verify-error'), verifyStatus = $('sc-auth-verify-status');
+      const verifyBtn = $('sc-auth-verify-btn'), resendBtn = $('sc-auth-resend-btn'), verifyBack = $('sc-auth-verify-back');
+      let authMode = 'login'; // login | signup | verify
+      let pendingVerifyEmail = '';
+      let resendTimer = null;
+      let resendLeft = 0;
+      let pwHideTimer = null;
+      const stopResendTimer = () => {
+        if (resendTimer) { clearInterval(resendTimer); resendTimer = null; }
+        resendLeft = 0;
+        if (resendBtn) { resendBtn.disabled = false; resendBtn.textContent = T('Renvoyer l’e-mail', 'Resend email'); }
+      };
+      const startResendCooldown = secs => {
+        stopResendTimer();
+        resendLeft = Math.max(1, Number(secs || 60));
+        if (resendBtn) {
+          resendBtn.disabled = true;
+          resendBtn.textContent = T(`Renvoyer (${resendLeft} s)`, `Resend (${resendLeft} s)`);
+        }
+        resendTimer = setInterval(() => {
+          resendLeft -= 1;
+          if (resendLeft <= 0) {
+            stopResendTimer();
+          } else if (resendBtn) {
+            resendBtn.textContent = T(`Renvoyer (${resendLeft} s)`, `Resend (${resendLeft} s)`);
+          }
+        }, 1000);
+      };
+      const setAuthMode = mode => {
+        authMode = mode;
+        const isVerify = mode === 'verify';
+        if (tabsWrap) tabsWrap.hidden = isVerify;
+        form.hidden = isVerify;
+        if (verifyPanel) verifyPanel.hidden = !isVerify;
+        if (googleWrap) {
+          const googleOn = Boolean(state.status?.google_auth_available || state.config?.google_auth_available);
+          googleWrap.hidden = isVerify || !googleOn;
+        }
+        if (tabLogin) tabLogin.setAttribute('aria-selected', String(mode === 'login'));
+        if (tabSignup) tabSignup.setAttribute('aria-selected', String(mode === 'signup'));
+        if (modeHint) {
+          modeHint.textContent = mode === 'signup'
+            ? T('Créez votre compte Lodége (mot de passe de 8 caractères minimum). Un lien de confirmation vous sera envoyé.', 'Create your Lodége account (at least 8 characters). A verification link will be sent.')
+            : T('Utilisez l’adresse e-mail de votre compte existant.', 'Sign in with your existing account.');
+        }
+        submit.textContent = mode === 'signup' ? T('Créer mon compte', 'Create account') : T('Se connecter', 'Sign in');
         error.hidden = true;
         error.textContent = '';
+        if (verifyErr) { verifyErr.hidden = true; verifyErr.textContent = ''; }
+        if (verifyStatus) { verifyStatus.hidden = true; verifyStatus.textContent = ''; }
+      };
+      signIn._setAuthMode = setAuthMode;
+      if (tabLogin) tabLogin.onclick = () => { setAuthMode('login'); email.focus(); };
+      if (tabSignup) tabSignup.onclick = () => { setAuthMode('signup'); email.focus(); };
+      if (verifyBack) verifyBack.onclick = () => { stopResendTimer(); setAuthMode('login'); };
+
+      const resetPasswordVisibility = () => {
+        if (pwHideTimer) { clearTimeout(pwHideTimer); pwHideTimer = null; }
+        password.type = 'password';
+        if (pwToggle) {
+          pwToggle.setAttribute('aria-pressed', 'false');
+          pwToggle.textContent = T('Afficher', 'Show');
+        }
+      };
+      if (pwToggle) {
+        pwToggle.onclick = () => {
+          const showing = password.type === 'text';
+          if (showing) {
+            resetPasswordVisibility();
+          } else {
+            password.type = 'text';
+            pwToggle.setAttribute('aria-pressed', 'true');
+            pwToggle.textContent = T('Masquer', 'Hide');
+            pwHideTimer = setTimeout(resetPasswordVisibility, 15000);
+          }
+          password.focus({preventScroll: true});
+        };
+      }
+      signIn.oncancel = event => { if (submit.disabled) event.preventDefault(); };
+      signIn.onclose = () => {
+        resetPasswordVisibility();
+        stopResendTimer();
+        password.value = '';
+        form.reset();
+        setAuthMode('login');
+        showAuthContextNote('');
+        error.hidden = true;
+        error.textContent = '';
+        // If user cancelled before completing auth, discard server handoff while keeping UI selection intact.
+        if (!state.status?.authenticated && state.pendingHandoff?.handoff_id && !state._consumingHandoff) {
+          const hid = state.pendingHandoff.handoff_id;
+          state.pendingHandoff = null;
+          req(`/api/shared-catalog/selection/${encodeURIComponent(hid)}`, {method: 'DELETE'}).catch(() => {});
+        }
       };
       cancel.onclick = () => signIn.close();
+
+      if (googleBtn) {
+        googleBtn.onclick = async () => {
+          googleBtn.disabled = true;
+          error.hidden = true;
+          try {
+            await req('/api/shared-catalog/login/google/start', postJson({open_browser: true}));
+            setBanner(T('Navigateur système ouvert pour Continuer avec Google. Terminez la validation puis revenez ici.', 'System browser opened for Continue with Google. Complete verification then return here.'), '');
+            clearInterval(state.loginPollTimer);
+            let attempts = 0;
+            state.loginPollTimer = setInterval(async () => {
+              attempts++;
+              await refreshStatusAndOverview();
+              if (state.status?.authenticated) {
+                clearInterval(state.loginPollTimer);
+                state.hadAuthenticatedSession = true;
+                state._consumingHandoff = true;
+                if (signIn.open) signIn.close();
+                const resumed = await resumePendingHandoffAfterAuth();
+                state._consumingHandoff = false;
+                state.trialResult = null;
+                state.trialError = null;
+                state.trialMode = false;
+                if (!resumed) setBanner(T('Connexion Google réussie.', 'Signed in with Google.'), 'good');
+                renderChips();
+                renderResults();
+              } else if (attempts > 90) {
+                clearInterval(state.loginPollTimer);
+              }
+            }, 2000);
+          } catch (err) {
+            error.textContent = err.message || T('Connexion Google indisponible.', 'Google sign-in unavailable.');
+            error.hidden = false;
+          } finally {
+            googleBtn.disabled = false;
+          }
+        };
+      }
+
+      if (resendBtn) {
+        resendBtn.onclick = async () => {
+          if (resendBtn.disabled || !pendingVerifyEmail) return;
+          if (verifyErr) verifyErr.hidden = true;
+          if (verifyStatus) verifyStatus.hidden = true;
+          try {
+            const r = await req('/api/shared-catalog/account/resend-verification', postJson({
+              email: pendingVerifyEmail,
+              service_url: $('sc-sign-in-server').textContent,
+            }));
+            if (verifyStatus) {
+              verifyStatus.textContent = T('Un nouvel e-mail de confirmation a été envoyé.', 'A new verification email has been sent.');
+              verifyStatus.hidden = false;
+            }
+            startResendCooldown(r.cooldown_seconds || 60);
+          } catch (err) {
+            if (verifyErr) {
+              verifyErr.textContent = err.message || T('Impossible de renvoyer l’e-mail.', 'Could not resend email.');
+              verifyErr.hidden = false;
+            }
+          }
+        };
+      }
+
+      if (verifyBtn) {
+        verifyBtn.onclick = async () => {
+          if (!pendingVerifyEmail) return;
+          verifyBtn.disabled = true;
+          if (verifyErr) verifyErr.hidden = true;
+          try {
+            await req('/api/shared-catalog/account/verify-and-connect', postJson({
+              email: pendingVerifyEmail,
+              service_url: $('sc-sign-in-server').textContent,
+            }));
+            stopResendTimer();
+            state._consumingHandoff = true;
+            signIn.close();
+            await refreshStatusAndOverview();
+            if (state.status?.authenticated) {
+              state.hadAuthenticatedSession = true;
+              const resumed = await resumePendingHandoffAfterAuth();
+              state._consumingHandoff = false;
+              state.trialResult = null;
+              state.trialError = null;
+              state.trialMode = false;
+              if (!resumed) {
+                setBanner(T('Compte vérifié et connecté. Vos filtres ont été conservés.', 'Account verified and connected. Your filters were preserved.'), 'good');
+              }
+              renderChips();
+              renderResults();
+              $('sc-logout-btn')?.focus();
+            } else {
+              state._consumingHandoff = false;
+            }
+          } catch (err) {
+            if (verifyErr) {
+              verifyErr.textContent = err.message || T('Votre adresse e-mail n’est pas encore vérifiée.', 'Your email address is not verified yet.');
+              verifyErr.hidden = false;
+            }
+          } finally {
+            verifyBtn.disabled = false;
+          }
+        };
+      }
+
       form.onsubmit = async event => {
         event.preventDefault();
         if (submit.disabled) return;
+        resetPasswordVisibility();
         submit.disabled = cancel.disabled = true;
+        if (pwToggle) pwToggle.disabled = true;
         email.readOnly = password.readOnly = true;
-        submit.textContent = T('Connexion…', 'Signing in…');
+        const isSignup = authMode === 'signup';
+        submit.textContent = isSignup ? T('Création…', 'Creating…') : T('Connexion…', 'Signing in…');
         error.hidden = true;
         try {
-          const options = postJson({email: email.value, password: password.value, service_url: $('sc-sign-in-server').textContent});
+          const payload = {email: email.value, password: password.value, service_url: $('sc-sign-in-server').textContent};
           password.value = '';
-          await req('/api/shared-catalog/login/firebase', options);
+          if (isSignup) {
+            const res = await req('/api/shared-catalog/account/signup', postJson(payload));
+            pendingVerifyEmail = res.email || email.value.trim();
+            if (verifyText) {
+              verifyText.textContent = res.delivery_confirmed === false ? T(
+                'Compte créé. Vérifiez votre boîte de réception. Si aucun lien ne vous parvient, utilisez « Renvoyer l’e-mail » après le délai indiqué.',
+                'Account created. Check your inbox. If no link arrives, use “Resend email” after the countdown.'
+              ) : T(
+                `Un lien de vérification a été envoyé à ${pendingVerifyEmail}. Cliquez dessus puis validez ci-dessous.`,
+                `A verification link has been sent to ${pendingVerifyEmail}. Click it, then confirm below.`
+              );
+            }
+            setAuthMode('verify');
+            startResendCooldown(res.cooldown_seconds || 60);
+            verifyBtn?.focus();
+            return;
+          }
+          await req('/api/shared-catalog/login/firebase', postJson(payload));
+          state._consumingHandoff = true;
           signIn.close();
           await refreshStatusAndOverview();
           if (state.status?.authenticated) {
-            setBanner(T('Connexion réussie au catalogue partagé.', 'Signed in to the shared catalog.'), 'good');
-            $('sc-logout-btn').focus();
+            state.hadAuthenticatedSession = true;
+            const resumed = await resumePendingHandoffAfterAuth();
+            state._consumingHandoff = false;
+            state.trialResult = null;
+            state.trialError = null;
+            state.trialMode = false;
+            if (!resumed) {
+              setBanner(T('Connexion réussie au catalogue partagé.', 'Signed in to the shared catalog.'), 'good');
+            }
+            renderChips();
+            renderResults();
+            $('sc-logout-btn')?.focus();
+          } else {
+            state._consumingHandoff = false;
           }
         } catch (err) {
           const messages = {
-            invalid_credentials: T('Vérifiez votre adresse e-mail et votre mot de passe.', 'Check your email address and password.'),
-            catalog_access_denied: T('Ce compte ne dispose pas d’un accès au catalogue.', 'This account has no catalog access.'),
-            login_throttled: T('Trop de tentatives. Réessayez plus tard.', 'Too many attempts. Try again later.'),
-            vault_unavailable: T('Le coffre Windows est indisponible.', 'Windows credential storage is unavailable.'),
-            server_changed: T('Rouvrez le catalogue avant de vous connecter.', 'Reopen the catalog before signing in.'),
+            invalid_credentials: T('Vérifiez votre adresse e-mail et votre mot de passe, ou si votre compte est activé.', 'Check your email address and password, or whether your account is enabled.'),
+            email_exists: T('Un compte existe déjà avec cette adresse. Utilisez « Se connecter ».', 'An account already exists with this email. Use Sign in.'),
+            weak_password: T('Le mot de passe doit contenir au moins 8 caractères.', 'Password must be at least 8 characters long.'),
+            signup_disabled: T('La création de compte par e-mail n’est pas encore activée sur ce serveur.', 'Email account creation is not yet enabled on this server.'),
+            invitation_required: T('Aucune invitation active n’est associée à ce compte pour ce catalogue. Demandez une invitation à votre administrateur.', 'No active invitation is associated with this account for this catalog. Ask your administrator for an invitation.'),
+            email_not_verified: T('Votre adresse e-mail n’est pas encore vérifiée. Validez le lien reçu puis réessayez.', 'Your email address is not verified yet. Confirm the verification link and try again.'),
+            catalog_access_denied: T('Accès refusé pour ce compte. Vérifiez votre invitation auprès de votre administrateur.', 'Access denied for this account. Check your invitation with your administrator.'),
+            login_throttled: T('Limite atteinte. Patientez quelques minutes avant de réessayer.', 'Limit reached. Wait a few minutes before trying again.'),
+            quota_exceeded: T('Limite atteinte. Patientez quelques minutes avant de réessayer.', 'Limit reached. Wait a few minutes before trying again.'),
+            unauthorized: T('Session expirée ou jeton refusé par le serveur. Reconnectez-vous.', 'Session expired or token rejected by the server. Please sign in again.'),
+            service_down: T('Serveur catalogue inaccessible pour le moment. Vos contacts privés sur ce PC restent utilisables hors ligne.', 'Catalog server is currently unreachable. Your private contacts on this PC remain usable offline.'),
+            login_unavailable: T('Serveur catalogue inaccessible pour le moment. Vos contacts privés sur ce PC restent utilisables hors ligne.', 'Catalog server is currently unreachable. Your private contacts on this PC remain usable offline.'),
+            vault_unavailable: T('Le coffre Windows est temporairement inaccessible.', 'Windows credential storage is temporarily unavailable.'),
+            server_changed: T('La configuration du serveur a changé. Rouvrez le catalogue avant de vous connecter.', 'Server configuration changed. Reopen the catalog before signing in.'),
           };
-          error.textContent = messages[err.data?.error] || T('Connexion indisponible. Réessayez plus tard.', 'Sign-in unavailable. Try again later.');
+          error.textContent = messages[err.data?.error] || T('Connexion impossible pour le moment. Réessayez plus tard.', 'Unable to sign in right now. Please try again later.');
           error.hidden = false;
         } finally {
           email.readOnly = password.readOnly = false;
           submit.disabled = cancel.disabled = false;
-          submit.textContent = T('Se connecter', 'Sign in');
-          if (signIn.open) password.focus();
+          if (pwToggle) pwToggle.disabled = false;
+          submit.textContent = authMode === 'signup' ? T('Créer mon compte', 'Create account') : T('Se connecter', 'Sign in');
+          if (signIn.open && authMode !== 'verify') password.focus();
         }
       };
     }
     if ($('sc-login-btn')) {
       $('sc-login-btn').onclick = async () => {
         if (state.status?.auth_mode === 'firebase') {
-          $('sc-sign-in-server').textContent = state.status.service_url;
-          signIn.showModal();
-          $('sc-email').focus();
+          openFirebaseSignInDialog();
           return;
         }
         try {
@@ -4506,86 +8274,135 @@
     if ($('sc-logout-btn')) {
       $('sc-logout-btn').onclick = async () => {
         try {
-          await req('/api/shared-catalog/logout', postJson({}));
-          resetSearchView(false);
-          invalidateWizardPreview();
-          clearQualityDialogs(qualityContextChangedMsg());
-          state.lastCollection = null;
-          state.recoveredOps = [];
-          renderRecoveryBanner();
-          renderCollectionSummary();
-          setBanner('Déconnecté du catalogue partagé.', '');
-          await refreshStatusAndOverview();
+          await applyLogoutOrCleanup('/api/shared-catalog/logout');
         } catch (e) {
           setBanner(e.message, 'bad');
         }
       };
+    }
+
+    if ($('sc-cleanup-btn')) {
+      $('sc-cleanup-btn').onclick = () => runPendingCleanup();
     }
 
     if ($('sc-refresh-btn')) $('sc-refresh-btn').onclick = () => refreshStatusAndOverview();
     if ($('sc-conflicts-btn')) $('sc-conflicts-btn').onclick = () => openConflictsDialog();
 
-    // Save selected cards to CRM (preserving provenance!)
-    if ($('sc-add-crm-btn')) {
-      $('sc-add-crm-btn').onclick = async () => {
-        const items = (state.searchResult?.items || []).filter(it =>
-          state.selectedIds.has(state.tab === 'decision_makers' ? it.person_id : it.company_id)
-        );
-        if (!items.length) return;
-        try {
-          const r = await req('/api/shared-catalog/save-to-crm', postJson({
-            kind: state.tab === 'decision_makers' ? 'person' : 'company',
-            items,
-          }));
-          setBanner(`${fmtNum(r.saved_count)} fiche(s) ajoutée(s) à vos Contacts (provenance Catalogue commun préservée).`, 'good');
-        } catch (e) {
-          setBanner(e.message, 'bad');
-        }
+    // Unified sticky selection bar actions (Mission 17)
+    if ($('sc-select-all-visible')) {
+      $('sc-select-all-visible').onchange = () => {
+        const chk = $('sc-select-all-visible');
+        const visItems = isTrialSelectionView() ? state.trialResult.items : getVisibleResultItems().visibleItems;
+        visItems.forEach(it => {
+          const key = cardSelectionKey(it);
+          if (chk.checked) state.selectedIds.add(key);
+          else state.selectedIds.delete(key);
+        });
+        renderResults();
       };
     }
+    if ($('sc-clear-selection-btn')) {
+      $('sc-clear-selection-btn').onclick = () => {
+        state.selectedIds.clear();
+        renderResults();
+      };
+    }
+    if ($('sc-create-campaign-btn')) {
+      $('sc-create-campaign-btn').onclick = () => handleSelectionAction('create_campaign');
+    }
 
-    // Add selected cards to a team list
+    // Save visible selected cards to CRM (preserving provenance; never extends to hidden filtered rows)
+    const runSaveToCrm = async () => {
+      if (!state.status?.authenticated || !activeSession().active_team_id) {
+        await handleSelectionAction('save_to_crm');
+        return;
+      }
+      const items = getVisibleSelectedCards();
+      if (!items.length) return;
+      try {
+        const r = await req('/api/shared-catalog/save-to-crm', postJson({
+          kind: state.tab === 'decision_makers' ? 'person' : 'company',
+          items,
+        }));
+        setBanner(`${fmtNum(r.saved_count)} fiche(s) ajoutée(s) à vos Contacts (provenance Catalogue commun préservée).`, 'good');
+      } catch (e) {
+        setBanner(e.message, 'bad');
+      }
+    };
+    if ($('sc-add-crm-btn')) {
+      $('sc-add-crm-btn').onclick = runSaveToCrm;
+      $('sc-add-crm-btn').addEventListener('sc-run-crm', runSaveToCrm);
+    }
+
+    // Add visible selected cards to a team list via explicit recap dialog (Gemini 10)
     if ($('sc-add-list-btn')) {
-      $('sc-add-list-btn').onclick = async () => {
-        const newName = ($('sc-new-list-input')?.value || '').trim();
-        let listId = $('sc-target-list-select')?.value || '';
-        try {
-          if (newName) {
-            const created = await req('/api/shared-catalog/lists', postJson({name: newName}));
-            listId = created.id;
-            $('sc-new-list-input').value = '';
-          }
-          if (!listId) {
-            setBanner('Choisissez une liste ou saisissez un nom de nouvelle liste.', 'warn');
-            return;
-          }
-          const r = await req(`/api/shared-catalog/lists/${encodeURIComponent(listId)}/items`, postJson({
-            entity_type: state.tab === 'decision_makers' ? 'person' : 'company',
-            entity_ids: [...state.selectedIds],
-          }));
-          setBanner(`${fmtNum(r.added)} fiche(s) ajoutée(s) à la liste « ${r.name} ».`, 'good');
-          await refreshStatusAndOverview();
-        } catch (e) {
-          setBanner(e.message, 'bad');
+      $('sc-add-list-btn').onclick = () => {
+        if (!state.status?.authenticated || !activeSession().active_team_id) {
+          handleSelectionAction('add_to_list');
+          return;
         }
+        openAddListDialog();
       };
     }
 
     // Manual Entry Dialog
+    const clearManualInvalid = () => {
+      $('sc-manual-form')?.querySelectorAll('.sc-field.is-invalid').forEach(f => f.classList.remove('is-invalid'));
+      $('sc-manual-form')?.querySelectorAll('[aria-invalid="true"]').forEach(el => el.removeAttribute('aria-invalid'));
+    };
+    const flagManualInvalid = (input, msg) => {
+      if ($('sc-manual-error')) $('sc-manual-error').textContent = msg;
+      const field = input?.closest('.sc-field');
+      if (field) field.classList.add('is-invalid');
+      if (input) {
+        input.setAttribute('aria-invalid', 'true');
+        const body = $('sc-manual-form');
+        if (body && field) {
+          const bodyRect = body.getBoundingClientRect();
+          const fieldRect = field.getBoundingClientRect();
+          const targetTop = body.scrollTop + (fieldRect.top - bodyRect.top) - 16;
+          body.scrollTop = Math.max(0, targetTop);
+        }
+        input.focus({preventScroll: true});
+      }
+    };
     if ($('sc-manual-btn')) {
       $('sc-manual-btn').onclick = () => {
+        if ($('sc-manual-btn').disabled) return;
         $('sc-manual-form')?.reset();
+        clearManualInvalid();
         if ($('sc-manual-error')) $('sc-manual-error').textContent = '';
         $('sc-manual-dialog')?.showModal();
       };
     }
     if ($('sc-manual-form')) {
+      $('sc-manual-form').addEventListener('input', ev => {
+        const field = ev.target?.closest('.sc-field');
+        if (field?.classList.contains('is-invalid')) {
+          field.classList.remove('is-invalid');
+          ev.target.removeAttribute('aria-invalid');
+        }
+      });
       $('sc-manual-form').onsubmit = async ev => {
         ev.preventDefault();
-        const fd = Object.fromEntries(new FormData(ev.target));
+        clearManualInvalid();
+        if ($('sc-manual-error')) $('sc-manual-error').textContent = '';
+        const form = ev.target;
+        const fd = Object.fromEntries(new FormData(form));
         const companyName = (fd.company_name || '').trim();
         if (!companyName) {
-          $('sc-manual-error').textContent = 'Le nom de l’entreprise est obligatoire.';
+          flagManualInvalid(
+            form.elements.namedItem('company_name'),
+            T('Le nom de l’entreprise est obligatoire.', 'Company name is required.')
+          );
+          return;
+        }
+        const emailVal = (fd.email || '').trim();
+        if (emailVal && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailVal)) {
+          flagManualInvalid(
+            form.elements.namedItem('email'),
+            T('L’adresse e-mail professionnelle semble invalide.', 'Work email address looks invalid.')
+          );
           return;
         }
         const cps = [];
@@ -4697,7 +8514,7 @@
         $('sc-corr-error').textContent = '';
         renderCorrectionContext();
         try {
-          await req('/api/shared-catalog/corrections', postJson({
+          const corrRes = await req('/api/shared-catalog/corrections', postJson({
             entity_type: entityType,
             entity_id: entityId,
             field_name: fieldName,
@@ -4707,18 +8524,46 @@
             lock_by_human: true,
           }));
           if (mySerial !== corrSerial || !sameQualityContext(snap)) return;
+          if (!corrRes || typeof corrRes !== 'object'
+              || !Number.isSafeInteger(corrRes.revision) || corrRes.revision !== expectedRevision + 1
+              || corrRes.entity_id !== entityId || corrRes.entity_type !== entityType
+              || corrRes.field_name !== fieldName || typeof corrRes.new_value !== 'string'
+              || !corrRes.new_value.trim()) {
+            $('sc-corr-error').textContent = T(
+              'Réponse serveur incohérente ou mal formée : résultat non confirmé. Aucune nouvelle tentative automatique n’est lancée ; relisez la fiche avant de réessayer.',
+              'Malformed or inconsistent server response: result not confirmed. No automatic retry was sent; reload the record before retrying.'
+            );
+            return;
+          }
+          const acceptedRev = corrRes.revision;
           corrBusy = false;
           $('sc-correct-dialog').close();
-          setBanner(T('Correction humaine enregistrée et protégée.', 'Human correction saved and protected.'), 'good');
+          setBanner(
+            T(
+              `Correction acceptée par le serveur (rév. ${acceptedRev}). Relecture de confirmation en cours…`,
+              `Correction accepted by server (rev. ${acceptedRev}). Confirming via read-only reload…`
+            ),
+            ''
+          );
           const curPage = state.searchResult?.page || 1;
           const drawerBeforeRefresh = detailSession;
           const proofsBeforeRefresh = proofsState;
+          const hadReviewConflicts = reviewState.conflictsStatus !== 'idle';
           const refreshed = await runSearch(curPage, curPage > 1, true);
+          if (hadReviewConflicts) await loadReviewConflictsReadOnly();
           if (!sameQualityContext(snap)) return;
           if (detailSession !== drawerBeforeRefresh || proofsState !== proofsBeforeRefresh) return;
+          const rows = Array.isArray(refreshed?.items) ? refreshed.items.filter(Boolean) : [];
+          const updatedCard = rows.find(it =>
+            detailSession && currentCardKey(detailSession.kind, it) === detailSession.cardKey);
+          // A matching row alone does not establish which field version was read.
+          const rereadOk = (detailSession ? (updatedCard ? [updatedCard] : []) : rows).some(card => {
+            const field = getDrawerCorrectionInfo(entityType === 'employment', card);
+            return field.valid && field.entityType === entityType && field.entityId === entityId
+              && field.fieldName === fieldName && field.revision === acceptedRev
+              && field.currentValue === corrRes.new_value;
+          });
           if (detailSession && $('sc-detail-drawer')?.open) {
-            const updatedCard = refreshed?.items?.find(it =>
-              currentCardKey(detailSession.kind, it) === detailSession.cardKey);
             if (updatedCard) {
               detailSession.card = updatedCard;
               renderDetailDrawer();
@@ -4726,13 +8571,29 @@
               $('sc-proofs-dialog')?.close();
               $('sc-detail-drawer').close();
               setBanner(refreshed
-                ? T('Correction enregistrée. La fiche ne figure plus sur cette page de résultats.',
-                    'Correction saved. The record is no longer on this results page.')
-                : T('Correction enregistrée. Relancez la recherche pour actualiser les résultats.',
-                    'Correction saved. Search again to refresh the results.'), 'warn');
+                ? T(
+                  `Correction acceptée côté serveur (rév. ${acceptedRev}), mais la fiche ne figure plus sur cette page : relecture non confirmée.`,
+                  `Correction accepted on server (rev. ${acceptedRev}), but the record is no longer on this page: re-read not confirmed.`
+                )
+                : T(
+                  `Correction acceptée côté serveur (rév. ${acceptedRev}), mais relecture non confirmée. Relancez la recherche pour vérifier.`,
+                  `Correction accepted on server (rev. ${acceptedRev}), but re-read not confirmed. Search again to verify.`
+                ), 'warn');
               return;
             }
           }
+          setBanner(
+            rereadOk
+              ? T(
+                `Correction acceptée par le serveur et relue (rév. ${acceptedRev}).`,
+                `Correction accepted by server and re-read (rev. ${acceptedRev}).`
+              )
+              : T(
+                `Correction acceptée côté serveur (rév. ${acceptedRev}), mais relecture non confirmée.`,
+                `Correction accepted on server (rev. ${acceptedRev}), but re-read not confirmed.`
+              ),
+            rereadOk ? 'good' : 'warn'
+          );
           if ($('sc-proofs-dialog')?.open && proofsState?.card) {
             openProofsDialog(proofsState.entityType, detailSession?.card || proofsState.card);
           }
@@ -4746,6 +8607,11 @@
             $('sc-corr-error').textContent = T('Cette fiche a changé depuis son ouverture. Comparez les deux valeurs sans écrasement automatique.', 'This record changed since it was opened. Compare both values before overwriting.');
             renderCorrectionConflictBox(null);
             $('sc-corr-reload-btn')?.focus();
+          } else if (e.status === 403) {
+            $('sc-corr-error').textContent = T(
+              'Accès refusé (403) : vous n’avez pas les droits pour corriger cette fiche.',
+              'Access denied (403): you do not have permission to correct this record.'
+            );
           } else if (isTransportOrRetryableError(e)) {
             $('sc-corr-error').textContent = T(
               'Connexion interrompue : la correction n’est ni confirmée ni annulée côté serveur. Votre brouillon est conservé ; relisez la fiche avant de réessayer.',
@@ -4765,7 +8631,6 @@
 
     // Open 6-Step Import Wizard from BOTH Prospection → Ma base AND Contacts
     $('contacts-private-list').onclick = () => {
-      scopeChosen = true;
       chooseScope(false);
       showTab('directory');
       localDirectory.openSaved();
@@ -4778,10 +8643,7 @@
       openingNextImportDialog = true;
       $('import-choice').close();
       openingNextImportDialog = false;
-      scopeChosen = true;
-      chooseScope(false);
-      if (!$('directory').classList.contains('active')) showTab('directory');
-      localDirectory.openImport();
+      startFileImport();
     };
     $('import-connect').onclick = () => {
       openingNextImportDialog = true;
@@ -4793,7 +8655,6 @@
         goFix('settings', 'sc-cfg-url');
         return;
       }
-      scopeChosen = true;
       chooseScope(true);
       showTab('directory');
       const target = (kind === 'authenticated' && !$('sc-team-select').hidden)
@@ -4807,8 +8668,7 @@
         $('sc-import-wizard').close();
         openingNextImportDialog = false;
         lastImportTrigger = null;
-        scopeChosen = true;
-        chooseScope(true);
+          chooseScope(true);
         showTab('directory');
         refreshStatusAndOverview();
         $('sc-results-title')?.focus?.();
@@ -4829,12 +8689,25 @@
       state.wizRowSelectionLimited = false;
       state.wizTemplates = [];
       state.wizBatches = [];
+      if (window.sellbirdImportBatch && $('sc-wiz-batch-panel')) {
+        window.sellbirdImportBatch.clear($('sc-wiz-batch-panel'));
+      }
+      if ($('sc-wiz-raw-preview')) $('sc-wiz-raw-preview').hidden = false;
       invalidateWizardPreview();
       if (!openingNextImportDialog) restoreImportFocus();
     };
     $('sc-import-wizard').oncancel = event => { if (commitBusy) event.preventDefault(); };
     document.querySelectorAll('[data-open-import-wizard]').forEach(btn => {
       btn.onclick = () => openImportWizard();
+    });
+    $('import-picker').onchange = async event => {
+      const picker = event.currentTarget;
+      if (picker.files.length && !state.status) await refreshStatusAndOverview();
+      if (picker.files.length) startFileImport(picker.files);
+      picker.value = '';
+    };
+    document.querySelectorAll('[data-import-options]').forEach(btn => {
+      btn.onclick = openImportOptions;
     });
 
     // Team-original restitution button
@@ -4843,9 +8716,57 @@
     });
 
     // Wizard Step 1 file input & re-parse triggers
+    function openSharedBatch(fileList) {
+      const bp = $('sc-wiz-batch-panel');
+      if (!bp || !window.sellbirdImportBatch) return false;
+      const session = importSession;
+      if (!sameDestination(session)) return setWizardError(changedDestination());
+      if ($('sc-wiz-raw-preview')) $('sc-wiz-raw-preview').hidden = true;
+      window.sellbirdImportBatch.mount(bp, fileList, {
+        destination: 'shared',
+        getContext: () => ({
+          teamId: activeSession().active_team_id || '',
+          userId: activeSession().user_id || '',
+          epoch: state.contextEpoch || 0,
+        }),
+        onExit: () => {
+          window.sellbirdImportBatch.clear(bp);
+          if ($('sc-wiz-raw-preview')) $('sc-wiz-raw-preview').hidden = false;
+        },
+        onCommitted: () => {
+          loadWizardTeamMetadata();
+          refreshStatusAndOverview();
+        },
+        onCloseDialog: () => { $('sc-import-wizard')?.close(); },
+      });
+      return true;
+    }
+    if ($('sc-wiz-dropzone')) {
+      $('sc-wiz-dropzone').ondragover = e => { e.preventDefault(); $('sc-wiz-dropzone').classList.add('is-over'); };
+      $('sc-wiz-dropzone').ondragleave = () => $('sc-wiz-dropzone').classList.remove('is-over');
+      $('sc-wiz-dropzone').ondrop = e => {
+        e.preventDefault();
+        $('sc-wiz-dropzone').classList.remove('is-over');
+        const fl = e.dataTransfer?.files;
+        if (!fl || !fl.length) return;
+        if (fl.length > 1) {
+          openSharedBatch(fl);
+        } else {
+          const dt = new DataTransfer();
+          dt.items.add(fl[0]);
+          $('sc-wiz-file').files = dt.files;
+          $('sc-wiz-file').dispatchEvent(new Event('change'));
+        }
+      };
+    }
     if ($('sc-wiz-file')) {
       // Keep the selected file if the picker is cancelled. Clear only failed reads.
       $('sc-wiz-file').onchange = async ev => {
+        if (ev.target.files && ev.target.files.length > 1) {
+          openSharedBatch(ev.target.files);
+          ev.target.value = '';
+          return;
+        }
         const f = ev.target.files?.[0];
         if (!f) return;
         const session = importSession, read = ++fileRead;
@@ -5046,11 +8967,213 @@
       $('sc-open-sqlite-transition-btn').onclick = () => openSqliteTransitionDialog();
     }
 
+    // Current-page Quality Review Bar (Gemini 09 — read-only, no auto-fetch on search)
+    if ($('sc-review-toggle')) {
+      $('sc-review-toggle').onclick = () => {
+        reviewState.active = !reviewState.active;
+        if (reviewState.active && reviewState.conflictsStatus === 'idle') {
+          loadReviewConflictsReadOnly();
+        }
+        renderResults();
+      };
+    }
+    if ($('sc-review-reason')) {
+      $('sc-review-reason').onchange = ev => {
+        reviewState.reason = ev.target.value || 'all';
+        renderResults();
+      };
+    }
+    if ($('sc-review-refresh-conflicts-btn')) {
+      $('sc-review-refresh-conflicts-btn').onclick = () => loadReviewConflictsReadOnly();
+    }
+    if ($('sc-review-team-conflicts-btn')) {
+      $('sc-review-team-conflicts-btn').onclick = () => openConflictsDialog();
+    }
+
+    // Team Activity Panel & Centralized Batch Cancellation (Gemini 08)
+    if ($('sc-open-activity-btn')) {
+      $('sc-open-activity-btn').onclick = () => openActivityDialog();
+    }
+    if ($('sc-activity-refresh')) {
+      $('sc-activity-refresh').onclick = () => loadTeamActivity();
+    }
+    ['sc-activity-filter-type', 'sc-activity-filter-status'].forEach(id => {
+      const el = $(id);
+      if (el) el.onchange = () => renderActivityDialog();
+    });
+    if ($('sc-activity-dialog')) {
+      $('sc-activity-dialog').addEventListener('close', () => {
+        ++activitySerial;
+        activityLoading = false;
+        restoreActivityFocusAndScroll();
+      });
+    }
+    if ($('sc-cancel-batch-confirm')) {
+      $('sc-cancel-batch-confirm').onclick = () => submitCancelBatch();
+    }
+    if ($('sc-cancel-batch-reload')) {
+      $('sc-cancel-batch-reload').onclick = () => reloadCancelBatchStatus();
+    }
+    if ($('sc-cancel-batch-dialog')) {
+      $('sc-cancel-batch-dialog').addEventListener('cancel', ev => {
+        if (cancelBatchBusy) ev.preventDefault();
+      });
+      $('sc-cancel-batch-dialog').addEventListener('close', () => {
+        if (!cancelBatchBusy) {
+          ++cancelBatchSerial;
+          cancelBatchCtx = null;
+          const el = cancelBatchTriggerEl;
+          cancelBatchTriggerEl = null;
+          if (el && el.isConnected && typeof el.focus === 'function') {
+            setTimeout(() => {
+              if (el.isConnected && !$('sc-cancel-batch-dialog')?.open) {
+                el.focus({ preventScroll: true });
+              }
+            }, 0);
+          }
+        }
+      });
+    }
+
+    // Team Lists Panel, Members Viewer & Confirmed Add-to-List Dialog (Missions 10–11)
+    if ($('sc-open-lists-btn')) {
+      $('sc-open-lists-btn').onclick = () => openListsDialog();
+    }
+    if ($('sc-lists-refresh')) {
+      $('sc-lists-refresh').onclick = () => loadTeamListsReadOnly({ page: listsPanelState.page || 1 });
+    }
+    if ($('sc-lists-search')) {
+      $('sc-lists-search').oninput = () => {
+        if (listsPanelState.serverPaged) {
+          if (listsSearchTimer) clearTimeout(listsSearchTimer);
+          listsSearchTimer = setTimeout(() => {
+            listsSearchTimer = null;
+            loadTeamListsReadOnly({ page: 1 });
+          }, 180);
+        } else {
+          renderListsDialog();
+        }
+      };
+    }
+    if ($('sc-lists-sort')) {
+      $('sc-lists-sort').onchange = () => {
+        if (listsPanelState.serverPaged) loadTeamListsReadOnly({ page: 1 });
+        else renderListsDialog();
+      };
+    }
+    if ($('sc-lists-prev')) {
+      $('sc-lists-prev').onclick = () => {
+        if (listsPanelState.page > 1) loadTeamListsReadOnly({ page: listsPanelState.page - 1 });
+      };
+    }
+    if ($('sc-lists-next')) {
+      $('sc-lists-next').onclick = () => {
+        if (listsPanelState.hasMore) loadTeamListsReadOnly({ page: listsPanelState.page + 1 });
+      };
+    }
+    if ($('sc-lists-dialog')) {
+      $('sc-lists-dialog').addEventListener('close', () => {
+        ++listsPanelSerial;
+        if (listsSearchTimer) { clearTimeout(listsSearchTimer); listsSearchTimer = null; }
+        restoreListsFocusAndScroll();
+      });
+    }
+    if ($('sc-list-members-refresh')) {
+      $('sc-list-members-refresh').onclick = () => loadListMembers({ page: listMembersState.page || 1 });
+    }
+    if ($('sc-list-members-filter')) {
+      $('sc-list-members-filter').onchange = () => loadListMembers({ page: 1 });
+    }
+    if ($('sc-list-members-prev')) {
+      $('sc-list-members-prev').onclick = () => {
+        if (listMembersState.page > 1) loadListMembers({ page: listMembersState.page - 1 });
+      };
+    }
+    if ($('sc-list-members-next')) {
+      $('sc-list-members-next').onclick = () => {
+        if (listMembersState.hasMore) loadListMembers({ page: listMembersState.page + 1 });
+      };
+    }
+    if ($('sc-list-members-select-page')) {
+      $('sc-list-members-select-page').onchange = ev => {
+        const checked = Boolean(ev.target.checked);
+        listMembersState.items.filter(it => it.available).forEach(it => {
+          const k = memberSelectionKey(it);
+          if (checked) listMembersState.selectedMap.set(k, it);
+          else listMembersState.selectedMap.delete(k);
+        });
+        listMembersState.confirmOpen = false;
+        renderListMembersDialog();
+      };
+    }
+    if ($('sc-list-members-clear-sel')) {
+      $('sc-list-members-clear-sel').onclick = () => {
+        listMembersState.selectedMap.clear();
+        listMembersState.confirmOpen = false;
+        renderListMembersDialog();
+      };
+    }
+    if ($('sc-list-members-save-btn')) {
+      $('sc-list-members-save-btn').onclick = () => handleListMembersSaveAction();
+    }
+    if ($('sc-list-members-cancel-confirm')) {
+      $('sc-list-members-cancel-confirm').onclick = () => {
+        if (listMembersSaveBusy) return;
+        listMembersState.confirmOpen = false;
+        renderListMembersDialog();
+      };
+    }
+    if ($('sc-list-members-dialog')) {
+      $('sc-list-members-dialog').addEventListener('cancel', ev => {
+        if (listMembersSaveBusy) ev.preventDefault();
+      });
+      $('sc-list-members-dialog').addEventListener('close', () => {
+        if (!listMembersSaveBusy) {
+          ++listMembersSerial;
+          listMembersState.confirmOpen = false;
+          const el = listMembersTriggerEl;
+          listMembersTriggerEl = null;
+          if (el && el.isConnected && typeof el.focus === 'function') {
+            setTimeout(() => {
+              if (el.isConnected && !$('sc-list-members-dialog')?.open) el.focus({ preventScroll: true });
+            }, 0);
+          }
+        }
+      });
+    }
+    if ($('sc-add-list-confirm')) {
+      $('sc-add-list-confirm').onclick = () => submitAddList();
+    }
+    if ($('sc-add-list-refresh-btn')) {
+      $('sc-add-list-refresh-btn').onclick = () => refreshListsForAddDialog();
+    }
+    if ($('sc-add-list-dialog')) {
+      $('sc-add-list-dialog').addEventListener('cancel', ev => {
+        if (addListBusy) ev.preventDefault();
+      });
+      $('sc-add-list-dialog').addEventListener('close', () => {
+        if (!addListBusy) {
+          ++addListSerial;
+          addListCtx = null;
+          const el = addListTriggerEl;
+          addListTriggerEl = null;
+          if (el && el.isConnected && typeof el.focus === 'function') {
+            setTimeout(() => {
+              if (el.isConnected && !$('sc-add-list-dialog')?.open) el.focus({ preventScroll: true });
+            }, 0);
+          }
+        }
+      });
+    }
+
     // Close modals & right-side detail drawer
-    document.querySelectorAll('#sc-import-wizard [data-sc-close], #sc-manual-dialog [data-sc-close], #sc-correct-dialog [data-sc-close], #sc-conflicts-dialog [data-sc-close], #sc-proofs-dialog [data-sc-close], #sc-detail-drawer [data-sc-close], #sc-paid-confirm-dialog [data-sc-close], #sc-sqlite-transition-dialog [data-sc-close]')
+    document.querySelectorAll('#sc-import-wizard [data-sc-close], #sc-manual-dialog [data-sc-close], #sc-correct-dialog [data-sc-close], #sc-conflicts-dialog [data-sc-close], #sc-proofs-dialog [data-sc-close], #sc-detail-drawer [data-sc-close], #sc-paid-confirm-dialog [data-sc-close], #sc-sqlite-transition-dialog [data-sc-close], #sc-activity-dialog [data-sc-close], #sc-cancel-batch-dialog [data-sc-close], #sc-lists-dialog [data-sc-close], #sc-list-members-dialog [data-sc-close], #sc-add-list-dialog [data-sc-close]')
       .forEach(btn => { btn.onclick = () => {
         const dialog = btn.closest('dialog');
         if (dialog === $('sc-correct-dialog') && corrBusy) return;
+        if (dialog === $('sc-cancel-batch-dialog') && cancelBatchBusy) return;
+        if (dialog === $('sc-add-list-dialog') && addListBusy) return;
+        if (dialog === $('sc-list-members-dialog') && listMembersSaveBusy) return;
         if (dialog !== $('sc-import-wizard') || !commitBusy) dialog?.close();
       }; });
 
@@ -5131,35 +9254,80 @@
     }
   }
 
-  let scopeChosen = false;
-  function chooseScope(shared) {
-    if (!shared) stopCollectionPoll();
-    $('scope-local').setAttribute('aria-pressed', String(!shared));
-    $('scope-shared').setAttribute('aria-pressed', String(shared));
-    if ($('scope-external')) $('scope-external').setAttribute('aria-pressed', 'false');
+  let activeScopeShared = true;
+  function syncScopeUI() {
+    const shared = activeScopeShared;
+    const signals = !!document.querySelector('#signals.active');
+    const external = !!document.querySelector('#discover.active');
+    const current = signals ? 'prospection-signals-link' : external ? 'scope-external'
+      : shared ? 'scope-shared' : 'scope-local';
+    for (const button of document.querySelectorAll('#prospection-head .sb-scope button')) {
+      const active = button.id === current;
+      button.setAttribute('aria-pressed', String(active));
+      if (active) button.setAttribute('aria-current', 'page');
+      else button.removeAttribute('aria-current');
+    }
+    $('external-actions').hidden = !external;
+    if (external || signals) {
+      $('private-actions').hidden = true;
+      $('shared-actions').hidden = true;
+      return;
+    }
     $('private-space').hidden = shared;
     if ($('private-actions')) $('private-actions').hidden = shared;
     $('shared-actions').hidden = !shared;
     $('sc-workspace').hidden = !shared;
   }
+  function chooseScope(shared) {
+    activeScopeShared = Boolean(shared);
+    if (!shared) stopCollectionPoll();
+    if (typeof goTab === 'function' && !document.querySelector('#directory.active')) {
+      goTab('directory');
+    }
+    syncScopeUI();
+  }
   function init() {
-    $('scope-local').onclick = () => { scopeChosen = true; chooseScope(false); };
-    $('scope-shared').onclick = () => { scopeChosen = true; chooseScope(true); };
+    $('scope-local').onclick = () => { chooseScope(false); };
+    $('sc-history').onclick = () => { chooseScope(true); runTrialSearch(true); };
+    $('scope-shared').onclick = () => {
+      chooseScope(true);
+      if (state.trialResult?.history || state.trialError?.history) {
+        state.trialResult = state.trialError = null;
+        state.selectedIds.clear();
+        renderChips();
+        renderResults();
+      }
+    };
     bindEvents();
     renderChips();
     renderResults();
     renderSettingsConnectionState();
+    if ($('sc-admin-config-source')) $('sc-admin-config-source').setAttribute('data-no-i18n', '');
     document.addEventListener('sellbird-language-change', () => {
       renderConnectionBar();
+      renderAdminConfigSource();
+      const listPrompt = $('sc-target-list-select')?.querySelector('option[value=""]');
+      if (listPrompt) listPrompt.textContent = T('Choisir une liste existante…', 'Choose an existing list…');
+      const pwToggle = $('sc-password-toggle');
+      const pwInput = $('sc-password');
+      if (pwToggle && pwInput) {
+        pwToggle.textContent = pwInput.type === 'text' ? T('Masquer', 'Hide') : T('Afficher', 'Show');
+      }
       renderOverview();
       renderChips();
       populateConnectorDropdown();
       renderResults();
+      renderReviewBar();
       renderCollectionSummary();
       if ($('sc-detail-drawer')?.open) renderDetailDrawer();
       if ($('sc-proofs-dialog')?.open) renderProofsView();
       if ($('sc-conflicts-dialog')?.open) renderConflictsView();
       if ($('sc-correct-dialog')?.open) renderCorrectionContext();
+      if ($('sc-activity-dialog')?.open) renderActivityDialog(true);
+      if ($('sc-cancel-batch-dialog')?.open) renderCancelBatchDialog();
+      if ($('sc-lists-dialog')?.open) renderListsDialog();
+      if ($('sc-list-members-dialog')?.open) renderListMembersDialog();
+      if ($('sc-add-list-dialog')?.open) renderAddListDialog();
       if ($('import-choice')?.open) applyImportChoiceState();
       if ($('sc-import-wizard')?.open) {
         if (importSession) $('sc-wiz-title').textContent = `${T('Importer', 'Import')} · ${importSession.teamName}`;
@@ -5197,5 +9365,14 @@
     },
     openImportWizard,
     refreshStatus: refreshStatusAndOverview,
+    syncScopeUI,
+    chooseScope,
+    returnToSelection: () => {
+      if (typeof goTab === 'function') goTab('directory');
+      chooseScope(true);
+      renderChips();
+      renderResults();
+    },
+    getScope: () => (activeScopeShared ? 'shared' : 'local'),
   };
 })();

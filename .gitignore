@@ -28,6 +28,34 @@ skills/email_rules.md
 # Local agent tooling
 .agents/
 AGENTS.md
+!/AGENTS.md
+
+# Profils, données de prospection et sorties de recette locales
+.pytest_cache/
+.qa-captures/
+.env.*
+!.env.example
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+*.dump
+*.dpapi
+*.pfx
+*.p12
+*.pem
+*.key
+*.csv
+*.xlsx
+*.xls
+*.tsv
+*.msix
+*.msixbundle
+*.exe
+sellbird-catalog.json
+firebase-adminsdk*.json
+*-firebase-adminsdk-*.json
+client_secret*.json
 
 # IDE
 .vscode/

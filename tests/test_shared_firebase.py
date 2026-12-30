@@ -157,7 +157,7 @@ def test_windows_firebase_dialog_preserves_filters_and_clears_password(browser):
     page.locator("#scope-local").click()
     page.locator("#dir-role").fill("Responsable maintenance")
     page.locator("#scope-shared").click()
-    login = page.locator("#sc-login-btn")
+    login = page.locator("#sc-connect-lodege-btn")
     login.click()
     email, password = page.locator("#sc-email"), page.locator("#sc-password")
     expect(email).to_be_focused()

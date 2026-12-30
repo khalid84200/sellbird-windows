@@ -130,9 +130,9 @@
 
     /* One illustration per screen, with a protected dark area behind the controls. */
     .section-head:not(.has-answer) h1 { font-size: 1.65rem; letter-spacing: -.035em; }
-    #directory .prospection-head {
+    #prospection-head {
       position: relative; isolation: isolate;
-      display: flex; flex-direction: column; align-items: flex-start; justify-content: center;
+      display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start;
       padding: 18px 26px; min-height: clamp(155px,21vh,196px);
       margin-bottom: 6px; gap: 18px;
       background:
@@ -151,12 +151,15 @@
       mask-image: linear-gradient(90deg, transparent, #000 57%);
     }
     .prospection-title-row { flex-direction: column; align-items: flex-start; gap: 8px; }
-    #directory .prospection-head h1 { color: white; font-size: 2rem; font-weight: 600; letter-spacing: -.02em; }
+    #prospection-head h1 { color: white; font-size: 2rem; font-weight: 600; letter-spacing: -.02em; }
     .prospection-title-row .sb-scope { margin: 0; gap: 8px 22px; }
     .sb-scope button, .sb-scope button[aria-pressed="true"] {
       position: relative; font-size: .9375rem; font-weight: 600; border: none;
-      padding: 6px 0; background: transparent; color: #e4d3fa;
+      padding: 6px 2px; background: transparent; color: #e4d3fa; border-radius: 6px;
+      transition: color .14s ease, background-color .14s ease;
     }
+    .sb-scope button:hover:not([aria-pressed="true"]) { color: #fff; background: #ffffff14; }
+    .sb-scope button:focus-visible { outline: 2px solid #f0b8ff; outline-offset: 3px; }
     .sb-scope button[aria-pressed="true"] { color: #fff; }
     .sb-scope button::after {
       content: ""; position: absolute; inset: auto 0 -2px; height: 2px;
@@ -301,7 +304,7 @@
       }
       .navitem:hover:not(:disabled) { box-shadow: inset 0 0 0 1px #e7acff8c; }
       .navitem:hover svg,.sb-scope button:hover,.dir-more > summary:hover { color: #fff; }
-      .sb-scope button:hover::after {
+      .sb-scope button[aria-pressed="true"]:hover::after {
         transform: scaleX(1);
         background: radial-gradient(ellipse 70% 120% at var(--ruby-x,50%) center,#fff,#ec8bff 50%,#9877ff);
       }
@@ -323,7 +326,7 @@
         #dir-import .icon,#dir-search-btn .icon { transition: transform 210ms ease-out; }
         #dir-import:hover:not(:disabled) .icon { transform: translateY(-2px) scaleY(-1); }
         #dir-search-btn:hover:not(:disabled) .icon { transform: rotate(-14deg); }
-        .sb-scope button::after { transition: transform 220ms ease-out; }
+        .sb-scope button[aria-pressed="true"]::after { transition: transform 180ms ease-out; }
         .dir-monogram,.dir-record,.sc-tab,.sb-scope button { transition: box-shadow 150ms, color 150ms; }
       }
     }
@@ -369,8 +372,8 @@
       .dir-reset-btn { margin-left: auto; }
       #dir-content .dir-query-grid .form-input { font-size: .875rem; min-height: 38px; }
       #dir-search-btn { min-height: 38px; padding-inline: 12px; }
-      #directory .prospection-head { padding: 13px 16px; margin-bottom: 10px; min-height: 118px; }
-      #directory .prospection-head h1 { font-size: 1.55rem; }
+      #prospection-head { padding: 13px 16px; margin-bottom: 10px; min-height: 118px; }
+      #prospection-head h1 { font-size: 1.55rem; }
       .prospection-title-row { gap: 9px; }
       .prospection-title-row .sb-scope { gap: 4px 14px; }
       .sb-scope button { font-size: .875rem; }
@@ -379,9 +382,9 @@
     }
     @container app (max-width: 850px) {
       .premium-icon { display: none; }
-      #directory .prospection-head { gap: 8px; padding: 11px 14px; }
-      #directory #prospection-head-actions,#prospection-head-actions .page-actions { gap: 5px; flex-wrap: wrap; }
-      #directory #prospection-head-actions .btn { font-size: .8125rem; padding-inline: 8px; }
+      #prospection-head { gap: 8px; padding: 11px 14px; }
+      #prospection-head-actions, #prospection-head-actions .page-actions { gap: 5px; flex-wrap: wrap; }
+      #prospection-head-actions .btn { font-size: .8125rem; padding-inline: 8px; }
       .dir-query-card { padding: 7px 10px; gap: 5px; }
       .dir-query-top .sc-tab { padding: 5px 10px; }
       #dir-content .dir-query-grid .form-input { font-size: .8125rem; min-height: 34px; }
@@ -390,14 +393,14 @@
       .dir-query-grid .dir-field > span { font-size: .8125rem; }
     }
     @media (max-height: 680px) and (min-width: 710px) {
-      #directory .prospection-head { display: grid; grid-template-columns: max-content 1fr; gap: 3px 16px; align-items: center; }
+      #prospection-head { display: grid; grid-template-columns: max-content 1fr; gap: 3px 16px; align-items: center; }
       .prospection-head-main,.prospection-title-row { display: contents; }
       .prospection-title-row .sb-scope { grid-row: 2; grid-column: 1/-1; }
-      #directory .prospection-head h1 { font-size: 1.4rem; margin: 0; }
-      #directory #prospection-head-actions { justify-self: start; justify-content: flex-start; }
-      #directory #prospection-head-actions .btn { min-height: 30px; font-size: .8125rem; padding: 4px 8px; }
+      #prospection-head h1 { font-size: 1.4rem; margin: 0; }
+      #prospection-head-actions { justify-self: start; justify-content: flex-start; }
+      #prospection-head-actions .btn { min-height: 30px; font-size: .8125rem; padding: 4px 8px; }
       #prospection-head-actions .btn { background: #301852f2; }
-      .inner:has(#directory.active) { padding-top: 10px; }
+      .inner:has(#directory.active), .inner:has(#discover.active) { padding-top: 10px; }
       .dir-scope-meta { display: none; }
       .dir-query-grid { gap: 6px; }
       .dir-reset-btn { margin-left: auto; }
@@ -417,7 +420,7 @@
     }
     @container app (max-width: 580px) {
       .prospection-head::before { width: 100%; background-size: auto,auto,100% auto; background-position: center,center,right -18px; }
-      #directory .prospection-head h1 { font-size: 1.35rem; }
+      #prospection-head h1 { font-size: 1.35rem; }
       .prospection-title-row { gap: 24px; }
       .dir-query-card { background-size: 100% 115px,auto,auto,auto; background-position: bottom; }
       .dir-query-grid .dir-field > span { font-size: .875rem; }
@@ -433,7 +436,7 @@
     @media (max-height: 680px) {
       .navlist .nav-drawer-head { margin-bottom: 6px; }
       .navlist { gap: 2px; }
-      #directory .prospection-head { min-height: 0; padding-block: 9px; }
+      #prospection-head { min-height: 0; padding-block: 9px; }
       #dir-content .dir-query-card { padding-block: 7px; gap: 5px; }
       .dir-results-head { padding: 0; }
     }

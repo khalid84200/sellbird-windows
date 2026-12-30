@@ -82,7 +82,7 @@ def test_import_choice_offline_keeps_private_base_accessible_and_focus_returns(b
     page.evaluate("sellbirdProspection.refreshStatus()")
     page.wait_for_timeout(150)
 
-    trigger = page.locator("#dir-import")
+    trigger = page.locator("#sc-import-options")
     trigger.focus()
     trigger.press("Enter")
     expect(page.locator("#import-choice")).to_be_visible()
@@ -192,7 +192,7 @@ def test_wizard_full_flow_xss_repeated_headers_row_exclusion_null_counters_and_c
     page.evaluate("setTheme('dark'); sellbirdI18n.setLang('fr'); sellbirdProspection.refreshStatus();")
     page.wait_for_timeout(150)
 
-    page.locator("#sc-open-import-btn").click()
+    page.locator("#sc-import-options").click()
     expect(page.locator("#import-choice")).to_be_visible()
     expect(page.locator("#import-team")).to_contain_text("Équipe Atlas")
     expect(page.locator("#import-team-hint")).to_contain_text("2 → 3")
@@ -345,7 +345,7 @@ def test_two_team_isolation_and_mid_flight_team_switch_blocks_commit(browser):
     page.evaluate("sellbirdProspection.refreshStatus()")
     page.wait_for_timeout(150)
 
-    page.locator("#sc-open-import-btn").click()
+    page.locator("#sc-import-options").click()
     page.locator("#import-team").click()
     page.locator("#sc-wiz-file").set_input_files(
         {"name": "a.csv", "mimeType": "text/csv", "buffer": b"Entreprise;Email\nAlpha;a@alpha.test\n"}
@@ -430,7 +430,7 @@ def test_network_drop_preserves_idempotency_key_and_xlsx_row_limit_is_honest(bro
     page.evaluate("sellbirdProspection.refreshStatus()")
     page.wait_for_timeout(150)
 
-    page.locator("#sc-open-import-btn").click()
+    page.locator("#sc-import-options").click()
     page.locator("#import-team").click()
     page.locator("#sc-wiz-file").set_input_files(
         {

@@ -30,6 +30,9 @@ def client(monkeypatch):
         monkeypatch.setattr(dash, "DB_PATH", db)
         monkeypatch.setattr(dash, "WEB_DIR", Path(__file__).resolve().parent.parent / "sellbird" / "web")
         dash.token_store.configure(Path(tmp) / "data" / "dashboard-token")
+        # Unauthorized requests check both stores. Never consult a real agent profile.
+        monkeypatch.setattr(dash.agent_token_store, "path", Path(tmp) / "data" / "agent-token")
+        monkeypatch.setattr(dash.agent_token_store, "_token", None)
         token = dash.token_store.get()
         with TestClient(dash.app, base_url="http://127.0.0.1:5555",
                         headers={"Authorization": f"Bearer {token}"}) as c:

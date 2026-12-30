@@ -301,7 +301,7 @@ def test_statistics_translation_and_scrollable_local_import_at_large_text(browse
     page.evaluate("sellbirdI18n.setLang('fr'); goTab('directory')")
     page.locator("#scope-local").click()
     page.evaluate("document.documentElement.style.fontSize='200%'")
-    page.locator("#dir-import").click()
+    page.locator("#dir-import-options").click()
     page.locator("#import-local").click()
     dialog = page.locator("#dir-uploader")
     expect(dialog).to_be_visible()
@@ -386,20 +386,20 @@ def test_empty_filled_unavailable_and_fr_en_theme_preservation(browser):
     page.evaluate("goTab('outbox')")
     expect(page.locator("#outbox-desk")).to_contain_text("Réessayer")
 
-    # FR/EN + theme switch preserves criteria on Sur ce PC
+    # FR/EN + theme switch preserves criteria on Mes contacts
     page.evaluate("goTab('directory')")
     page.locator("#scope-local").click()
     page.locator("#dir-role").fill("Responsable maintenance")
     page.evaluate("sellbirdI18n.setLang('en'); setTheme('light');")
     expect(page.locator("#dir-role")).to_have_value("Responsable maintenance")
-    expect(page.locator("#scope-local")).to_have_text("On this PC")
+    expect(page.locator("#scope-local")).to_have_text("My contacts")
     page.evaluate("sellbirdI18n.setLang('fr'); setTheme('dark');")
     expect(page.locator("#dir-role")).to_have_value("Responsable maintenance")
     expect(page.locator("#main-nav .logo")).to_contain_text("Lodége")
 
     # Escape closes #import-choice cleanly
     page.evaluate("goTab('prospects')")
-    opener = page.locator("#contacts-import-base")
+    opener = page.locator("#contacts-import-options")
     opener.click()
     expect(page.locator("#import-choice")).to_be_visible()
     page.keyboard.press("Escape")
