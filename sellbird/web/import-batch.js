@@ -69,6 +69,9 @@
       if (session.destination === 'private') return false;
       const cur = session.getContext() || {};
       const b = session.boundCtx || {};
+      if ((b.mode === 'visitor' || (!b.teamId && !b.userId)) && (cur.mode === 'visitor' || (!cur.teamId && !cur.userId))) {
+        return false;
+      }
       return (
         String(cur.teamId || '') !== String(b.teamId || '')
         || String(cur.userId || '') !== String(b.userId || '')
@@ -302,31 +305,100 @@
       }
     }
 
+    async function retrySyncNow() {
+      const res = session.commitResult;
+      if (!res || session.busy) return;
+      session.busy = true;
+      session.errorMsg = '';
+      session.progressMsg = T('Synchronisation en cours…', 'Sync in progress…');
+      render();
+      try {
+        const fl = await apiJson('/api/imports/sync/flush', {
+          batch_id: res.idempotency_key || undefined,
+          force_due: true,
+        });
+        session.commitResult = {
+          ...res,
+          sync_state: fl.state || res.sync_state,
+          sync_summary: fl.summary || res.sync_summary,
+          shared_result: fl.receipt || res.shared_result,
+        };
+        window.sellbirdRefreshSyncBadge?.(false);
+      } catch (e) {
+        session.errorMsg = e.message;
+      } finally {
+        session.busy = false;
+        session.progressMsg = '';
+        render();
+      }
+    }
+
     function renderDone() {
       const res = session.commitResult;
       const lr = res.local_result || {};
       const receipt = res.shared_result;
       const stats = receipt?.counters || {};
+      const syncState = res.sync_state || (receipt?.status === 'committed' ? 'synced' : 'idle');
+      const syncSum = res.sync_summary || {};
       const skipped = (stats.excluded || 0) + (stats.withdrawn_skipped || 0);
-      const review = skipped || stats.errors || stats.conflicts;
-      const summary = session.destination === 'community'
-        ? receipt?.status === 'committed'
-          ? T(`Base commune Lodége · Fiches reçues par le serveur ${fmt(receipt.submitted)} · Créées ${fmt(stats.created)} · Enrichies ${fmt(stats.enriched)} · Confirmées ${fmt(stats.confirmed)} · Doublons ${fmt(stats.duplicates)}`,
+      const review = skipped || stats.errors || stats.conflicts || stats.rejected;
+      const isVisitor = receipt?.scope_kind === 'visitor' || res.sync_scope === 'visitor';
+      const syncBadgeHtml = session.destination !== 'community' ? ''
+        : syncState === 'synced'
+          ? `<div class="ib-sync-card is-ok" data-ib-sync-state="synced"><strong>${esc(T('Synchronisé', 'Synced'))}</strong><span>${esc(
+              isVisitor
+                ? T(`${fmt(receipt?.accepted)} fiche(s) acceptée(s) · ${fmt(receipt?.rejected)} écartée(s)`,
+                    `${fmt(receipt?.accepted)} record(s) accepted · ${fmt(receipt?.rejected)} skipped`)
+                : T(`${fmt(receipt?.submitted)} transmise(s) · ${fmt(stats.created)} créée(s) · ${fmt(stats.enriched)} enrichie(s) · ${fmt(stats.duplicates)} doublon(s)`,
+                    `${fmt(receipt?.submitted)} sent · ${fmt(stats.created)} created · ${fmt(stats.enriched)} enriched · ${fmt(stats.duplicates)} duplicate(s)`)
+            )}</span></div>`
+          : syncState === 'pending'
+            ? `<div class="ib-sync-card is-pending" data-ib-sync-state="pending"><strong>${esc(T('En attente de synchronisation', 'Pending sync'))}</strong><span>${esc(T(
+                `${fmt(syncSum.pending_rows)} fiche(s) seront envoyées automatiquement dès que la connexion sera disponible.`,
+                `${fmt(syncSum.pending_rows)} record(s) will sync automatically once back online.`
+              ))}</span></div>`
+            : syncState === 'needs_correction'
+              ? `<div class="ib-sync-card is-err" data-ib-sync-state="needs_correction"><strong>${esc(T('À corriger', 'Needs review'))}</strong><span>${esc(T(
+                  'Certaines fiches nécessitent une correction avant synchronisation.',
+                  'Some records need review before syncing.'
+                ))}</span></div>`
+              : `<div class="ib-sync-card" data-ib-sync-state="idle"><strong>${esc(T('Synchronisation non requise', 'Sync not required'))}</strong><span>${esc(T(
+                  'Aucune nouvelle fiche professionnelle admissible à transmettre.',
+                  'No eligible business records to send.'
+                ))}</span></div>`;
+
+      const summary = session.destination === 'community' && receipt?.status === 'committed'
+        ? isVisitor
+          ? T(`Base commune Lodége · Fiches transmises ${fmt(receipt.submitted)} · Acceptées ${fmt(receipt.accepted)}`,
+              `Lodége database · Sent ${fmt(receipt.submitted)} · Accepted ${fmt(receipt.accepted)}`)
+            + (receipt.rejected ? T(` · Écartées ${fmt(receipt.rejected)}`, ` · Rejected ${fmt(receipt.rejected)}`) : '')
+          : T(`Base commune Lodége · Fiches reçues ${fmt(receipt.submitted)} · Créées ${fmt(stats.created)} · Enrichies ${fmt(stats.enriched)} · Confirmées ${fmt(stats.confirmed)} · Doublons ${fmt(stats.duplicates)}`,
               `Lodége database · Received ${fmt(receipt.submitted)} · Created ${fmt(stats.created)} · Enriched ${fmt(stats.enriched)} · Confirmed ${fmt(stats.confirmed)} · Duplicates ${fmt(stats.duplicates)}`)
-            + (review ? T(` · Écartées ${fmt(skipped)} · Conflits ${fmt(stats.conflicts)} · Erreurs ${fmt(stats.errors)}`,
+            + (review ? T(` · Écartées ${fmt(skipped)} · Conflits ${fmt(stats.conflicts)} · Erreurs ${fmt(stats.errors)}`,
                           ` · Excluded ${fmt(skipped)} · Conflicts ${fmt(stats.conflicts)} · Errors ${fmt(stats.errors)}`) : '')
-          : T('Aucune fiche admissible à la base commune. Import local uniquement.', 'No eligible records for the shared database. Local import only.')
         : '';
+
       const campErr = res.campaign_error
         ? `<div class="ib-notice warn" role="alert"><strong>${esc(T('Import enregistré, brouillon à reprendre', 'Import saved, draft needs retry'))}</strong><div>${esc(res.campaign_error)}</div>`
           + `<button type="button" class="btn btn-secondary btn-sm" data-ib-retry-draft style="margin-top:6px">${esc(T('Réessayer le brouillon sans réimporter', 'Retry draft without re-importing'))}</button></div>`
         : '';
+      const syncErrHtml = session.errorMsg ? `<div class="ib-notice bad" role="alert">${esc(session.errorMsg)}</div>` : '';
+      const syncProgHtml = session.progressMsg ? `<div class="ib-notice" role="status">${esc(session.progressMsg)}</div>` : '';
+
       mountEl.innerHTML = `<div class="ib-root">`
         + `<div class="ib-notice good" role="status"><strong>${esc(
             res.replayed
               ? T('Import déjà validé (aucun doublon créé).', 'Import already committed (zero duplicates created).')
-              : T('Import du lot terminé avec succès (zéro envoi lancé).', 'Batch import complete (zero emails sent).')
+              : T('Import terminé — vos contacts sont prêts (zéro envoi lancé).', 'Import complete — contacts ready (zero emails sent).')
           )}</strong></div>`
+        + syncErrHtml
+        + syncProgHtml
+        + (session.destination === 'community'
+          ? `<div class="ib-sync-grid">`
+            + `<div class="ib-sync-card is-ok" data-ib-local-state="imported"><strong>${esc(T('Importé', 'Imported'))}</strong><span>${esc(T('Enregistré sur ce PC et prêt pour vos campagnes.', 'Saved on this PC and ready for campaigns.'))}</span></div>`
+            + syncBadgeHtml
+            + `</div>`
+          : '')
         + (summary ? `<div class="ib-notice${review ? ' warn' : ''}" data-ib-receipt>${esc(summary)}</div>` : '')
         + `<div class="ib-kpis">`
         + `<div class="ib-kpi ok"><strong>${fmt(lr.added)}</strong><span>${esc(T('Ajoutés', 'Added'))}</span></div>`
@@ -337,9 +409,13 @@
         + `</div>`
         + campErr
         + `<div class="ib-actions">`
+        + (syncState === 'pending'
+          ? `<button type="button" class="btn btn-secondary btn-sm" data-ib-retry-sync ${session.busy ? 'disabled' : ''}>${esc(T('Synchroniser maintenant', 'Sync now'))}</button>`
+          : '')
         + `<button type="button" class="btn btn-primary btn-sm" data-ib-done-close>${esc(T('Fermer et voir mes contacts', 'Close and view contacts'))}</button>`
         + `<button type="button" class="btn btn-secondary btn-sm" data-ib-reset>${esc(T('Importer un autre lot', 'Import another batch'))}</button>`
         + `</div></div>`;
+      mountEl.querySelector('[data-ib-retry-sync]')?.addEventListener('click', retrySyncNow);
       mountEl.querySelector('[data-ib-retry-draft]')?.addEventListener('click', retryCampaignDraftOnly);
       mountEl.querySelector('[data-ib-done-close]')?.addEventListener('click', () => session.onCloseDialog());
       mountEl.querySelector('[data-ib-reset]')?.addEventListener('click', () => {
@@ -405,18 +481,18 @@
 
       const kpiHtml = sum
         ? `<div class="ib-kpis">`
-          + `<div class="ib-kpi"><strong>${fmt(sum.files_count)}</strong><span>${esc(T('Fichiers', 'Files'))}</span></div>`
-          + `<div class="ib-kpi"><strong>${fmt(sum.total_rows)}</strong><span>${esc(T('Lignes lues', 'Rows read'))}</span></div>`
-          + `<div class="ib-kpi warn"><strong>${fmt(sum.redundant_files_count)}</strong><span>${esc(T('Fichiers redondants', 'Redundant files'))}</span></div>`
-          + `<div class="ib-kpi warn"><strong>${fmt(sum.duplicate_occurrences)}</strong><span>${esc(T('Doublons internes', 'Internal duplicates'))}</span></div>`
-          + `<div class="ib-kpi ok"><strong>${fmt(sum.distinct_contacts)}</strong><span>${esc(T('Contacts distincts', 'Distinct contacts'))}</span></div>`
-          + `<div class="ib-kpi ok"><strong>${fmt(sum.distinct_emails)}</strong><span>${esc(T('E-mails distincts', 'Distinct emails'))}</span></div>`
-          + `<div class="ib-kpi"><strong>${fmt(sum.switchboards_preserved)}</strong><span>${esc(T('Standards conservés', 'Switchboards kept'))}</span></div>`
-          + `<div class="ib-kpi ok"><strong>${fmt(sum.new_count)}</strong><span>${esc(T('Nouveaux (ce PC)', 'New (this PC)'))}</span></div>`
-          + `<div class="ib-kpi"><strong>${fmt(sum.to_enrich_count)}</strong><span>${esc(T('À enrichir', 'To enrich'))}</span></div>`
-          + `<div class="ib-kpi"><strong>${fmt(sum.unchanged_count)}</strong><span>${esc(T('Inchangés', 'Unchanged'))}</span></div>`
-          + `<div class="ib-kpi warn"><strong>${fmt(sum.conflicts_count + sum.local_conflict_count)}</strong><span>${esc(T('Conflits', 'Conflicts'))}</span></div>`
-          + `<div class="ib-kpi warn"><strong>${fmt(sum.campaign_excluded_count)}</strong><span>${esc(T('Exclus de campagne', 'Campaign excluded'))}</span></div>`
+          + `<div class="ib-kpi" title="${esc(T('Nombre total de fichiers sélectionnés dans ce lot.', 'Total number of selected files in this batch.'))}"><strong>${fmt(sum.files_count)}</strong><span>${esc(T('Fichiers', 'Files'))}</span></div>`
+          + `<div class="ib-kpi" title="${esc(T('Nombre total de lignes lues avant dédoublonnage.', 'Total rows read before deduplication.'))}"><strong>${fmt(sum.total_rows)}</strong><span>${esc(T('Lignes analysées', 'Rows analyzed'))}</span></div>`
+          + `<div class="ib-kpi warn" title="${esc(T('Occurrences en double détectées dans et entre les fichiers.', 'Duplicate occurrences detected within and across files.'))}"><strong>${fmt(sum.duplicate_occurrences)}</strong><span>${esc(T('Doublons détectés', 'Duplicates found'))}</span></div>`
+          + `<div class="ib-kpi warn" title="${esc(T('Lignes rejetées (format invalide, adresse jetable ou incohérente).', 'Rejected rows (invalid format, disposable or incoherent data).'))}"><strong>${fmt(sum.rejected_rows_count)}</strong><span>${esc(T('Fiches invalides', 'Invalid rows'))}</span></div>`
+          + `<div class="ib-kpi ok" title="${esc(T('Fiches uniques après regroupement intelligent.', 'Unique records after smart deduplication.'))}"><strong>${fmt(sum.distinct_contacts)}</strong><span>${esc(T('Contacts distincts', 'Distinct contacts'))}</span></div>`
+          + `<div class="ib-kpi ok" title="${esc(T('Adresses e-mail individuelles uniques.', 'Unique individual email addresses.'))}"><strong>${fmt(sum.distinct_emails)}</strong><span>${esc(T('E-mails distincts', 'Distinct emails'))}</span></div>`
+          + `<div class="ib-kpi" title="${esc(T('Numéros de standard conservés.', 'Company switchboard numbers kept.'))}"><strong>${fmt(sum.switchboards_preserved)}</strong><span>${esc(T('Standards conservés', 'Switchboards kept'))}</span></div>`
+          + `<div class="ib-kpi ok" title="${esc(T('Fiches inexistantes dans Mes contacts.', 'Records not yet in My contacts.'))}"><strong>${fmt(sum.new_count)}</strong><span>${esc(T('Nouveaux contacts', 'New contacts'))}</span></div>`
+          + `<div class="ib-kpi" title="${esc(T('Fiches locales déjà connues à compléter.', 'Existing local records with new fields to fill.'))}"><strong>${fmt(sum.to_enrich_count)}</strong><span>${esc(T('À enrichir', 'To enrich'))}</span></div>`
+          + `<div class="ib-kpi" title="${esc(T('Fiches déjà identiques sur ce PC.', 'Records already identical on this PC.'))}"><strong>${fmt(sum.unchanged_count)}</strong><span>${esc(T('Inchangés', 'Unchanged'))}</span></div>`
+          + `<div class="ib-kpi ok" title="${esc(T('Fiches prêtes pour une campagne (aucun e-mail envoyé automatiquement).', 'Records eligible for a campaign (no email sent automatically).'))}"><strong>${fmt(sum.campaign_admissible_count)}</strong><span>${esc(T('Contacts admissibles', 'Eligible contacts'))}</span></div>`
+          + `<div class="ib-kpi warn" title="${esc(T('Conflits d’identité ou de téléphone soumis à votre choix.', 'Identity or phone conflicts needing review.'))}"><strong>${fmt(sum.conflicts_count + sum.local_conflict_count)}</strong><span>${esc(T('Conflits', 'Conflicts'))}</span></div>`
           + `</div>`
         : '';
 
@@ -434,7 +510,11 @@
           + `<div class="ib-card"><strong>${esc(T('Comparaison locale (ce PC)', 'Local comparison (this PC)'))}</strong>`
           + `<div class="muted">${esc(T(`Nouveaux : ${fmt(sum.new_count)} · À enrichir : ${fmt(sum.to_enrich_count)} · Inchangés : ${fmt(sum.unchanged_count)} · Conflits : ${fmt(sum.local_conflict_count)}`, `New: ${fmt(sum.new_count)} · Enrich: ${fmt(sum.to_enrich_count)} · Unchanged: ${fmt(sum.unchanged_count)} · Conflicts: ${fmt(sum.local_conflict_count)}`))}</div></div>`
           + `<div class="ib-card"><strong>${esc(T('Comparaison Lodége', 'Lodége comparison'))}</strong>`
-          + `<div class="muted">${esc(srv?.label || T('Comparaison Lodége indisponible', 'Lodége comparison unavailable'))}</div>`
+          + `<div class="muted">${esc(
+              srv?.status === 'not_requested' || srv?.label === 'Comparaison Lodége indisponible'
+                ? T('Comparaison Lodége indisponible', 'Lodége comparison unavailable')
+                : (srv?.label || T('Comparaison Lodége indisponible', 'Lodége comparison unavailable'))
+            )}</div>`
           + (srv?.available && srv?.preview ? (() => {
               const p = srv.preview;
               const unknown = Number(p.unmatched_without_id || 0);
@@ -486,11 +566,14 @@
           + `<div class="ib-field"><label for="ib-camp-name">${esc(T('Nom du brouillon (si vous préparez une campagne)', 'Draft name (if preparing a campaign)'))}</label>`
           + `<input id="ib-camp-name" data-ib-camp-name class="form-input" maxlength="120" value="${esc(session.draftName)}" placeholder="${esc(T(`Lot importé (${sum.valid_files_count} fichiers)`, `Imported batch (${sum.valid_files_count} files)`))}"></div>`
           + (termsAccepted()
-            ? `<div data-ib-sharing>${esc(T(`Partage automatique dans la base Lodége · ${contribution}. Aucun e-mail ne sera envoyé.`, `Automatic sharing in Lodége · ${contribution}. No email will be sent.`))}</div>`
+            ? `<div class="ib-notice" data-ib-sharing>${esc(T(
+                `Synchronisation automatique avec la base commune Lodége · ${contribution}. Les fichiers originaux, notes et téléphones restent sur ce PC. Aucun e-mail ne sera envoyé.`,
+                `Automatic sync with the Lodége database · ${contribution}. Original files, notes and phone numbers stay on this PC. No email will be sent.`
+              ))}</div>`
             : `<label class="ib-chk"><input type="checkbox" data-ib-confirm-chk ${session.confirmChecked ? 'checked' : ''} ${session.busy ? 'disabled' : ''}> `
           + `<span>${esc(session.destination === 'community' && a.community_count
-              ? T(`Je confirme l’import de ${contactCount} et le partage de ${contribution} dans la base commune Lodége. Aucun e-mail ne sera envoyé.`,
-                  `I confirm importing ${contactCount} and contributing ${contribution} to the Lodége database. No email will be sent.`)
+              ? T(`Je confirme l’import de ${contactCount} et la synchronisation automatique de ${contribution} dans la base commune Lodége (les fichiers originaux, notes et téléphones restent privés). Aucun e-mail ne sera envoyé.`,
+                  `I confirm importing ${contactCount} and automatically syncing ${contribution} to the Lodége database (original files, notes and phone numbers stay private). No email will be sent.`)
               : T(`Je confirme l’import de ${contactCount}. Aucun e-mail ne sera envoyé.`,
                   `I confirm importing ${contactCount}. No email will be sent.`)
                 + (session.destination === 'community' ? T(' Aucune fiche admissible au partage.', ' No records are eligible for sharing.') : ''))}</span></label>`)
@@ -598,5 +681,10 @@
     mountEl.replaceChildren();
   }
 
-  window.sellbirdImportBatch = {mount, clear};
+  function rerender(mountEl) {
+    const sess = mountEl ? activeSessions.get(mountEl) : null;
+    if (sess && !mountEl.hidden) sess.render();
+  }
+
+  window.sellbirdImportBatch = {mount, clear, rerender};
 })();

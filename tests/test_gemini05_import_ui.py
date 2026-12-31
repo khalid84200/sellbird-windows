@@ -95,10 +95,10 @@ def test_import_choice_offline_keeps_private_base_accessible_and_focus_returns(b
     page.keyboard.press("Escape")
     expect(page.locator("#import-choice")).to_be_hidden()
     expect(trigger).to_be_focused()
-    page.locator("#sc-open-import-btn").click()
-    expect(page.locator("#import-choice")).to_be_visible()
-    expect(page.locator("#dir-uploader")).to_be_hidden()
-    expect(page.locator("#import-team")).to_be_disabled()
+    with page.expect_file_chooser() as chooser_info:
+        page.locator("#sc-open-import-btn").click()
+    assert chooser_info.value.is_multiple()
+    expect(page.locator("#import-choice")).to_be_hidden()
     assert not errors and not blocked
     page.close()
 

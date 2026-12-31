@@ -120,6 +120,7 @@
   <div class="page-actions" id="prospection-head-actions">
     <button type="button" class="btn btn-primary btn-sm" id="sc-connect-lodege-btn" data-no-i18n hidden>Se connecter</button>
     <span id="shared-actions" class="page-actions">
+      <span id="ib-global-sync-badge" class="ib-sync-pill" hidden role="status" aria-live="polite"></span>
       <button type="button" class="btn btn-secondary btn-sm" id="sc-open-lists-btn" disabled data-en="Team lists">Listes de mon équipe</button>
       <button type="button" class="btn btn-secondary btn-sm" id="sc-open-activity-btn" disabled data-en="Team activity">Activité de mon équipe</button>
       <button type="button" class="btn btn-secondary btn-sm" id="sc-manual-btn" data-en="+ Manual entry">+ Saisie manuelle</button>
@@ -683,14 +684,11 @@
           <li data-step="4"><span data-en="4. Summary">4. Bilan</span></li>
         </ol>
         <div id="dir-import-file-step">
-          <label class="dir-line"><input type="checkbox" id="dir-batch-single">
-            <span data-en="Analyze a single CSV for duplicates and compare with Lodége">Analyser les doublons et comparer avec Lodége même pour un seul CSV</span>
-          </label>
           <div class="ib-dropzone-slim" id="dir-dropzone">
-            <input type="file" id="dir-file" multiple accept=".csv,.xlsx,.txt,.tsv,text/csv,text/plain" aria-label="Choisir un ou plusieurs fichiers" data-en-aria-label="Choose one or more files">
+            <input type="file" id="dir-file" multiple accept=".csv,.xlsx,.txt,.tsv,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" aria-label="Choisir un ou plusieurs fichiers" data-en-aria-label="Choose one or more files">
             <span class="dir-hint" data-en="Drop one or more Excel (.xlsx), CSV, TXT or TSV files here.">Déposez ici un ou plusieurs fichiers Excel (.xlsx), CSV, TXT ou TSV.</span>
           </div>
-          <p class="dir-hint" data-en="Single CSV up to 8 MB (20,000 rows max) or multi-file batch up to 25 files (30 MB total). Matching uses email or LinkedIn. Conflicts are held for review.">CSV unitaire jusqu’à 8 Mo (20 000 lignes max) ou lot de 25 fichiers (30 Mo max). Le rapprochement utilise l’e-mail ou LinkedIn. Les conflits sont soumis à arbitrage.</p>
+          <p class="dir-hint" data-en="CSV, Excel (.xlsx), TXT or TSV up to 25 files (30 MB total). Matching uses email or LinkedIn. Conflicts are held for review.">CSV, Excel (.xlsx), TXT ou TSV jusqu’à 25 fichiers (30 Mo max). Le rapprochement utilise l’e-mail ou LinkedIn. Les conflits sont soumis à arbitrage.</p>
           <button type="button" class="dir-link" id="dir-template" data-en="Download blank CSV template">Télécharger un modèle CSV vierge</button>
         </div>
         <div id="dir-batch-panel" hidden></div>
@@ -1430,7 +1428,7 @@
     <h2 id="import-choice-title" data-en="Import options">Options d’import</h2>
     <button type="button" class="dir-link" id="import-cancel" data-en="Cancel">Annuler</button>
   </div>
-  <p data-en="Sign in to import. Eligible business records are shared automatically, including in discovery searches.">La connexion est nécessaire pour importer. Les fiches professionnelles admissibles alimentent automatiquement la base commune Lodége, y compris pour les recherches en mode découverte.</p>
+  <p data-en="Direct file import works without an account. Eligible business records automatically feed the shared Lodége database (online or once reconnected). Team lists and saved templates require sign-in.">L’import direct de fichiers fonctionne sans compte. Les fiches professionnelles admissibles alimentent automatiquement la base commune Lodége (en ligne ou dès la reconnexion). Les listes d’équipe et modèles enregistrés demandent une connexion.</p>
   <button type="button" id="import-team" aria-describedby="import-team-hint" disabled>Base partagée</button>
   <p id="import-team-hint" role="status"></p>
   <p class="dir-hint" data-en="Server policy: only eligible business fields are shared. Notes, history, exchanges, team lists and opt-outs always stay private.">Politique serveur : seuls les champs professionnels admissibles sont partagés. Notes, historique, échanges, listes et oppositions restent toujours privés.</p>

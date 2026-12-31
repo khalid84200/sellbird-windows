@@ -6603,20 +6603,20 @@
     };
   }
   function openImportWizard() {
-    if (state.status && !communityContext().teamId) return openImportOptions();
     const picker = $('import-picker');
-    picker.accept = $('dir-file').accept;
+    picker.accept = '.csv,.xlsx,.txt,.tsv,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
     picker.value = '';
     picker.click();
   }
   function communityContext() {
     const s = activeSession();
-    if (!state.status?.authenticated || !s.active_team_id || !s.user_id) return {};
-    return {teamId: s.active_team_id, userId: s.user_id, epoch: state.contextEpoch};
+    if (!state.status?.authenticated || !s.active_team_id || !s.user_id) {
+      return {teamId: '', userId: '', epoch: state.contextEpoch || 0, mode: 'visitor'};
+    }
+    return {teamId: s.active_team_id, userId: s.user_id, epoch: state.contextEpoch, mode: 'member'};
   }
   function startFileImport(files) {
     if (!files?.length) return;
-    if (!communityContext().teamId) return openImportOptions();
     chooseScope(false);
     if (!$('directory').classList.contains('active')) showTab('directory');
     localDirectory.openImport(files, communityContext);
@@ -8699,8 +8699,13 @@
     });
     $('import-picker').onchange = async event => {
       const picker = event.currentTarget;
-      if (picker.files.length && !state.status) await refreshStatusAndOverview();
-      if (picker.files.length) startFileImport(picker.files);
+      const files = picker.files;
+      if (files && files.length) {
+        if (!state.status) {
+          try { await refreshStatusAndOverview(); } catch (_) { /* offline import stays available */ }
+        }
+        startFileImport(files);
+      }
       picker.value = '';
     };
     document.querySelectorAll('[data-import-options]').forEach(btn => {
@@ -9344,8 +9349,38 @@
     window.addEventListener('hashchange', () => {
       if (location.hash && location.hash !== '#directory') stopCollectionPoll();
     });
-    if (document.querySelector('#directory.active')) refreshStatusAndOverview();
-    else refreshAdminConfig();
+    async function refreshSyncBadge(tryFlush = false) {
+      const badge = $('ib-global-sync-badge');
+      try {
+        if (tryFlush) {
+          await req('/api/imports/sync/flush', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({force_due: false})});
+        }
+        const info = await req('/api/imports/sync/status');
+        if (!badge) return;
+        const p = Number(info?.summary?.pending_rows || 0);
+        const err = Number(info?.summary?.needs_correction_rows || 0);
+        if (p > 0) {
+          badge.hidden = false;
+          badge.className = 'ib-sync-pill warn';
+          badge.textContent = T(`Synchronisation en attente (${p})`, `Sync pending (${p})`);
+        } else if (err > 0) {
+          badge.hidden = false;
+          badge.className = 'ib-sync-pill bad';
+          badge.textContent = T(`À corriger (${err})`, `Needs review (${err})`);
+        } else {
+          badge.hidden = true;
+          badge.textContent = '';
+        }
+      } catch (_) { /* silently skip when offline or locked */ }
+    }
+    window.addEventListener('online', () => { refreshSyncBadge(true); });
+    if (document.querySelector('#directory.active')) {
+      refreshStatusAndOverview();
+      refreshSyncBadge(false);
+    } else {
+      refreshAdminConfig();
+    }
+    window.sellbirdRefreshSyncBadge = refreshSyncBadge;
   }
 
   if (document.readyState === 'loading') {

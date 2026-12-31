@@ -1632,34 +1632,39 @@ const localDirectory = (() => {
       el('confirm').disabled = true;
     }
   }
+  const defaultVisitorContext = () => ({teamId: '', userId: '', epoch: 0, mode: 'visitor'});
+  const communityDestText = () => T(
+    'Mes contacts et base commune Lodége. Les fiches professionnelles admissibles sont automatiquement synchronisées (immédiatement ou dès la reconnexion). Les fichiers originaux, notes et numéros de téléphone restent strictement privés sur ce PC.',
+    'My contacts and the Lodége database. Eligible business contacts are automatically synced (immediately or once back online). Original files, notes and phone numbers always stay private on this PC.'
+  );
+  let uploaderIsCommunity = false;
   async function openImport(files, communityContext = null) {
     resetImportWizard();
-    el('folder-tools').hidden = !!files?.length;
-    el('import-dest').textContent = communityContext
-      ? T('Mes contacts et base commune Lodége. À la confirmation, les fiches professionnelles admissibles seront consultables par les autres utilisateurs, y compris en mode découverte. Les notes et numéros de téléphone restent privés.',
-          'My contacts and the Lodége database. On confirmation, eligible business contacts will be searchable by other users, including visitors. Notes and phone numbers stay private.')
-      : files?.length
-      ? T('Vous importez sur ce PC uniquement. Pour alimenter la base commune, connectez-vous à Lodége avec un espace actif avant de choisir vos fichiers.',
-          'This import stays on this PC. To contribute, sign in to Lodége with an active workspace before choosing your files.')
-      : T('Base privée · Les fiches restent dans Mes contacts sur ce PC.', 'Private database · Records stay in My contacts on this PC.');
-    el('copy').disabled = true;
-    el('copy').textContent = T('Copier le chemin', 'Copy path');
-    el('folder').textContent = T('Lecture du chemin…', 'Loading folder…');
-    el('uploader').showModal();
-    el('uploader').scrollTop = 0;
-    if (communityContext) {
-      openPrivateBatch(files, communityContext);
+    if (!files && !communityContext) {
+      // Legacy no-arg entry preserved solely for direct JS/regression harness compatibility;
+      // all user-facing import buttons call sellbirdProspection.openImportWizard() -> openImport(files, communityContext).
+      uploaderIsCommunity = false;
+      el('folder-tools').hidden = false;
+      el('import-dest').textContent = T('Base privée · Les fiches restent dans Mes contacts sur ce PC.', 'Private database · Records stay in My contacts on this PC.');
+      el('copy').disabled = true;
+      el('copy').textContent = T('Copier le chemin', 'Copy path');
+      el('folder').textContent = T('Lecture du chemin…', 'Loading folder…');
+      el('uploader').showModal();
+      el('uploader').scrollTop = 0;
+      try {
+        const {inbox} = await request('metadata');
+        el('folder').textContent = inbox;
+        el('copy').disabled = !inbox;
+      } catch (e) { el('folder').textContent = e.message; }
       return;
     }
-    if (files?.length) {
-      el('file').files = files;
-      el('file').dispatchEvent(new Event('change'));
-    }
-    try {
-      const {inbox} = await request('metadata');
-      el('folder').textContent = inbox;
-      el('copy').disabled = !inbox;
-    } catch (e) { el('folder').textContent = e.message; }
+    const ctxFn = typeof communityContext === 'function' ? communityContext : defaultVisitorContext;
+    uploaderIsCommunity = true;
+    el('folder-tools').hidden = true;
+    el('import-dest').textContent = communityDestText();
+    el('uploader').showModal();
+    el('uploader').scrollTop = 0;
+    openPrivateBatch(files, ctxFn);
   }
   el('uploader').oncancel = event => { if (importing) event.preventDefault(); };
   new MutationObserver(() => {
@@ -1668,17 +1673,19 @@ const localDirectory = (() => {
   function openPrivateBatch(fileList, communityContext = null) {
     const bp = el('batch-panel');
     if (!bp || !window.sellbirdImportBatch) return false;
+    const ctxFn = typeof communityContext === 'function' ? communityContext : defaultVisitorContext;
     if (el('import-steps')) el('import-steps').hidden = true;
     if (el('import-file-step')) el('import-file-step').hidden = true;
     if (el('mapping-panel')) el('mapping-panel').hidden = true;
     if (el('preview-actions')) el('preview-actions').hidden = true;
     if (el('preview')) el('preview').hidden = true;
     if (el('import-done')) el('import-done').hidden = true;
+    if (el('folder-tools')) el('folder-tools').hidden = true;
     window.sellbirdImportBatch.mount(bp, fileList, {
-      destination: communityContext ? 'community' : 'private',
-      getContext: communityContext,
-      onExit: () => communityContext ? el('uploader').close() : resetImportWizard(),
-      onCommitted: () => { invalidate(); },
+      destination: 'community',
+      getContext: ctxFn,
+      onExit: () => el('uploader').close(),
+      onCommitted: () => { invalidate(); window.sellbirdRefreshSyncBadge?.(false); },
       onCloseDialog: () => { el('uploader')?.close(); },
     });
     return true;
@@ -1933,6 +1940,14 @@ const localDirectory = (() => {
         : T('Choisissez vos critères, puis lancez la recherche. Aucune fiche n’est préchargée.', 'Pick your criteria, then start the search. No records are preloaded.');
     }
     if (el('uploader').open) {
+      if (el('import-dest')) {
+        el('import-dest').textContent = uploaderIsCommunity
+          ? communityDestText()
+          : T('Base privée · Les fiches restent dans Mes contacts sur ce PC.', 'Private database · Records stay in My contacts on this PC.');
+      }
+      if (el('batch-panel') && !el('batch-panel').hidden) {
+        window.sellbirdImportBatch?.rerender?.(el('batch-panel'));
+      }
       if (inspectData) renderMappingList();
       if (previewReport) renderImportPreview(previewReport);
       else if (previewError) {

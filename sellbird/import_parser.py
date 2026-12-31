@@ -26,8 +26,70 @@ from typing import Any
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB raw upload cap
 MAX_XLSX_UNCOMPRESSED_BYTES = 32 * 1024 * 1024  # 32 MB zip-bomb decompression cap
+MAX_XLSX_SHEETS = 30
+MAX_XLSX_ENTRIES = 250
+MAX_XLSX_COMPRESSION_RATIO = 100
+MAX_XLSX_TOTAL_CELLS = 300_000
+MAX_CELL_CHARS = 4000
 MAX_PARSED_ROWS = 5000
 MAX_COLUMNS = 120
+
+_DANGEROUS_BINARY_MAGICS: tuple[tuple[bytes, str], ...] = (
+    (b"MZ", "Exécutable Windows détecté"),
+    (b"\x7fELF", "Exécutable Linux détecté"),
+    (b"\xfe\xed\xfa\xce", "Binaire exécutable détecté"),
+    (b"\xfe\xed\xfa\xcf", "Binaire exécutable détecté"),
+    (b"\xcf\xfa\xed\xfe", "Binaire exécutable détecté"),
+    (b"%PDF-", "Fichier PDF détecté"),
+    (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", "Ancien format binaire Office (.xls/.doc) non pris en charge — enregistrez en .xlsx"),
+    (b"Rar!\x1a\x07", "Archive RAR non prise en charge"),
+    (b"7z\xbc\xaf\x27\x1c", "Archive 7z non prise en charge"),
+    (b"\x1f\x8b", "Archive compressée GZIP non prise en charge"),
+    (b"\x89PNG\r\n\x1a\n", "Image PNG détectée"),
+    (b"\xff\xd8\xff", "Image JPEG détectée"),
+    (b"GIF87a", "Image GIF détectée"),
+    (b"GIF89a", "Image GIF détectée"),
+)
+_XLSX_FORBIDDEN_PART_MARKERS = (
+    "vbaproject.bin",
+    "macrosheets/",
+    "dialogsheets/",
+    "activex/",
+    "embeddings/",
+    "externallinks/",
+)
+_XML_DANGEROUS_RE = re.compile(rb"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+_TEXT_MARKUP_START_RE = re.compile(r"^\s*(?:<!doctype|<html|<script|<svg|<\?xml)\b", re.IGNORECASE)
+
+
+def _sniff_and_reject_dangerous_bytes(file_name: str, raw_bytes: bytes) -> None:
+    """Reject disguised executables, archives, media, HTML/XML scripts, and binary blobs before parsing."""
+    if not raw_bytes:
+        raise ValueError("Le fichier est vide.")
+    lower = (file_name or "").strip().lower()
+    head = raw_bytes[:16]
+    for magic, reason in _DANGEROUS_BINARY_MAGICS:
+        if head.startswith(magic):
+            raise ValueError(f"Fichier refusé ({reason}). Utilisez un fichier CSV, XLSX, TSV ou TXT authentique.")
+    if head.startswith(b"RIFF") and raw_bytes[8:12] == b"WEBP":
+        raise ValueError("Fichier refusé (image WEBP détectée). Utilisez un fichier CSV, XLSX, TSV ou TXT authentique.")
+
+    if lower.endswith(".xlsx"):
+        if not (head.startswith(b"PK\x03\x04") or head.startswith(b"PK\x05\x06")):
+            raise ValueError("Fichier XLSX invalide ou corrompu (signature Excel absente / extension trompeuse).")
+        return
+
+    if head.startswith(b"PK\x03\x04") or head.startswith(b"PK\x05\x06"):
+        raise ValueError("Fichier texte refusé : il s’agit d’une archive ZIP/Excel déguisée. Renommez-la en .xlsx si c’est un classeur Excel.")
+    if b"\x00" in raw_bytes[:65536]:
+        raise ValueError("Fichier texte refusé : contenu binaire détecté.")
+    sample_b = raw_bytes[:65536]
+    ctrl_count = sum(1 for b in sample_b if (b < 32 and b not in (9, 10, 13)))
+    if sample_b and (ctrl_count / len(sample_b)) > 0.01:
+        raise ValueError("Fichier texte refusé : trop de caractères de contrôle non imprimables.")
+    probe = raw_bytes[:2048].lstrip(b"\xef\xbb\xbf").decode("latin-1", errors="ignore")
+    if _TEXT_MARKUP_START_RE.match(probe):
+        raise ValueError("Fichier texte refusé : contenu HTML/XML ou script détecté.")
 
 _PHONE_PLUS_RE = re.compile(r"^\+\d[\d\s().\-/]{5,}$")
 _FORMULA_PREFIXES = ("=", "@", "\t", "\r")
@@ -432,7 +494,7 @@ def _parse_delimited_grid(raw_bytes: bytes, *, delimiter: str | None = None) -> 
     for row in reader:
         if len(grid) >= MAX_PARSED_ROWS + 20:
             raise ValueError("Fichier trop long. Divisez-le en lots de 5 000 lignes maximum.")
-        grid.append([cell for cell in row[:MAX_COLUMNS]])
+        grid.append([cell[:MAX_CELL_CHARS] for cell in row[:MAX_COLUMNS]])
     return grid, chosen
 
 
@@ -454,11 +516,27 @@ def _read_zip_member_capped(zf: zipfile.ZipFile, name: str, budget: list[int]) -
     info = zf.getinfo(name)
     if info.file_size > MAX_XLSX_UNCOMPRESSED_BYTES or budget[0] + info.file_size > MAX_XLSX_UNCOMPRESSED_BYTES:
         raise ValueError("Le fichier Excel dépasse la limite de taille décompressée autorisée (32 Mo).")
-    data = zf.read(name)
-    budget[0] += len(data)
-    if budget[0] > MAX_XLSX_UNCOMPRESSED_BYTES:
-        raise ValueError("Le fichier Excel dépasse la limite de taille décompressée autorisée (32 Mo).")
-    return data
+    if info.file_size > 1_000_000 and info.compress_size > 0 and (info.file_size / info.compress_size) > MAX_XLSX_COMPRESSION_RATIO:
+        raise ValueError("Fichier XLSX refusé : taux de compression anormalement élevé (protection anti-bombe ZIP).")
+    chunks: list[bytes] = []
+    read_total = 0
+    with zf.open(name, "r") as stream:
+        while True:
+            chunk = stream.read(65536)
+            if not chunk:
+                break
+            read_total += len(chunk)
+            budget[0] += len(chunk)
+            if read_total > MAX_XLSX_UNCOMPRESSED_BYTES or budget[0] > MAX_XLSX_UNCOMPRESSED_BYTES:
+                raise ValueError("Le fichier Excel dépasse la limite de taille décompressée autorisée (32 Mo).")
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _safe_parse_xml(xml_bytes: bytes) -> ET.Element:
+    if _XML_DANGEROUS_RE.search(xml_bytes):
+        raise ValueError("Fichier XLSX refusé : déclaration XML dangereuse (DOCTYPE/ENTITY).")
+    return ET.fromstring(xml_bytes)
 
 
 def _parse_xlsx_sheets(raw_bytes: bytes, *, sheet_name: str | None = None) -> tuple[list[str], str, list[list[str]]]:
@@ -470,9 +548,20 @@ def _parse_xlsx_sheets(raw_bytes: bytes, *, sheet_name: str | None = None) -> tu
         raise ValueError("Fichier XLSX invalide ou corrompu.") from exc
 
     with zf:
+        infos = zf.infolist()
+        if len(infos) > MAX_XLSX_ENTRIES:
+            raise ValueError("Fichier XLSX refusé : trop d’entrées internes dans le classeur.")
         budget = [0]
-        # Verify total declared uncompressed size upfront
-        total_declared = sum(i.file_size for i in zf.infolist())
+        total_declared = 0
+        for info in infos:
+            entry_lower = info.filename.lower().replace("\\", "/")
+            if any(marker in entry_lower for marker in _XLSX_FORBIDDEN_PART_MARKERS) or (
+                entry_lower.startswith("xl/") and entry_lower.endswith(".bin")
+            ):
+                raise ValueError("Fichier XLSX refusé : macros, objets intégrés ou liaisons externes détectés.")
+            if info.file_size > 1_000_000 and info.compress_size > 0 and (info.file_size / info.compress_size) > MAX_XLSX_COMPRESSION_RATIO:
+                raise ValueError("Fichier XLSX refusé : taux de compression anormalement élevé (protection anti-bombe ZIP).")
+            total_declared += max(0, info.file_size)
         if total_declared > MAX_XLSX_UNCOMPRESSED_BYTES:
             raise ValueError("Fichier XLSX refusé : taille décompressée excessive (protection anti-bombe ZIP).")
 
@@ -481,15 +570,18 @@ def _parse_xlsx_sheets(raw_bytes: bytes, *, sheet_name: str | None = None) -> tu
             raise ValueError("Structure XLSX incomplète (xl/workbook.xml absent).")
 
         # Read workbook sheet list + relationship targets
-        wb_root = ET.fromstring(_read_zip_member_capped(zf, "xl/workbook.xml", budget))
+        wb_root = _safe_parse_xml(_read_zip_member_capped(zf, "xl/workbook.xml", budget))
         rels_map: dict[str, str] = {}
         if "xl/_rels/workbook.xml.rels" in names_set:
-            rels_root = ET.fromstring(_read_zip_member_capped(zf, "xl/_rels/workbook.xml.rels", budget))
+            rels_root = _safe_parse_xml(_read_zip_member_capped(zf, "xl/_rels/workbook.xml.rels", budget))
             for rel in rels_root:
                 if _strip_ns(rel.tag) == "Relationship":
+                    # Never follow external relationships
+                    if str(rel.attrib.get("TargetMode") or "").strip().lower() == "external":
+                        continue
                     rid = rel.attrib.get("Id", "")
                     target = rel.attrib.get("Target", "").lstrip("/")
-                    if rid and target:
+                    if rid and target and ".." not in target:
                         if not target.startswith("xl/"):
                             target = "xl/" + target
                         rels_map[rid] = target
@@ -506,6 +598,8 @@ def _parse_xlsx_sheets(raw_bytes: bytes, *, sheet_name: str | None = None) -> tu
                 target = rels_map.get(rid) or f"xl/worksheets/sheet{len(sheets) + 1}.xml"
                 if target in names_set:
                     sheets.append((sname, target))
+                    if len(sheets) > MAX_XLSX_SHEETS:
+                        raise ValueError(f"Fichier XLSX refusé : trop de feuilles (maximum {MAX_XLSX_SHEETS}).")
 
         if not sheets:
             raise ValueError("Aucune feuille exploitable trouvée dans le classeur Excel.")
@@ -521,15 +615,16 @@ def _parse_xlsx_sheets(raw_bytes: bytes, *, sheet_name: str | None = None) -> tu
         # Read sharedStrings if present
         shared_strings: list[str] = []
         if "xl/sharedStrings.xml" in names_set:
-            ss_root = ET.fromstring(_read_zip_member_capped(zf, "xl/sharedStrings.xml", budget))
+            ss_root = _safe_parse_xml(_read_zip_member_capped(zf, "xl/sharedStrings.xml", budget))
             for si in ss_root:
                 if _strip_ns(si.tag) == "si":
                     parts = [t.text or "" for t in si.iter() if _strip_ns(t.tag) == "t"]
-                    shared_strings.append("".join(parts))
+                    shared_strings.append("".join(parts)[:MAX_CELL_CHARS])
 
-        # Parse chosen worksheet
-        ws_root = ET.fromstring(_read_zip_member_capped(zf, chosen_target, budget))
+        # Parse chosen worksheet (never evaluate <f> formula elements)
+        ws_root = _safe_parse_xml(_read_zip_member_capped(zf, chosen_target, budget))
         grid: list[list[str]] = []
+        cells_seen = 0
         for row_el in ws_root.iter():
             if _strip_ns(row_el.tag) != "row":
                 continue
@@ -546,6 +641,9 @@ def _parse_xlsx_sheets(raw_bytes: bytes, *, sheet_name: str | None = None) -> tu
             for c_el in row_el:
                 if _strip_ns(c_el.tag) != "c":
                     continue
+                cells_seen += 1
+                if cells_seen > MAX_XLSX_TOTAL_CELLS:
+                    raise ValueError("Feuille Excel refusée : nombre excessif de cellules.")
                 ref = c_el.attrib.get("r", "")
                 m = _CELL_REF_RE.match(ref)
                 col_idx = _col_letters_to_index(m.group(1)) if m else (max_col + 1)
@@ -571,7 +669,7 @@ def _parse_xlsx_sheets(raw_bytes: bytes, *, sheet_name: str | None = None) -> tu
                     v_el = next((x for x in c_el if _strip_ns(x.tag) == "v"), None)
                     if v_el is not None and v_el.text is not None:
                         val = v_el.text
-                row_cells[col_idx] = val
+                row_cells[col_idx] = val[:MAX_CELL_CHARS]
             if max_col >= 0:
                 grid.append([row_cells.get(i, "") for i in range(max_col + 1)])
             else:
@@ -625,14 +723,17 @@ def parse_import_file(
     lower = (file_name or "").strip().lower()
     if lower.endswith(".xlsx"):
         fmt = "xlsx"
+        _sniff_and_reject_dangerous_bytes(file_name, raw_bytes)
         sheets, selected_sheet, grid = _parse_xlsx_sheets(raw_bytes, sheet_name=sheet_name)
         used_delimiter = None
     elif lower.endswith(".txt") or lower.endswith(".tsv"):
         fmt = "txt"
+        _sniff_and_reject_dangerous_bytes(file_name, raw_bytes)
         sheets, selected_sheet = [], None
         grid, used_delimiter = _parse_delimited_grid(raw_bytes, delimiter=delimiter)
     elif lower.endswith(".csv"):
         fmt = "csv"
+        _sniff_and_reject_dangerous_bytes(file_name, raw_bytes)
         sheets, selected_sheet = [], None
         grid, used_delimiter = _parse_delimited_grid(raw_bytes, delimiter=delimiter)
     else:

@@ -51,7 +51,38 @@ MAX_BATCH_FILES = 25
 MAX_BATCH_TOTAL_BYTES = 30 * 1024 * 1024  # 30 MB combined raw upload cap
 MAX_BATCH_TOTAL_ROWS = 20_000
 
-EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
+EMAIL_RE = re.compile(
+    r"^(?!\.)(?!.*\.\.)[A-Za-z0-9._%+\-]+(?<!\.)@(?:[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,24}$"
+)
+_ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_FREEMAIL_DOMAINS = frozenset(
+    {
+        "gmail.com", "googlemail.com", "hotmail.com", "hotmail.fr", "live.com", "live.fr",
+        "icloud.com", "me.com", "outlook.com", "outlook.fr", "yahoo.com", "yahoo.fr",
+        "proton.me", "protonmail.com", "orange.fr", "wanadoo.fr", "free.fr", "sfr.fr",
+        "laposte.net", "gmx.com", "gmx.fr", "aol.com",
+    }
+)
+_DISPOSABLE_EMAIL_DOMAINS = frozenset(
+    {
+        "mailinator.com", "yopmail.com", "guerrillamail.com", "tempmail.com",
+        "trashmail.com", "10minutemail.com", "sharklasers.com",
+    }
+)
+_PLACEHOLDER_NAMES = frozenset(
+    {"john doe", "jane doe", "test test", "foo bar", "n/a", "na", "null", "none", "lorem ipsum", "inconnu", "unknown"}
+)
+_ARTIFICIAL_LOCAL_DOMAIN = frozenset(
+    {("test", "test.com"), ("foo", "bar.com"), ("asdf", "asdf.com"), ("xxx", "xxx.com"), ("abc", "abc.com")}
+)
+_REPEATED_CHAR_RE = re.compile(r"^(.)\1{4,}$")
+_PURE_DIGITS_RE = re.compile(r"^\d+$")
+COMMUNITY_SAFE_FIELDS = frozenset(
+    {
+        "row_number", "company_name", "domain", "industry", "work_country",
+        "work_city", "hq_country", "full_name", "title", "email", "linkedin",
+    }
+)
 GENERIC_EMAIL_PREFIXES = frozenset(
     {
         "contact", "info", "infos", "bonjour", "hello", "sales", "commercial", "ventes",
@@ -89,6 +120,35 @@ class ImportBatchError(Exception):
         self.status_code = status_code
         self.code = code
         self.details = details or {}
+
+
+def _clean_text(value: Any) -> str:
+    cleaned = _ZERO_WIDTH_RE.sub("", str(value or ""))
+    return " ".join(cleaned.split())
+
+
+def _is_artificial_row(*, full_name: str, company_name: str, email: str) -> str | None:
+    """Detect manifestly fake/disposable/placeholder rows (never rejects real .example.test synthetic fixtures)."""
+    if email and "@" in email:
+        local, _, host = email.partition("@")
+        if host in _DISPOSABLE_EMAIL_DOMAINS:
+            return f"Domaine e-mail jetable refusé ({host})"
+        if (local, host) in _ARTIFICIAL_LOCAL_DOMAIN:
+            return f"Adresse manifestement fictive ({email[:60]})"
+    if full_name:
+        folded_name = _fold(full_name)
+        if folded_name in _PLACEHOLDER_NAMES:
+            return f"Nom factice ou générique refusé ({full_name[:40]})"
+        compact = re.sub(r"\s+", "", folded_name)
+        if len(compact) >= 5 and _REPEATED_CHAR_RE.fullmatch(compact):
+            return f"Nom incohérent refusé ({full_name[:40]})"
+        if _PURE_DIGITS_RE.fullmatch(compact):
+            return f"Nom composé uniquement de chiffres ({full_name[:40]})"
+    if company_name and not full_name:
+        compact_c = re.sub(r"\s+", "", _fold(company_name))
+        if len(compact_c) >= 5 and _REPEATED_CHAR_RE.fullmatch(compact_c):
+            return f"Nom d’entreprise incohérent ({company_name[:40]})"
+    return None
 
 
 def _fold(text: str) -> str:
@@ -279,9 +339,9 @@ def _build_record_from_row(
             col_for_target[target] = col_name
 
     # Combine person name cleanly
-    full_name = " ".join(extracted.get("full_name", "").split())
-    first_name = " ".join(extracted.get("first_name", "").split())
-    last_name = " ".join(extracted.get("last_name", "").split())
+    full_name = _clean_text(extracted.get("full_name", ""))
+    first_name = _clean_text(extracted.get("first_name", ""))
+    last_name = _clean_text(extracted.get("last_name", ""))
     if not full_name and (first_name or last_name):
         full_name = " ".join(p for p in (first_name, last_name) if p)
     elif full_name and not first_name and not last_name:
@@ -289,13 +349,13 @@ def _build_record_from_row(
         first_name = parts[0]
         last_name = parts[1] if len(parts) > 1 else ""
 
-    company_name = " ".join(extracted.get("company_name", "").split())
+    company_name = _clean_text(extracted.get("company_name", ""))
     raw_domain = extracted.get("domain", "") or extracted.get("website", "")
     domain = normalize_domain(raw_domain)
-    work_country = directory.country(extracted.get("work_country", "")) if extracted.get("work_country") else ""
-    hq_country = directory.country(extracted.get("hq_country", "")) if extracted.get("hq_country") else ""
-    work_city = " ".join(extracted.get("work_city", "").split())
-    company_city = " ".join(extracted.get("company_city", "").split())
+    work_country = directory.country(_clean_text(extracted.get("work_country", ""))) if extracted.get("work_country") else ""
+    hq_country = directory.country(_clean_text(extracted.get("hq_country", ""))) if extracted.get("hq_country") else ""
+    work_city = _clean_text(extracted.get("work_city", ""))
+    company_city = _clean_text(extracted.get("company_city", ""))
     if work_country == "MA":
         work_city = directory.MA_CITIES.get(_fold(work_city), work_city)
     if hq_country == "MA":
@@ -307,6 +367,15 @@ def _build_record_from_row(
             "file_name": file_name,
             "row_number": row_num,
             "reason": f"Adresse e-mail invalide ({email[:60]})",
+            "preview": full_name or company_name or email[:60],
+        }, []
+
+    artificial_reason = _is_artificial_row(full_name=full_name, company_name=company_name, email=email)
+    if artificial_reason:
+        return None, {
+            "file_name": file_name,
+            "row_number": row_num,
+            "reason": artificial_reason,
             "preview": full_name or company_name or email[:60],
         }, []
 
@@ -364,12 +433,12 @@ def _build_record_from_row(
         "name": full_name,
         "first_name": first_name,
         "last_name": last_name,
-        "title": " ".join(extracted.get("title", "").split()),
+        "title": _clean_text(extracted.get("title", "")),
         "company": company_name,
         "domain": domain,
         "website": extracted.get("website", "").strip(),
         "size": extracted.get("company_size", "").strip(),
-        "industry": " ".join(extracted.get("industry", "").split()),
+        "industry": _clean_text(extracted.get("industry", "")),
         "country": work_country or hq_country,
         "city": work_city,
         "company_country": hq_country,
@@ -1215,22 +1284,44 @@ def build_community_rows(classified: list[dict[str, Any]]) -> list[dict[str, Any
             continue
         domain = normalize_domain(rec.get("domain") or rec.get("website"))
         email = _norm_email(rec.get("email"))
-        host = email.rpartition("@")[2]
-        if not domain or not (host == domain or host.endswith("." + domain)) or is_generic_email(email) or host in {
-            "gmail.com", "googlemail.com", "hotmail.com", "hotmail.fr", "live.com", "icloud.com",
-            "outlook.com", "outlook.fr", "yahoo.com", "yahoo.fr", "proton.me", "protonmail.com",
-        }:
+        if email and not EMAIL_RE.fullmatch(email):
             email = ""
+        host = email.rpartition("@")[2] if email else ""
+        bad_host = (
+            not host
+            or host in _FREEMAIL_DOMAINS
+            or host in _DISPOSABLE_EMAIL_DOMAINS
+            or is_generic_email(email)
+        )
+        if bad_host:
+            email = ""
+        elif domain:
+            if not (host == domain or host.endswith("." + domain)):
+                email = ""
+        elif rec.get("company"):
+            # Derive corporate domain strictly from valid business email when no explicit domain/website was supplied.
+            domain = host
+        else:
+            email = ""
+        if _is_artificial_row(full_name=str(rec.get("name") or ""), company_name=str(rec.get("company") or ""), email=email):
+            continue
         linkedin = normalize_linkedin_person(rec.get("linkedin"))
         if not (email or linkedin) or not rec.get("name") or not (rec.get("company") or domain):
             continue
         row = {
-            "row_number": i, "company_name": rec.get("company"), "domain": domain,
-            "industry": rec.get("industry"), "work_country": country(rec.get("country")),
-            "work_city": rec.get("city"), "hq_country": country(rec.get("company_country")),
-            "full_name": rec["name"], "title": rec.get("title"), "email": email, "linkedin": linkedin,
+            "row_number": i,
+            "company_name": rec.get("company"),
+            "domain": domain,
+            "industry": rec.get("industry"),
+            "work_country": country(rec.get("country")),
+            "work_city": rec.get("city"),
+            "hq_country": country(rec.get("company_country")),
+            "full_name": rec["name"],
+            "title": rec.get("title"),
+            "email": email,
+            "linkedin": linkedin,
         }
-        rows.append({k: v for k, v in row.items() if v})
+        rows.append({k: v for k, v in row.items() if k in COMMUNITY_SAFE_FIELDS and v})
     return rows
 
 
@@ -1406,9 +1497,16 @@ def commit_import_batch_sync(
         raise ImportBatchError("Clé d’opération manquante.", status_code=400, code="idempotency_key_required")
 
     dest = _batch_destination(destination)
-    if dest == "community" and not (expected_user_id and expected_team_id and context_epoch is not None):
-        raise ImportBatchError("Reconnectez-vous avant l’import.", status_code=409, code="catalog_context_changed")
-    if dest != "private" or expected_team_id or expected_user_id:
+    has_explicit_member_binding = bool(expected_user_id or expected_team_id)
+    is_visitor_community = (
+        dest == "community"
+        and not has_explicit_member_binding
+        and not (owner_context and owner_context.get("authenticated"))
+    )
+    if dest == "community" and not is_visitor_community:
+        if not (expected_user_id and expected_team_id and context_epoch is not None):
+            raise ImportBatchError("Reconnectez-vous avant l’import.", status_code=409, code="catalog_context_changed")
+    if (dest == "shared") or (dest == "community" and not is_visitor_community) or has_explicit_member_binding:
         if (
             not owner_context
             or not owner_context.get("authenticated")
@@ -1430,7 +1528,11 @@ def commit_import_batch_sync(
 
     batch_key = f"batch:{idem}"
     if dest == "community":
-        batch_key = f"batch:community:{expected_team_id}:{expected_user_id}:{idem}"
+        batch_key = (
+            f"batch:community:visitor:{idem}"
+            if is_visitor_community
+            else f"batch:community:{expected_team_id}:{expected_user_id}:{idem}"
+        )
 
     # 1. Fast replay check (handles lost network response & restart cleanly without stale-hash errors!)
     if directory_path.is_file():
@@ -1460,50 +1562,37 @@ def commit_import_batch_sync(
             details={"batch_hash": plan["batch_hash"], "summary": plan["summary"]},
         )
 
-    # 2. Optional shared catalog commit (strips ALL private fields!)
+    # 2. Legacy explicit 'shared' team-workspace commit (kept strictly synchronous as before)
     shared_result: dict[str, Any] | None = None
-    if dest != "private":
+    if dest == "shared":
         if shared_client is None:
             raise ImportBatchError(
                 "Le catalogue partagé n’est pas disponible actuellement.",
                 status_code=503,
                 code="shared_catalog_unavailable",
             )
-        community = dest == "community"
-        shared_rows = (build_community_rows if community else build_shared_preview_rows)(plan["_classified"])
+        shared_rows = build_shared_preview_rows(plan["_classified"])
         if shared_rows:
             shared_payload = {
                 "file_name": f"lot-{plan['summary']['valid_files_count']}-fichiers.csv",
                 "file_format": "csv",
-                "source_code": COMMUNITY_SOURCE if community else "user_import_generic",
+                "source_code": "user_import_generic",
                 "destination_kind": "mixed",
                 "duplicate_strategy": duplicate_strategy if duplicate_strategy in ("fill_empty", "skip_duplicates", "propose_newer") else "fill_empty",
                 "list_name": (list_name or "").strip() or None,
                 "confirmed": True,
                 "rows": shared_rows,
             }
-            if not community:
-                shared_result = shared_client.commit_import(
-                    shared_payload, idempotency_key=f"{idem}:shared",
-                    expected_team_id=expected_team_id or owner_context.get("team_id"),
-                )
-            else:
-                counters, receipts = Counter(), []
-                for start in range(0, len(shared_rows), 10):
-                    if shared_client.context_epoch != context_epoch:
-                        raise ImportBatchError("Session modifiée pendant l’import.", status_code=409, code="catalog_context_changed")
-                    part = shared_client.commit_import(
-                        {**shared_payload, "rows": shared_rows[start:start + 10], "list_name": None},
-                        idempotency_key=f"{idem}:pro:{start}", expected_team_id=expected_team_id,
-                    )
-                    if part.get("status") != "committed" or not part.get("batch_id"):
-                        raise ImportBatchError("Confirmation serveur incomplète.", status_code=502, code="missing_receipt")
-                    receipts.append(part["batch_id"])
-                    counters.update(part.get("counters") or {})
-                shared_result = {"status": "committed", "batch_ids": receipts,
-                                 "submitted": len(shared_rows), "counters": dict(counters)}
+            shared_result = shared_client.commit_import(
+                shared_payload,
+                idempotency_key=f"{idem}:shared",
+                expected_team_id=expected_team_id or owner_context.get("team_id"),
+            )
 
-    # 3. Single atomic SQLite transaction for local address book commit + idempotency record
+    # 3. Single atomic SQLite transaction: local contacts + idempotency record + persistent sync queue (for community)
+    community_rows = build_community_rows(plan["_classified"]) if dest == "community" else []
+    sync_state = "idle"
+    sync_summary: dict[str, int] = {}
     counts = Counter()
     with directory.connect(directory_path, write=True) as db:
         prev = db.execute("SELECT report FROM imports WHERE digest=?", (batch_key,)).fetchone()
@@ -1516,14 +1605,40 @@ def commit_import_batch_sync(
             counts[outcome] += 1
         corrected = directory.repair(db)
 
+        queued_ops: list[str] = []
+        if dest == "community" and community_rows:
+            from sellbird.community_sync import enqueue_community_chunks_on_db
+
+            queued_ops = enqueue_community_chunks_on_db(
+                db,
+                batch_id=idem,
+                rows=community_rows,
+                scope_kind="visitor" if is_visitor_community else "member",
+                owner_user_id="" if is_visitor_community else str(expected_user_id or ""),
+                owner_team_id="" if is_visitor_community else str(expected_team_id or ""),
+                service_url=str(getattr(shared_client, "service_url", "") or "") if shared_client is not None else "",
+                source_code=COMMUNITY_SOURCE,
+                chunk_size=10,
+            )
+            sync_state = "pending"
+
         now_iso = directory.timestamp()
         report = {
             "success": True,
             "destination": dest,
+            "sync_scope": ("visitor" if is_visitor_community else "member") if dest == "community" else "local",
+            "sync_state": sync_state,
+            "sync_summary": {
+                "pending_chunks": len(queued_ops),
+                "pending_rows": len(community_rows) if queued_ops else 0,
+                "synced_rows": 0,
+                "needs_correction_rows": 0,
+            },
             "batch_hash": plan["batch_hash"],
             "idempotency_key": idem,
             "replayed": False,
             "summary": plan["summary"],
+            "community_count": len(community_rows) if dest == "community" else 0,
             "local_result": {
                 "added": counts["added"],
                 "updated": counts["updated"],
@@ -1561,4 +1676,31 @@ def commit_import_batch_sync(
                     ),
                 ),
             )
+
+    # 4. Post-commit immediate flush attempt for community queue (never loses local commit if offline!)
+    if dest == "community" and community_rows and shared_client is not None:
+        from sellbird.community_sync import flush_sync_queue
+
+        flush_res = flush_sync_queue(
+            directory_path=directory_path,
+            sellbird_db_path=sellbird_db_path,
+            config=config,
+            shared_client=shared_client,
+            owner_context=None if is_visitor_community else owner_context,
+            batch_id=idem,
+            force_due=True,
+        )
+        sync_state = str(flush_res.get("state") or "pending")
+        sync_summary = dict(flush_res.get("summary") or {})
+        shared_result = flush_res.get("receipt")
+        report["sync_state"] = sync_state
+        report["sync_summary"] = sync_summary
+        report["shared_result"] = shared_result
+        with directory.connect(directory_path, write=True) as db:
+            db.execute(
+                "UPDATE imports SET report = ? WHERE digest = ?",
+                (json.dumps(report, ensure_ascii=False), batch_key),
+            )
+    elif dest == "community" and not community_rows:
+        report["sync_state"] = "idle"
     return report

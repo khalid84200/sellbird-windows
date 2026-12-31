@@ -65,8 +65,47 @@ EXTRA_HEADERS = {
 }
 HEADERS = {k: "|".join(filter(None, (v, EXTRA_HEADERS.get(k)))) for k, v in ORIGINAL_HEADERS.items()}
 IMPORT_TARGETS = tuple(HEADERS.keys())
-COUNTRIES = {"maroc": "MA", "morocco": "MA", "المغرب": "MA", "france": "FR", "belgique": "BE",
-             "belgium": "BE", "switzerland": "CH", "suisse": "CH"}
+COUNTRIES = {
+    "maroc": "MA", "morocco": "MA", "المغرب": "MA",
+    "france": "FR", "فرنسا": "FR",
+    "belgique": "BE", "belgium": "BE", "belgie": "BE",
+    "switzerland": "CH", "suisse": "CH", "schweiz": "CH",
+    "united states": "US", "etats unis": "US", "etats-unis": "US", "usa": "US",
+    "united kingdom": "GB", "royaume uni": "GB", "royaume-uni": "GB", "uk": "GB", "england": "GB", "angleterre": "GB",
+    "germany": "DE", "allemagne": "DE", "deutschland": "DE",
+    "spain": "ES", "espagne": "ES", "espana": "ES",
+    "italy": "IT", "italie": "IT", "italia": "IT",
+    "netherlands": "NL", "pays bas": "NL", "pays-bas": "NL", "holland": "NL", "hollande": "NL",
+    "canada": "CA",
+    "united arab emirates": "AE", "emirats arabes unis": "AE", "uae": "AE",
+    "saudi arabia": "SA", "arabie saoudite": "SA",
+    "tunisia": "TN", "tunisie": "TN", "تونس": "TN",
+    "algeria": "DZ", "algerie": "DZ", "الجزائر": "DZ",
+    "senegal": "SN",
+    "ivory coast": "CI", "cote d'ivoire": "CI", "cote d ivoire": "CI",
+    "luxembourg": "LU",
+    "portugal": "PT",
+    "poland": "PL", "pologne": "PL",
+    "sweden": "SE", "suede": "SE",
+    "india": "IN", "inde": "IN",
+    "indonesia": "ID", "indonesie": "ID",
+    "australia": "AU", "australie": "AU",
+    "brazil": "BR", "bresil": "BR",
+    "mexico": "MX", "mexique": "MX",
+    "turkey": "TR", "turquie": "TR", "turkiye": "TR",
+    "egypt": "EG", "egypte": "EG",
+    "qatar": "QA",
+    "ireland": "IE", "irlande": "IE",
+    "austria": "AT", "autriche": "AT",
+    "denmark": "DK", "danemark": "DK",
+    "norway": "NO", "norvege": "NO",
+    "finland": "FI", "finlande": "FI",
+    "japan": "JP", "japon": "JP",
+    "china": "CN", "chine": "CN",
+    "singapore": "SG", "singapour": "SG",
+    "south africa": "ZA", "afrique du sud": "ZA",
+    "cameroon": "CM", "cameroun": "CM",
+}
 DRAFT_KINDS = ("commercial", "application")
 ROLES = (
     ("maintenance manager", "responsable maintenance", "responsable de maintenance", "chef de maintenance"),
@@ -180,6 +219,14 @@ def normalize(values):
 def _decode_csv_text(raw):
     if len(raw) > MAX_BYTES:
         raise ValueError("Fichier trop volumineux (8 Mo maximum).")
+    head = raw[:16]
+    if head.startswith((b"PK\x03\x04", b"PK\x05\x06", b"MZ", b"\x7fELF", b"%PDF-", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")):
+        raise ValueError("Fichier refusé : format binaire ou archive déguisée. Utilisez un CSV authentique.")
+    if b"\x00" in raw[:65536]:
+        raise ValueError("Fichier CSV refusé : contenu binaire détecté.")
+    probe = raw[:2048].lstrip(b"\xef\xbb\xbf").decode("latin-1", errors="ignore")
+    if re.match(r"^\s*(?:<!doctype|<html|<script|<svg|<\?xml)\b", probe, re.IGNORECASE):
+        raise ValueError("Fichier CSV refusé : contenu HTML/XML ou script détecté.")
     try:
         return raw.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -443,6 +490,30 @@ def connect(path, write=False):
               PRIMARY KEY (card_id, kind));
             CREATE TABLE IF NOT EXISTS maintenance (
               key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS community_sync_queue (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              operation_id TEXT NOT NULL UNIQUE,
+              batch_id TEXT NOT NULL,
+              scope_kind TEXT NOT NULL CHECK(scope_kind IN ('member', 'visitor')),
+              owner_user_id TEXT NOT NULL DEFAULT '',
+              owner_team_id TEXT NOT NULL DEFAULT '',
+              service_url TEXT NOT NULL DEFAULT '',
+              source_code TEXT NOT NULL DEFAULT 'user_import_lodege_pro_v1',
+              payload_json TEXT NOT NULL,
+              row_count INTEGER NOT NULL DEFAULT 0,
+              status TEXT NOT NULL DEFAULT 'pending'
+                CHECK(status IN ('pending', 'syncing', 'synced', 'needs_correction', 'cancelled')),
+              attempts INTEGER NOT NULL DEFAULT 0,
+              next_retry_at TEXT NOT NULL DEFAULT '',
+              last_error_code TEXT NOT NULL DEFAULT '',
+              last_error_message TEXT NOT NULL DEFAULT '',
+              server_batch_id TEXT NOT NULL DEFAULT '',
+              server_counters_json TEXT NOT NULL DEFAULT '{}',
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              synced_at TEXT NOT NULL DEFAULT '');
+            CREATE INDEX IF NOT EXISTS idx_csq_status_retry ON community_sync_queue(status, next_retry_at);
+            CREATE INDEX IF NOT EXISTS idx_csq_batch ON community_sync_queue(batch_id);
         """)
         db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         yield db

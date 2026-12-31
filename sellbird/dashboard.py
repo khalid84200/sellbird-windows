@@ -72,20 +72,78 @@ async def _watch_directory(path, interval=60):
         await asyncio.sleep(interval)
 
 
+async def _community_sync_loop(app_ref) -> None:
+    """Periodically flush pending community import chunks when due (zero network calls when empty)."""
+    from sellbird import directory
+    from sellbird.community_sync import flush_sync_queue, get_sync_status
+    from sellbird.shared_catalog import SharedCatalogClient, SharedCatalogConfig, resolve_official_lodege_profile
+
+    while True:
+        await asyncio.sleep(30)
+        try:
+            dir_path = Path(DB_PATH).with_name(directory.FILE)
+            db_path = Path(DB_PATH)
+            if not dir_path.is_file():
+                continue
+            status = await asyncio.to_thread(get_sync_status, directory_path=dir_path, owner_context={})
+            if status["summary"]["pending_chunks"] <= 0:
+                continue
+            home = getattr(app_ref.state, "home", None)
+            cfg_cat = getattr(app_ref.state, "shared_catalog_config", None)
+            if not isinstance(cfg_cat, SharedCatalogConfig) and home is not None:
+                dist_dir = getattr(app_ref.state, "shared_catalog_distribution_dir", None)
+                cfg_cat = SharedCatalogConfig.resolve(
+                    profile_root=home.root,
+                    distribution_dir=Path(dist_dir) if dist_dir else None,
+                )
+            app_client = getattr(app_ref.state, "shared_catalog_client", None)
+            if not isinstance(app_client, SharedCatalogClient):
+                if not isinstance(cfg_cat, SharedCatalogConfig) or not cfg_cat.enabled:
+                    continue
+                if home is None:
+                    continue
+                from sellbird.secrets import SecretStore
+                store = SecretStore(backend=home.secret_backend) if home.secret_backend is not None else None
+                app_client = SharedCatalogClient(cfg_cat, profile_root=home.root, store=store)
+            config, _env = _workbench_config_and_env()
+            await asyncio.to_thread(
+                flush_sync_queue,
+                directory_path=dir_path,
+                sellbird_db_path=db_path,
+                config=config,
+                shared_client=app_client,
+                owner_context={},
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Community sync maintenance deferred (%s)", type(exc).__name__)
+
+
 @asynccontextmanager
 async def _local_lifespan(server):
     worker = None
+    sync_worker = None
     if getattr(server.state, "directory_watch", False):
         from sellbird import directory
         require_self_hosted("local_discovery")
         worker = asyncio.create_task(_watch_directory(Path(DB_PATH).with_name(directory.FILE)))
     try:
+        from sellbird import directory
+        from sellbird.community_sync import recover_interrupted_sync_jobs
+        await asyncio.to_thread(recover_interrupted_sync_jobs, Path(DB_PATH).with_name(directory.FILE))
+    except Exception as exc:
+        logger.warning("Community sync startup recovery skipped (%s)", type(exc).__name__)
+    if getattr(server.state, "directory_watch", False):
+        sync_worker = asyncio.create_task(_community_sync_loop(server))
+    try:
         yield
     finally:
-        if worker:
-            worker.cancel()
-            with suppress(asyncio.CancelledError):
-                await worker
+        for task in (worker, sync_worker):
+            if task:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
 
 
 # No /docs, /redoc or /openapi.json: the API is for this UI only, and every
@@ -4564,13 +4622,15 @@ async def analyze_import_batch_route(request: Request):
             resolutions=body.get("resolutions") if isinstance(body.get("resolutions"), dict) else None,
             owner_context=owner_ctx,
         )
-        if result["destination"] == "community" and owner_ctx.get("authenticated"):
+        if result["destination"] == "community":
             try:
-                result["import_terms_accepted"] = (
-                    db_path.with_name("import-terms.txt").read_bytes() == b"lodege-import-v2"
-                )
+                marker = db_path.with_name("import-terms.txt").read_bytes()
             except OSError:
-                result["import_terms_accepted"] = False
+                marker = b""
+            if owner_ctx.get("authenticated"):
+                result["import_terms_accepted"] = marker in (b"lodege-import-v2", b"lodege-import-v3")
+            else:
+                result["import_terms_accepted"] = marker == b"lodege-import-v3"
         return JSONResponse({"success": True, **result}, headers={"Cache-Control": "no-store"})
     except ImportBatchError as exc:
         return _batch_error_response(exc)
@@ -4728,7 +4788,18 @@ async def commit_import_batch_route(request: Request):
     db_path = Path(DB_PATH)
     owner_ctx = _current_catalog_owner_context(request)
     dest = str(body.get("destination") or "private").strip().lower()
-    shared_client = _get_client(request) if dest in ("shared", "community") else None
+    shared_client = None
+    if dest in ("shared", "community"):
+        try:
+            shared_client = _get_client(request)
+        except Exception:
+            shared_client = None
+        if dest == "community" and not owner_ctx.get("authenticated") and shared_client is not None and not shared_client.enabled:
+            try:
+                from sellbird.shared_catalog_routes import _maybe_auto_activate_official
+                shared_client = _maybe_auto_activate_official(request)
+            except Exception:
+                pass
 
     try:
         result = await asyncio.to_thread(
@@ -4798,6 +4869,70 @@ async def commit_import_batch_route(request: Request):
         },
         headers={"Cache-Control": "no-store"},
     )
+
+
+@app.get("/api/imports/sync/status")
+async def import_sync_status_route(request: Request, batch_id: str = ""):
+    """Read-only status of the local persistent community sync queue."""
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    from sellbird import directory
+    from sellbird.community_sync import get_sync_status
+
+    dir_path = Path(DB_PATH).with_name(directory.FILE)
+    owner_ctx = _current_catalog_owner_context(request)
+    info = await asyncio.to_thread(
+        get_sync_status,
+        directory_path=dir_path,
+        owner_context=owner_ctx,
+        batch_id=batch_id.strip() or None,
+    )
+    return JSONResponse({"success": True, **info}, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/imports/sync/flush")
+async def import_sync_flush_route(request: Request):
+    """Trigger immediate flush of pending eligible community sync chunks."""
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    from sellbird import directory
+    from sellbird.community_sync import flush_sync_queue
+    from sellbird.shared_catalog_routes import _get_client
+
+    try:
+        body = await _read_batch_json_body(request)
+    except ValueError:
+        body = {}
+
+    config, _env = _workbench_config_and_env()
+    dir_path = Path(DB_PATH).with_name(directory.FILE)
+    db_path = Path(DB_PATH)
+    owner_ctx = _current_catalog_owner_context(request)
+    shared_client = None
+    try:
+        shared_client = _get_client(request)
+    except Exception:
+        shared_client = None
+    if shared_client is not None and not shared_client.enabled and not owner_ctx.get("authenticated"):
+        try:
+            from sellbird.shared_catalog_routes import _maybe_auto_activate_official
+            shared_client = _maybe_auto_activate_official(request)
+        except Exception:
+            pass
+
+    res = await asyncio.to_thread(
+        flush_sync_queue,
+        directory_path=dir_path,
+        sellbird_db_path=db_path,
+        config=config,
+        shared_client=shared_client,
+        owner_context=owner_ctx,
+        batch_id=str(body.get("batch_id") or "").strip() or None,
+        force_due=bool(body.get("force_due", True)),
+    )
+    return JSONResponse({"success": True, **res}, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/discover/providers")

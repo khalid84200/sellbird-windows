@@ -2238,6 +2238,137 @@ class SharedCatalogClient:
             code="trial_unauthorized",
         )
 
+    def guest_commit_import(
+        self,
+        *,
+        rows: list[dict[str, Any]],
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        """Contribute eligible business contacts via anonymous visitor POST /trial/imports/commit.
+
+        Never mutates account session, never touches discovery quota (`lodege_trial_reads`),
+        and strips any unexpected key before sending.
+        """
+        self._require_enabled()
+        allowed_keys = {
+            "row_number", "company_name", "domain", "industry", "work_country",
+            "work_city", "hq_country", "full_name", "title", "email", "linkedin",
+        }
+        clean_rows: list[dict[str, Any]] = []
+        for idx, row in enumerate(rows or [], start=1):
+            if not isinstance(row, dict):
+                continue
+            item = {k: v for k, v in row.items() if k in allowed_keys and v not in ("", None)}
+            if not item.get("row_number"):
+                item["row_number"] = idx
+            clean_rows.append(item)
+        if not clean_rows:
+            raise SharedCatalogValidationError("Aucune fiche admissible à transmettre.", code="empty_contribution")
+        idem = str(idempotency_key or "").strip()
+        if len(idem) < 8 or len(idem) > 128:
+            raise SharedCatalogValidationError("Clé d’opération invalide.", code="invalid_idempotency_key")
+
+        guest_token, refreshed_now = self._ensure_guest_firebase_token(force_refresh=False)
+        body = {"idempotency_key": idem, "rows": clean_rows}
+
+        for attempt in range(2):
+            try:
+                with self._http_client() as client:
+                    resp = client.post(
+                        "/trial/imports/commit",
+                        json=body,
+                        timeout=httpx.Timeout(self.config.timeout_seconds, read=max(30.0, self.config.timeout_seconds)),
+                        headers={
+                            "Accept": "application/json",
+                            "Content-Type": "application/json",
+                            "Authorization": f"Bearer {guest_token}",
+                        },
+                    )
+            except httpx.TimeoutException:
+                raise SharedCatalogTransportError(
+                    "La réponse de Lodége a pris trop de temps. La synchronisation reprendra automatiquement.",
+                    code="guest_import_timeout",
+                    idempotency_key=idem,
+                ) from None
+            except httpx.HTTPError:
+                raise SharedCatalogTransportError(
+                    "Connexion au service temporairement indisponible. Vos contacts restent utilisables sur ce PC.",
+                    code="guest_import_connection_error",
+                    idempotency_key=idem,
+                ) from None
+
+            if resp.status_code == 401:
+                if attempt == 0 and not refreshed_now:
+                    guest_token, refreshed_now = self._ensure_guest_firebase_token(force_refresh=True)
+                    continue
+                raise SharedCatalogAuthError(
+                    "La session découverte doit être renouvelée pour synchroniser.",
+                    code="trial_unauthorized",
+                )
+            if resp.status_code == 403:
+                raise SharedCatalogForbiddenError(
+                    "Contribution visiteur refusée par le serveur.",
+                    code="trial_forbidden",
+                )
+            if resp.status_code == 404:
+                raise SharedCatalogError(
+                    "La synchronisation sans compte n’est pas encore activée sur ce serveur.",
+                    status_code=404,
+                    code="visitor_import_not_available",
+                )
+            if resp.status_code == 409:
+                raise SharedCatalogConflictError(
+                    "Conflit de clé d’opération lors de la synchronisation.",
+                    code="idempotency_conflict",
+                )
+            if resp.status_code == 429:
+                raise SharedCatalogQuotaError(
+                    "Limite temporaire atteinte. La synchronisation reprendra automatiquement.",
+                    code="visitor_import_rate_limited",
+                )
+            if resp.status_code in (400, 422):
+                raise SharedCatalogValidationError(
+                    "Certaines fiches nécessitent une correction avant synchronisation.",
+                    code="validation_error",
+                )
+            if resp.status_code >= 500:
+                raise SharedCatalogTransportError(
+                    "Le service Lodége est temporairement indisponible. Nouvelle tentative automatique prévue.",
+                    code="service_down",
+                    idempotency_key=idem,
+                )
+            if resp.status_code != 200:
+                raise SharedCatalogTransportError(
+                    f"Erreur lors de la synchronisation (HTTP {resp.status_code}).",
+                    status_code=502,
+                    code="upstream_error",
+                    idempotency_key=idem,
+                )
+            try:
+                parsed = resp.json()
+                if not isinstance(parsed, dict) or parsed.get("status") != "committed" or not parsed.get("batch_id"):
+                    raise ValueError("missing receipt")
+            except (ValueError, TypeError):
+                raise SharedCatalogTransportError(
+                    "Confirmation de réception incomplète.",
+                    code="missing_receipt",
+                    idempotency_key=idem,
+                ) from None
+            return {
+                "status": "committed",
+                "batch_id": str(parsed["batch_id"]),
+                "replayed": bool(parsed.get("replayed", False)),
+                "received": int(parsed.get("received") or len(clean_rows)),
+                "accepted": int(parsed.get("accepted") or 0),
+                "rejected": int(parsed.get("rejected") or 0),
+                "row_errors": list(parsed.get("row_errors") or [])[:25],
+            }
+
+        raise SharedCatalogAuthError(
+            "La session découverte doit être renouvelée pour synchroniser.",
+            code="trial_unauthorized",
+        )
+
     # ── Explicit Lot 1C Operations ──────────────────────────────────────
 
     def status(self) -> dict[str, Any]:
