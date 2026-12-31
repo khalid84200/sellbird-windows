@@ -4567,7 +4567,7 @@ async def analyze_import_batch_route(request: Request):
         if result["destination"] == "community" and owner_ctx.get("authenticated"):
             try:
                 result["import_terms_accepted"] = (
-                    db_path.with_name("import-terms.txt").read_bytes() == b"lodege-import-v1"
+                    db_path.with_name("import-terms.txt").read_bytes() == b"lodege-import-v2"
                 )
             except OSError:
                 result["import_terms_accepted"] = False

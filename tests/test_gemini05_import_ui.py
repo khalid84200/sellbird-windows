@@ -86,15 +86,19 @@ def test_import_choice_offline_keeps_private_base_accessible_and_focus_returns(b
     trigger.focus()
     trigger.press("Enter")
     expect(page.locator("#import-choice")).to_be_visible()
-    expect(page.locator("#import-local")).to_be_enabled()
-    expect(page.locator("#import-local-hint")).to_contain_text("hors connexion")
+    expect(page.locator("#import-local, #import-local-hint")).to_have_count(0)
+    expect(page.locator("#import-choice")).to_contain_text("base commune Lodége")
     expect(page.locator("#import-team")).to_be_disabled()
-    expect(page.locator("#import-team-hint")).to_contain_text("hors connexion")
+    expect(page.locator("#import-team-hint")).to_contain_text("connexion")
     expect(page.locator("#import-connect")).to_contain_text("Configurer le serveur")
 
     page.keyboard.press("Escape")
     expect(page.locator("#import-choice")).to_be_hidden()
     expect(trigger).to_be_focused()
+    page.locator("#sc-open-import-btn").click()
+    expect(page.locator("#import-choice")).to_be_visible()
+    expect(page.locator("#dir-uploader")).to_be_hidden()
+    expect(page.locator("#import-team")).to_be_disabled()
     assert not errors and not blocked
     page.close()
 

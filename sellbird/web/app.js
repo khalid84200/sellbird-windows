@@ -6953,7 +6953,7 @@ document.body.classList.add('first-load');
     'sc-open-lists-btn': ['Retrouvez les sélections de votre équipe et consultez leurs membres.', 'Browse team lists and their members.'],
     'sc-open-activity-btn': ['Consultez les opérations récentes de votre équipe.', 'Review recent team activity.'],
     'sc-manual-btn': ['Saisissez une fiche à proposer au catalogue partagé.', 'Enter a record for the shared catalog.'],
-    'sc-open-import-btn': ['Excel, CSV, TXT ou TSV. Avec un compte actif, les fiches admissibles alimentent la base commune après confirmation. La flèche permet de choisir un import privé.', 'Excel, CSV, TXT or TSV. With an active account, eligible records contribute to the database after confirmation. Use the arrow for a private import.'],
+    'sc-open-import-btn': ['Excel, CSV, TXT ou TSV. Connexion requise. Les fiches admissibles alimentent automatiquement la base commune.', 'Excel, CSV, TXT or TSV. Sign-in required. Eligible business records are automatically shared.'],
     'sc-add-list-btn': ['Vérifiez les fiches sélectionnées et la liste de destination avant de confirmer.', 'Review the selected records and target list before confirming.'],
     'sc-add-crm-btn': ['Enregistrez votre sélection dans vos contacts privés.', 'Save the selection to your private contacts.'],
     'sc-review-toggle': ['Repérez sur cette page les fiches dont les informations sont à vérifier.', 'Find records on this page that need review.'],

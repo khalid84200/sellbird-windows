@@ -6579,7 +6579,7 @@
       : getConnectionStateKind(state.status) === 'forbidden'
         ? T('Accès refusé (403) pour cette équipe. Ouvrez les réglages ou changez de compte.', 'Access denied (403) for this team. Open Settings or switch account.')
         : getConnectionStateKind(state.status) === 'server_absent'
-          ? T('Serveur d’équipe non configuré. Vous pouvez importer vos fichiers dans Mes contacts hors connexion.', 'Team server not configured. You can import files into My contacts offline.')
+          ? T('Configurez la connexion à Lodége pour importer un fichier.', 'Configure your connection to Lodége to import a file.')
           : T('Ouvrez l’espace partagé pour vérifier votre connexion et choisir une équipe.', 'Open the shared workspace to check your connection and choose a team.');
     $('import-connect').hidden = !!teamId;
     $('import-connect').textContent = getConnectionStateKind(state.status) === 'server_absent'
@@ -6603,6 +6603,7 @@
     };
   }
   function openImportWizard() {
+    if (state.status && !communityContext().teamId) return openImportOptions();
     const picker = $('import-picker');
     picker.accept = $('dir-file').accept;
     picker.value = '';
@@ -6614,10 +6615,11 @@
     return {teamId: s.active_team_id, userId: s.user_id, epoch: state.contextEpoch};
   }
   function startFileImport(files) {
-    const community = files?.length && communityContext().teamId;
+    if (!files?.length) return;
+    if (!communityContext().teamId) return openImportOptions();
     chooseScope(false);
     if (!$('directory').classList.contains('active')) showTab('directory');
-    localDirectory.openImport(files, community ? communityContext : null);
+    localDirectory.openImport(files, communityContext);
   }
   function openImportOptions() {
     const choice = $('import-choice');
@@ -8639,12 +8641,7 @@
       if (!openingNextImportDialog) restoreImportFocus();
     };
     $('import-cancel').onclick = () => $('import-choice').close();
-    $('import-local').onclick = () => {
-      openingNextImportDialog = true;
-      $('import-choice').close();
-      openingNextImportDialog = false;
-      startFileImport();
-    };
+
     $('import-connect').onclick = () => {
       openingNextImportDialog = true;
       $('import-choice').close();
@@ -8723,7 +8720,7 @@
       if (!sameDestination(session)) return setWizardError(changedDestination());
       if ($('sc-wiz-raw-preview')) $('sc-wiz-raw-preview').hidden = true;
       window.sellbirdImportBatch.mount(bp, fileList, {
-        destination: 'shared',
+        destination: 'community',
         getContext: () => ({
           teamId: activeSession().active_team_id || '',
           userId: activeSession().user_id || '',

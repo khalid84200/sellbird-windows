@@ -35,7 +35,9 @@ def test_team_import_does_not_infer_workplace_from_hq(columns, values, expected)
     assert row.get("work_city") == expected and "Rabat" not in str(row)
 
 
-def test_team_xlsx_exclusion_on_second_page(browser, monkeypatch):
+def test_team_xlsx_exclusion_on_second_page(browser, monkeypatch, tmp_path):
+    from sellbird import dashboard
+    monkeypatch.setattr(dashboard, "DB_PATH", tmp_path / "sellbird.db")
     page = browser.new_page(viewport={"width": 1366, "height": 768}, locale="fr")
     page.set_default_timeout(8000)
     sent = []
@@ -75,8 +77,8 @@ def test_team_xlsx_exclusion_on_second_page(browser, monkeypatch):
     errors, blocked = _setup_routes(page, replies)
     q = page.locator
     try:
-        rows = [["Entreprise", "Email", "Company City", "Work City"], ["", ""]] + [
-            [f"Atelier {n}", f"a{n}@atlas.test", "Rabat", "Tanger"] for n in range(1, 44)]
+        rows = [["Entreprise", "Email", "Company City", "Work City", "Full Name", "Website", "Notes"], ["", ""]] + [
+            [f"Atelier {n}", f"a{n}@atlas.test", "Rabat", "Tanger", f"Test {n}", "atlas.test", "PRIVATE_NOTE"] for n in range(1, 44)]
         page.goto(f"{ORIGIN}/#directory")
         page.evaluate("sellbirdProspection.refreshStatus()")
         q("#sc-import-options").click()
@@ -106,6 +108,8 @@ def test_team_xlsx_exclusion_on_second_page(browser, monkeypatch):
         assert sent[0][0]["rows"] == sent[1][0]["rows"] == sent[2][0]["rows"]
         assert sent[-1][0]["expected_preview_hash"] == "chosen"
         for payload, opts in sent:
+            assert payload["source_code"] == "user_import_lodege_pro_v1"
+            assert "PRIVATE_NOTE" not in str(payload)
             assert opts["expected_team_id"] == "t1"
             assert "content_base64" not in payload and "review_rows" not in payload
             assert [row["row_number"] for row in payload["rows"]] == [*range(3, 44), 45]

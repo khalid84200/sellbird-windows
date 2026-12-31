@@ -518,7 +518,7 @@
   background: var(--subtle); color: var(--fg); cursor: pointer;
 }
 #import-choice button[aria-describedby]:disabled { cursor: default; color: var(--fg2); }
-#import-choice button[aria-describedby]:enabled:is(:hover, :focus-visible), #import-choice #import-local {
+#import-choice button[aria-describedby]:enabled:is(:hover, :focus-visible) {
   border-color: var(--accent-line); background: var(--soft); color: var(--accent);
 }
 #import-choice .dir-link { justify-self: start; }

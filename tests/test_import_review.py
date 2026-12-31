@@ -49,9 +49,9 @@ def test_manual_file_matches_watched_bytes(browser, tmp_path, client, encoding):
         page.route("**/api/directory/preview", send)
         page.route("**/api/directory/import", send)
         page.goto(ORIGIN + "/#directory")
-        with page.expect_file_chooser() as picker:
-            page.locator("#sc-open-import-btn").click()
-        picker.value.set_files({"name":"test.csv","mimeType":"text/csv","buffer":raw})
+        # Isolated regression coverage for the legacy CSV reader.
+        page.evaluate("sellbirdProspection.chooseScope(false); localDirectory.openImport()")
+        page.locator("#dir-file").set_input_files({"name":"test.csv","mimeType":"text/csv","buffer":raw})
         confirm = page.locator("#dir-confirm")
         expect(confirm).to_be_enabled()
         assert replies[0]["digest"] == hashlib.sha256(raw).hexdigest()
@@ -74,6 +74,9 @@ def test_excel_direct_picker_cancel_and_reselect(browser, tmp_path, client):
     page = browser.new_page(viewport={"width": 1093, "height": 614})
     try:
         _, _, _, external = _mount(page, tmp_path)
+        page.route("**/api/shared-catalog/status", lambda r: r.fulfill(json={
+            "authenticated": True, "enabled": True, "context_epoch": 2,
+            "session": {"user_id": "reader", "active_team_id": "team", "teams": []}}))
         requests = []
 
         def analyze(route):
@@ -130,9 +133,8 @@ def test_mapping_accessibility_and_keyboard_at_200_percent(browser, tmp_path):
         _, calls, _, external = _mount(page, tmp_path)
         page.goto(ORIGIN + "/#directory")
         page.evaluate("sellbirdI18n.setLang('fr'); document.documentElement.style.fontSize='200%'")
-        with page.expect_file_chooser() as picker:
-            page.locator("#sc-open-import-btn").press("Enter")
-        picker.value.set_files({
+        page.evaluate("sellbirdProspection.chooseScope(false); localDirectory.openImport()")
+        page.locator("#dir-file").set_input_files({
             "name": "sample.csv", "mimeType": "text/csv",
             "buffer": b"Company,Email,Email\nAtlas,atlas@qa.test,autre@qa.test\n",
         })

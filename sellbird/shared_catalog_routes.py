@@ -1094,6 +1094,51 @@ def _extract_import_rows_from_body(body: dict[str, Any]) -> tuple[str, str, list
     return parsed.file_name, parsed.file_format, rows
 
 
+def _mapped_community_rows(rows):
+    """Apply the normal file import safeguards to the advanced column mapper."""
+    from sellbird import dashboard, directory, import_batch as batch
+    db = Path(dashboard.DB_PATH)
+    by_email, by_profile, by_company, prospects, suppressed = batch._read_local_state_readonly(
+        db.with_name(directory.FILE), db
+    )
+    config, _ = dashboard._workbench_config_and_env()
+    dnc = batch.live_do_not_contact(config) if config is not None else ()
+    result = []
+    for idx, row in enumerate(rows, 1):
+        rec = dict(row)
+        rec.update(
+            name=row.get("full_name") or " ".join(filter(None, [row.get("first_name"), row.get("last_name")])).strip(),
+            company=row.get("company_name"), city=row.get("work_city"), country=row.get("work_country"),
+            company_country=row.get("hq_country"), email=batch._norm_email(row.get("email")),
+            linkedin=batch.normalize_linkedin_person(row.get("linkedin")) or "",
+        )
+        rec["email_generic"] = batch.is_generic_email(rec["email"])
+        for flag in ("unsubscribed", "bounced", "replied"):
+            if str(row.get(flag) or "").strip().casefold() not in ("", "no", "non", "false", "0"):
+                rec[flag] = "yes"
+        status, _, allowed, _, _ = batch._compare_with_local(
+            rec, cards_by_email=by_email, cards_by_profile=by_profile, cards_by_business=by_company,
+            prospects_by_email=prospects, suppressions=suppressed, dnc_entries=dnc,
+        )
+        clean = batch.build_community_rows([{"record": rec, "local_status": status, "campaign_admissible": allowed}])
+        if clean:
+            result.append({**clean[0], "row_number": row.get("row_number", idx)})
+    if not result:
+        raise ValueError("Aucune fiche professionnelle admissible au partage. Vérifiez les colonnes du fichier.")
+    return result
+
+
+def _prepare_mapped_import(body):
+    from sellbird.import_batch import COMMUNITY_SOURCE
+    name, fmt, rows = _extract_import_rows_from_body(body)
+    if body.get("destination_kind") == "companies":
+        company_fields = {"row_number", "company_name", "domain", "website", "industry", "hq_country",
+                          "registry_scheme", "registry_id", "work_country", "work_city"}
+        return "companies." + fmt, fmt, [{k: v for k, v in row.items() if k in company_fields}
+                                         for row in rows], COMMUNITY_SOURCE
+    return "contacts." + fmt, fmt, _mapped_community_rows(rows), COMMUNITY_SOURCE
+
+
 @router.post("/api/shared-catalog/imports/preview")
 async def shared_catalog_import_preview(request: Request):
     """Step 3/4/5 preview — strictly read-only on server, ZERO DB writes."""
@@ -1103,11 +1148,11 @@ async def shared_catalog_import_preview(request: Request):
     body = await _json_body(request)
     client = _get_client(request)
     try:
-        file_name, file_format, rows = await asyncio.to_thread(_extract_import_rows_from_body, body)
+        file_name, file_format, rows, source = await asyncio.to_thread(_prepare_mapped_import, body)
         payload = {
             "file_name": file_name,
             "file_format": file_format,
-            "source_code": str(body.get("source_code") or "user_import_generic"),
+            "source_code": source,
             "destination_kind": str(body.get("destination_kind") or "mixed"),
             "duplicate_strategy": str(body.get("duplicate_strategy") or "fill_empty"),
             "list_name": str(body.get("list_name") or "").strip() or None,
@@ -1133,11 +1178,11 @@ async def shared_catalog_import_commit(request: Request):
     body = await _json_body(request)
     client = _get_client(request)
     try:
-        file_name, file_format, rows = await asyncio.to_thread(_extract_import_rows_from_body, body)
+        file_name, file_format, rows, source = await asyncio.to_thread(_prepare_mapped_import, body)
         payload = {
             "file_name": file_name,
             "file_format": file_format,
-            "source_code": str(body.get("source_code") or "user_import_generic"),
+            "source_code": source,
             "destination_kind": str(body.get("destination_kind") or "mixed"),
             "duplicate_strategy": str(body.get("duplicate_strategy") or "fill_empty"),
             "list_name": str(body.get("list_name") or "").strip() or None,

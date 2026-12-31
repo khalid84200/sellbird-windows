@@ -107,12 +107,10 @@ def test_guided_mapping_error_recovery_i18n_theme_and_search(browser, tmp_path):
     page.on("pageerror", lambda e: errors.append(str(e)))
     db_path, calls, shared_calls, external = _mount(page, tmp_path, delay_import_s=0.15)
     try:
-        # Start with the import options on the initial search tab.
+        # Exercise the legacy CSV component separately from the signed-in import flow.
         page.goto(f"{ORIGIN}/#directory")
         page.evaluate("sellbirdI18n.setLang('fr'); setTheme('dark');")
-        page.locator("#sc-import-options").click()
-        expect(page.locator("#import-choice")).to_be_visible()
-        page.locator("#import-local").click()
+        page.evaluate("sellbirdProspection.chooseScope(false); localDirectory.openImport()")
         expect(page.locator("#dir-uploader")).to_be_visible()
         expect(page.locator("#dir-uploader .dir-import-dest")).to_contain_text("Base privée")
 
@@ -176,8 +174,7 @@ def test_guided_mapping_error_recovery_i18n_theme_and_search(browser, tmp_path):
         assert "سلمى العلمي" in page.locator("#dir-list").inner_text()
 
         # Reopen & re-import same file -> detected as already imported (known).
-        page.locator("#dir-import-options").click()
-        page.locator("#import-local").click()
+        page.evaluate("sellbirdProspection.chooseScope(false); localDirectory.openImport()")
         page.locator("#dir-file").set_input_files({
             "name": "maison.csv", "mimeType": "text/csv", "buffer": HOMEMADE_CSV.encode("utf-8"),
         })
@@ -202,8 +199,7 @@ def test_xss_plain_text_cancel_and_delayed_preview_invalidation(browser, tmp_pat
     try:
         page.goto(f"{ORIGIN}/#directory")
         page.evaluate("sellbirdI18n.setLang('fr');")
-        page.locator("#sc-import-options").click()
-        page.locator("#import-local").click()
+        page.evaluate("sellbirdProspection.chooseScope(false); localDirectory.openImport()")
 
         # HTML-like headers and values must render strictly as plain text with zero XSS.
         page.locator("#dir-file").set_input_files({
@@ -224,8 +220,7 @@ def test_xss_plain_text_cancel_and_delayed_preview_invalidation(browser, tmp_pat
             assert db.execute("SELECT count(*) FROM imports").fetchone()[0] == 0
 
         # File replacement mid-preview ignores delayed response from slow.csv.
-        page.locator("#dir-import-options").click()
-        page.locator("#import-local").click()
+        page.evaluate("sellbirdProspection.chooseScope(false); localDirectory.openImport()")
         page.locator("#dir-file").set_input_files({
             "name": "slow.csv", "mimeType": "text/csv", "buffer": APOLLO_CSV.encode("utf-8"),
         })
@@ -263,8 +258,7 @@ def test_after_captures_mapping_preview_and_responsive(browser, tmp_path):
             page.evaluate(f"sellbirdI18n.setLang('{lang}'); setTheme('{theme}');")
             if zoom == 200:
                 page.evaluate("document.documentElement.style.fontSize = '200%'")
-            page.locator("#sc-import-options").click()
-            page.locator("#import-local").click()
+            page.evaluate("sellbirdProspection.chooseScope(false); localDirectory.openImport()")
             page.locator("#dir-file").set_input_files({
                 "name": "sample.csv", "mimeType": "text/csv", "buffer": csv_data.encode("utf-8"),
             })

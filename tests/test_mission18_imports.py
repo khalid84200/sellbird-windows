@@ -753,9 +753,9 @@ def test_m18_api_offline_shared_preview_context_change_and_17b_campaign_draft(tm
         plan = tc.post("/api/imports/batch/analyze", headers=headers, json=data).json()
         assert plan["import_terms_accepted"] is False
         marker = db_path.with_name("import-terms.txt")
-        marker.write_bytes(b"lodege-import-v0")
-        assert tc.post("/api/imports/batch/analyze", headers=headers, json=data).json()["import_terms_accepted"] is False
         marker.write_bytes(b"lodege-import-v1")
+        assert tc.post("/api/imports/batch/analyze", headers=headers, json=data).json()["import_terms_accepted"] is False
+        marker.write_bytes(b"lodege-import-v2")
         plan = tc.post("/api/imports/batch/analyze", headers=headers, json=data).json()
         assert plan["import_terms_accepted"] is True
         local = tc.post("/api/imports/batch/analyze", headers=headers, json={**data, "destination": "private"})
@@ -817,7 +817,9 @@ def test_m18_chrome_e2e_6_apollo_files_standard_and_premium_captures(chrome_brow
     ]
 
     page = chrome_browser.new_page(viewport={"width": 1366, "height": 768}, locale="fr-FR")
-    replies = _rich_replies(shared_status="server_absent")
+    replies = _rich_replies(shared_status="authenticated")
+    replies["/api/shared-catalog/status"]["session"]["user_id"] = "u1"
+    replies["/api/shared-catalog/status"]["context_epoch"] = 3
     replies["/api/campaigns"] = []
     replies["/api/outbox"] = {"pending": [], "pending_total": 0, "approved": [], "sent": [], "paused": ""}
     errors, blocked = _setup_routes(page, replies)
@@ -840,7 +842,17 @@ def test_m18_chrome_e2e_6_apollo_files_standard_and_premium_captures(chrome_brow
             return
         if path == "/api/imports/batch/commit":
             state_box["name"] = body.get("campaign_name")
+            assert body["destination"] == "community"
+            assert body["expected_user_id"] == "u1" and body["expected_team_id"] == "team-1"
+            def receive(payload, **kw):
+                assert payload["source_code"] == "user_import_lodege_pro_v1"
+                return {"status": "committed", "batch_id": kw["idempotency_key"],
+                        "counters": {"created": len(payload["rows"])}}
             res = commit_import_batch_sync(
+                shared_client=SimpleNamespace(context_epoch=3, commit_import=receive),
+                owner_context={"authenticated": True, "user_id": "u1", "team_id": "team-1"},
+                expected_team_id=body["expected_team_id"], expected_user_id=body["expected_user_id"],
+                context_epoch=body["context_epoch"],
                 files=body.get("files") or [],
                 directory_path=dir_path,
                 sellbird_db_path=db_path,
@@ -919,6 +931,7 @@ def test_m18_chrome_e2e_6_apollo_files_standard_and_premium_captures(chrome_brow
     page.click("[data-ib-commit-camp]")
     expect(page.locator("#cw-container")).to_be_visible(timeout=10000)
     assert state_box["committed"]["local_result"]["added"] == 56
+    assert state_box["committed"]["shared_result"]["submitted"] == 56
     assert state_box["name"] == 'Test "lot"'
     page.screenshot(path=str(CAPTURES_DIR / "03_brouillon_campagne_56_premium_1093x614.png"))
 
