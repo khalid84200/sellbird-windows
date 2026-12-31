@@ -248,7 +248,8 @@ def test_t14_t15_quality_control_normalization_and_private_exclusion(tmp_path):
 # ── T01–T04, T05–T10, T12, T16–T19, T22, T23: Full Visitor Offline & Sync Lifecycle ─
 
 
-def test_t01_to_t23_visitor_import_offline_sync_resume_and_terms(tmp_path, monkeypatch):
+@pytest.mark.parametrize("partial", [False, True])
+def test_t01_to_t23_visitor_import_offline_sync_resume_and_terms(tmp_path, monkeypatch, partial):
     sent_guest_calls: list[dict] = []
     mode = {"offline": True, "drop_after_write": False}
 
@@ -277,9 +278,9 @@ def test_t01_to_t23_visitor_import_offline_sync_resume_and_terms(tmp_path, monke
                     "batch_id": f"vb-{len(sent_guest_calls)}",
                     "replayed": False,
                     "received": len(payload["rows"]),
-                    "accepted": len(payload["rows"]),
-                    "rejected": 0,
-                    "row_errors": [],
+                    "accepted": len(payload["rows"]) - int(partial),
+                    "rejected": int(partial),
+                    "row_errors": [{"row_number": payload["rows"][0]["row_number"]}] if partial else [],
                 },
             )
         raise AssertionError(f"Unexpected remote call: {req.method} {url}")
@@ -380,6 +381,15 @@ def test_t01_to_t23_visitor_import_offline_sync_resume_and_terms(tmp_path, monke
         # Retry flush -> all 6 chunks synced, decideur1 excluded!
         rf2 = tc.post("/api/imports/sync/flush", headers=headers, json={"force_due": True})
         assert rf2.status_code == 200
+        if partial:
+            assert rf2.json()["state"] == "needs_correction"
+            with directory.connect(db_path.with_name(directory.FILE), write=False) as db:
+                retained = [json.loads(r[0]) for r in db.execute(
+                    "SELECT payload_json FROM community_sync_queue WHERE status='needs_correction'")]
+            assert retained and all(len(rows) == 1 for rows in retained)
+            assert {rows[0]["email"] for rows in retained} == {
+                call["rows"][0]["email"] for call in sent_guest_calls}
+            return
         assert rf2.json()["state"] == "synced"
         all_sent_emails = {
             r.get("email") for call in sent_guest_calls for r in call["rows"] if r.get("email")

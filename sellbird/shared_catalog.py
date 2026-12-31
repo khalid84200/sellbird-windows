@@ -2358,7 +2358,7 @@ class SharedCatalogClient:
                 "status": "committed",
                 "batch_id": str(parsed["batch_id"]),
                 "replayed": bool(parsed.get("replayed", False)),
-                "received": int(parsed.get("received") or len(clean_rows)),
+                "received": parsed.get("received"),
                 "accepted": int(parsed.get("accepted") or 0),
                 "rejected": int(parsed.get("rejected") or 0),
                 "row_errors": list(parsed.get("row_errors") or [])[:25],

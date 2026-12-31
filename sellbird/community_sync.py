@@ -562,6 +562,18 @@ def flush_sync_queue(
                 break
 
             # Verify explicit server confirmation before marking synced and purging payload!
+            if scope == "visitor" and isinstance(resp, dict):
+                accepted, rejected = resp.get("accepted"), resp.get("rejected")
+                errors = resp.get("row_errors", [])
+                failed_ids = {e.get("row_number") for e in errors
+                              if isinstance(e, dict) and type(e.get("row_number")) is int}
+                rejected_rows = [item for item in filtered_rows if item["row_number"] in failed_ids]
+                if (type(accepted) is not int or type(rejected) is not int
+                        or min(accepted, rejected) < 0
+                        or resp.get("received") != len(filtered_rows)
+                        or accepted + rejected != len(filtered_rows)
+                        or not (len(errors) == len(failed_ids) == len(rejected_rows) == rejected)):
+                    resp = None
             if not isinstance(resp, dict) or resp.get("status") != "committed" or not resp.get("batch_id"):
                 err_now = _utc_now()
                 attempts = int(row["attempts"] or 0) + 1
@@ -585,10 +597,12 @@ def flush_sync_queue(
                 accepted = int(resp.get("accepted") or 0)
                 rejected = int(resp.get("rejected") or 0)
                 srv_counters = {"accepted": accepted, "rejected": rejected}
-                final_status = "needs_correction" if (accepted == 0 and rejected > 0) else "synced"
+                final_status = "needs_correction" if rejected > 0 else "synced"
                 err_msg = "Certaines fiches nécessitent une correction avant synchronisation." if final_status == "needs_correction" else ""
                 err_code = "rows_rejected" if final_status == "needs_correction" else ""
-                stored_payload = json.dumps(filtered_rows, ensure_ascii=False) if final_status == "needs_correction" else "[]"
+                if rejected:
+                    filtered_rows = rejected_rows
+                stored_payload = json.dumps(rejected_rows, ensure_ascii=False)
             else:
                 srv_counters = dict(resp.get("counters") or {})
                 final_status = "synced"
