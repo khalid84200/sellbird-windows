@@ -617,7 +617,9 @@ const SCREENS = {
   directory:     {place: 'prospection', pill: 'Ma base'},
   discover:      {place: 'prospection', pill: 'Find prospects'},
   signals:       {place: 'prospection', pill: 'Signals', count: 'nav-signals'},
-  prospects:     {place: 'contacts', pill: 'People'},
+  'contacts-local': {place: 'contacts', pill: 'My contacts', pane: 'directory'},
+  'contacts-discoveries': {place: 'contacts', pill: 'My discoveries', pane: 'directory'},
+  prospects:     {place: 'contacts', pill: 'Follow-up'},
   companies:     {place: 'contacts', pill: 'Companies'},
   person:        {place: 'contacts', parent: 'prospects'},
   outbox:        {place: 'messages', pill: 'Waiting for you', count: 'nav-outbox'},
@@ -786,7 +788,9 @@ function renderScreenNav(id) {
   if (views.length > 1 && s.pill) {
     html += '<div class="pills" role="tablist" aria-label="Views">' + views.map(k =>
       '<button type="button" role="tab" class="pill' + (k === id ? ' on' : '') + '" aria-selected="' + (k === id) +
-      '" onclick="goTab(' + jsq(k) + ')">' + escHtml(SCREENS[k].pill) +
+      '" onclick="goTab(' + jsq(k) + ')">' + escHtml(k === 'prospects' ? mailText('Suivi des contacts', 'Contact follow-up')
+        : k === 'contacts-local' ? mailText('Fiches enregistrées', 'Saved contacts')
+        : k === 'contacts-discoveries' ? mailText('Mes découvertes', 'My discoveries') : uiText(SCREENS[k].pill)) +
       (SCREENS[k].count ? '<span class="nav-count' + (_counts[SCREENS[k].count] > 0 ? ' on' : '') + '" id="' +
         SCREENS[k].count + '">' + (_counts[SCREENS[k].count] > 0 ? _counts[SCREENS[k].count] : '') + '</span>' : '') +
       '</button>').join('') + '</div>';
@@ -794,7 +798,8 @@ function renderScreenNav(id) {
   el.innerHTML = html;
   // A way back goes above the page head; a place's views go under its answer.
   const head = document.querySelector('#' + id + ' .section-head, #' + id + ' .person-head');
-  if (head && !s.parent && s.pill) head.after(el);
+  if (s.pane) document.getElementById('prospection-head').after(el);
+  else if (head && !s.parent && s.pill) head.after(el);
   else if (head) head.before(el);
 }
 
@@ -811,7 +816,8 @@ function showTab(id, opts) {
   _lastScreen[s.place] = id === 'signals' ? 'directory' : id;
   if (id === 'companies') companyDrill = false;
   document.querySelectorAll('.section').forEach(x => x.classList.remove('active'));
-  document.getElementById(id).classList.add('active');
+  const pane = s.pane || id;
+  document.getElementById(pane).classList.add('active');
   document.querySelectorAll('.navitem').forEach(b => {
     const on = b.dataset.place === s.place;
     b.classList.toggle('on', on);
@@ -824,9 +830,12 @@ function showTab(id, opts) {
   const inner = document.getElementById('inner');
   if (inner) inner.classList.toggle('is-card', CARD_SCREENS.includes(id));
   const prospectionHead = document.getElementById('prospection-head');
-  const isProspectionFacade = isProspectionView(id);
+  const isProspectionFacade = isProspectionView(id) || s.pane === 'directory';
+  document.documentElement.classList.toggle('contacts-discoveries', id === 'contacts-discoveries');
   if (prospectionHead) {
     prospectionHead.hidden = !isProspectionFacade;
+    prospectionHead.querySelector('h1').textContent = s.pane ? 'Contacts' : uiText('Prospection');
+    prospectionHead.querySelector('.sb-scope').hidden = Boolean(s.pane);
     if (isProspectionFacade) window.sellbirdProspection?.syncScopeUI?.();
   }
   renderScreenNav(id);
@@ -863,7 +872,7 @@ function showTab(id, opts) {
     if (title && opts.focus !== false) title.focus({preventScroll: true});
   }
   if (fromDrawer) {
-    const target = document.querySelector('#' + id + ' h1') || document.getElementById(id);
+    const target = pageHead || document.getElementById(pane);
     target.tabIndex = -1;
     target.focus({preventScroll: true});
   }
@@ -949,6 +958,8 @@ function loadCurrentTab() {
     case 'log': loadLog(); break;
     case 'signals': loadSignals(); break;
     case 'directory': localDirectory.open(); break;
+    case 'contacts-local': window.sellbirdProspection?.openContacts(false); break;
+    case 'contacts-discoveries': window.sellbirdProspection?.openContacts(true); break;
     case 'discover': loadDiscoverProviders(); break;
     case 'companies': if (!companyDrill) loadCompanies(); break;
     case 'prospects': loadProspects(); break;
@@ -6922,6 +6933,7 @@ document.addEventListener('sellbird-language-change', () => {
     element.textContent = dateLabels[element.dataset.dateFormat](element.dataset.dateValue);
   }
   if (_calData && currentTab === 'calendar') renderCalendarBody(document.getElementById('calendar-body'), _calData);
+  if (SCREENS[currentTab]?.place === 'contacts') renderScreenNav(currentTab);
   if (currentTab === 'prospects' && _prospects.length) renderContacts();
   if (document.getElementById('contact-draft-dialog')?.open) renderContactDraftMeta();
   syncNavDrawerToggle(SCREENS[currentTab] ? SCREENS[currentTab].place : 'today');

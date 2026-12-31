@@ -20,6 +20,7 @@ def test_signals_return_help(browser, lang, width):
     page.evaluate("mode => setTheme(mode)", "dark" if lang == "fr" else "light")
     page.click("#scope-local")
     page.fill("#dir-role", "Maintenance")
+    page.locator('.navitem[data-place="prospection"]').click()
     page.click("#prospection-signals-link")
     expect(page.locator("#signals.active")).to_be_visible()
     btn = page.locator(".sig-decide button").first
@@ -43,7 +44,10 @@ def test_signals_return_help(browser, lang, width):
     expect(tip).to_be_visible()
     page.keyboard.press("Enter")
     expect(page.locator("#directory.active")).to_be_visible()
+    expect(page.locator("#sc-workspace")).to_be_visible()
+    page.locator('.navitem[data-place="contacts"]').click()
     expect(page.locator("#dir-role")).to_have_value("Maintenance")
+    page.locator('.navitem[data-place="prospection"]').click()
     page.click("#prospection-signals-link")
     page.click('.navitem[data-place="prospection"]')
     expect(page.locator("#directory.active")).to_be_visible()

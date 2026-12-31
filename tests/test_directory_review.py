@@ -57,6 +57,10 @@ def test_enlarged_fields_and_chip_selection(browser, tmp_path, theme):
         page.goto(f"{ORIGIN}/#directory")
         page.locator("#scope-local").click()
         page.evaluate("(t) => {sellbirdI18n.setLang('fr'); setTheme(t); document.documentElement.style.fontSize='200%'}", theme)
+        expect(page.locator("#dir-results-head")).to_be_visible()
+        initial_requests = list(requests)
+        assert len(initial_requests) == 1 and initial_requests[0][0] == "search"
+        assert initial_requests[0][1]["country"] == ""
         role = page.locator("#dir-role")
         role.press_sequentially("resp")
         page.locator("#job-title-list [role=option]").first.click()
@@ -64,7 +68,7 @@ def test_enlarged_fields_and_chip_selection(browser, tmp_path, theme):
         expect(page.locator("#dir-active-chips")).to_contain_text("Responsable maintenance")
         assert page.locator(".dir-chip-edit").first.evaluate(
             "e=>getComputedStyle(e).fontSize === getComputedStyle(e.parentElement).fontSize")
-        assert not requests and not external
+        assert requests == initial_requests and not external
         for selector in ("#dir-role", "#dir-city", "#dir-country"):
             assert page.locator(selector).evaluate("e=>e.clientWidth/parseFloat(getComputedStyle(e).fontSize)") >= 8
         assert page.evaluate("document.documentElement.scrollWidth - innerWidth") <= 2
@@ -106,8 +110,8 @@ def test_resume_application_after_reload_and_toggle_favorite(browser, client):
         for visit in range(2):
             if visit:
                 page.reload()
-            q("#scope-local").click()
-            q("#dir-search-btn").click()
+            else:
+                q('.navitem[data-place="contacts"]').click()
             q(".dir-record").filter(has_text="Salma Benani").click()
             q("#dir-compose").click()
             if not visit:

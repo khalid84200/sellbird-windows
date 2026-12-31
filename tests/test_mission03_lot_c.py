@@ -271,6 +271,9 @@ def test_empty_saved_list_can_expand_without_losing_criteria(browser, tmp_path):
     page.goto(f"{ORIGIN}/#directory")
     q = page.locator
     q("#scope-local").click()
+    expect(q("#dir-results-head")).to_be_visible()
+    assert len(requests) == 1 and requests[0]["country"] == ""
+    requests.clear()
     q("#dir-country").select_option("")
     q("#dir-role").fill("Responsable maintenance")
     q("#dir-saved").check()

@@ -174,6 +174,7 @@ def test_unified_prospection_nav_and_signals_return(browser, lang, width, height
     if lang == "fr" and theme == "dark" and os.getenv("LODEGE_QA_CAPTURE_DIR"):
         page.click("#scope-local")
         page.screenshot(path=Path(os.environ["LODEGE_QA_CAPTURE_DIR"]) / "local.png", animations="disabled")
+        page.locator('.navitem[data-place="prospection"]').click()
     # Switch explicitly to shared catalog (server_absent) and measure bar positions
     page.click("#scope-shared")
     expect(page.locator("#sc-workspace")).to_be_visible()

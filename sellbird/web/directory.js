@@ -692,12 +692,12 @@ const localDirectory = (() => {
       renderErrorState(lastErrorState);
     }
   }
-  function openSaved() {
+  function openSaved(savedOnly = true) {
     // Explicit search from Contacts. Clear unrelated filters, including the default country.
     multiTerms = {role: [], city: [], industry: []};
     el('filters').reset();
     el('country').value = '';
-    el('saved').checked = true;
+    el('saved').checked = savedOnly;
     entity = 'people';
     updateEntityTabs();
     queueMicrotask(() => load(1));
@@ -1685,7 +1685,11 @@ const localDirectory = (() => {
       destination: 'community',
       getContext: ctxFn,
       onExit: () => el('uploader').close(),
-      onCommitted: () => { invalidate(); window.sellbirdRefreshSyncBadge?.(false); },
+      onCommitted: () => {
+        if (currentTab === 'contacts-local') load(1);
+        else invalidate();
+        window.sellbirdRefreshSyncBadge?.(false);
+      },
       onCloseDialog: () => { el('uploader')?.close(); },
     });
     return true;

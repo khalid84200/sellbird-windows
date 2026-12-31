@@ -1300,7 +1300,15 @@
 
     // Distinct handling of the 5 connection/error/offline/unauthenticated/empty states
     const connKind = getConnectionStateKind(state.status);
-    if (!state.status?.authenticated && (state.trialResult || state.trialError)) {
+    const discoveriesView = currentTab === 'contacts-discoveries';
+    if (discoveriesView && state.status?.authenticated) {
+      if (titleEl) titleEl.textContent = T('Mes découvertes', 'My discoveries');
+      container.textContent = T('Les fiches découverte sont accessibles en mode visiteur sur ce PC.',
+        'Discovery contacts are available in guest mode on this PC.');
+      return;
+    }
+    if (!state.status?.authenticated && [state.trialResult, state.trialError].some(
+      result => result && Boolean(result.history) === discoveriesView)) {
       renderTrialResults(container, titleEl, selBar, pagBar);
       return;
     }
@@ -5165,7 +5173,7 @@
         + (showAccountCta ? `<button type="button" class="btn btn-primary btn-sm" id="sc-trial-err-account">${esc(T('Mon compte Lodége', 'Your Lodége account'))}</button>` : '')
         + (showOfflineLocal ? `<button type="button" class="btn btn-secondary btn-sm" id="sc-trial-err-local">${esc(T('Mes contacts', 'My contacts'))}</button>` : '')
         + `<button type="button" class="btn btn-ghost btn-sm" id="sc-trial-err-retry">${esc(T('Réessayer', 'Retry'))}</button></div></div>`;
-      if ($('sc-show-history')) $('sc-show-history').onclick = () => runTrialSearch(true);
+      if ($('sc-show-history')) $('sc-show-history').onclick = () => goTab('contacts-discoveries');
       if ($('sc-trial-err-account')) $('sc-trial-err-account').onclick = () => connectToLodegeCatalog();
       if ($('sc-trial-err-local')) $('sc-trial-err-local').onclick = () => chooseScope(false);
       if ($('sc-trial-err-retry')) $('sc-trial-err-retry').onclick = () => runTrialSearch(!!state.trialError?.history);
@@ -5229,7 +5237,7 @@
     container.innerHTML = bannerHtml + (items.length ? cardsHtml : tr?.history
       ? '<p>' + esc(T('Aucune fiche disponible dans votre historique.', 'No available contacts in your history.')) + '</p>'
       : exhausted ? '' : cardsHtml);
-    if ($('sc-show-history')) $('sc-show-history').onclick = () => runTrialSearch(true);
+    if ($('sc-show-history')) $('sc-show-history').onclick = () => goTab('contacts-discoveries');
     container.querySelectorAll('.sc-trial-card-chk').forEach(chk => {
       chk.onchange = () => {
         const ref = chk.dataset.trialRef;
@@ -5273,7 +5281,7 @@
     renderResults();
     try {
       const resp = await req('/api/shared-catalog/trial/search', postJson(history ? {history:true} : body));
-      if (state.status?.authenticated) return;
+      if (state.status?.authenticated || (currentTab === 'contacts-discoveries') !== history) return;
       state.trialResult = {
         history,
         items: Array.isArray(resp.items) ? resp.items : [],
@@ -5311,6 +5319,7 @@
       state.loading = false;
       renderChips();
       renderResults();
+      if (!history && currentTab === 'contacts-discoveries') runTrialSearch(true);
     }
   }
 
@@ -6618,7 +6627,6 @@
   function startFileImport(files) {
     if (!files?.length) return;
     chooseScope(false);
-    if (!$('directory').classList.contains('active')) showTab('directory');
     localDirectory.openImport(files, communityContext);
   }
   function openImportOptions() {
@@ -8633,9 +8641,7 @@
 
     // Open 6-Step Import Wizard from BOTH Prospection → Ma base AND Contacts
     $('contacts-private-list').onclick = () => {
-      chooseScope(false);
-      showTab('directory');
-      localDirectory.openSaved();
+      goTab('contacts-local');
     };
     $('import-choice').onclose = () => {
       if (!openingNextImportDialog) restoreImportFocus();
@@ -9256,9 +9262,9 @@
     }
   }
 
-  let activeScopeShared = true;
+  let localContactsOpened = false;
   function syncScopeUI() {
-    const shared = activeScopeShared;
+    const shared = currentTab !== 'contacts-local';
     const signals = !!document.querySelector('#signals.active');
     const external = !!document.querySelector('#discover.active');
     const current = signals ? 'prospection-signals-link' : external ? 'scope-external'
@@ -9281,16 +9287,29 @@
     $('sc-workspace').hidden = !shared;
   }
   function chooseScope(shared) {
-    activeScopeShared = Boolean(shared);
     if (!shared) stopCollectionPoll();
-    if (typeof goTab === 'function' && !document.querySelector('#directory.active')) {
-      goTab('directory');
-    }
-    syncScopeUI();
+    const route = shared ? 'directory' : 'contacts-local';
+    if (currentTab !== route) goTab(route);
+    else syncScopeUI();
   }
+  function openContacts(discoveries) {
+    syncScopeUI();
+    if (discoveries) {
+      runTrialSearch(true);
+      return;
+    }
+    if (!localContactsOpened) {
+      localContactsOpened = true;
+      localDirectory.openSaved(false);
+    }
+  }
+
   function init() {
+    if (currentTab === 'contacts-local' || currentTab === 'contacts-discoveries') {
+      openContacts(currentTab === 'contacts-discoveries');
+    }
     $('scope-local').onclick = () => { chooseScope(false); };
-    $('sc-history').onclick = () => { chooseScope(true); runTrialSearch(true); };
+    $('sc-history').onclick = () => goTab('contacts-discoveries');
     $('scope-shared').onclick = () => {
       chooseScope(true);
       if (state.trialResult?.history || state.trialError?.history) {
@@ -9405,6 +9424,7 @@
       renderChips();
       renderResults();
     },
-    getScope: () => (activeScopeShared ? 'shared' : 'local'),
+    getScope: () => (currentTab === 'contacts-local' ? 'local' : 'shared'),
+    openContacts,
   };
 })();

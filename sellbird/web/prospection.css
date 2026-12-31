@@ -2465,3 +2465,7 @@ html[data-ai="off"] .brand-tools { margin-left:auto; }
 .ib-notice.good { border-color:#2e7d32; background:#eaf6ed; color:#184f2b; }
 .ib-notice.warn { border-color:#b26a00; background:#fff6e5; color:#6b3e00; }
 .ib-notice.bad { border-color:#c62828; background:#fdecec; color:#7f1d1d; }
+
+/* Discovery history uses the catalog cards without the new-search controls. */
+.contacts-discoveries #sc-workspace .sc-layout { grid-template-columns: minmax(0, 1fr); }
+.contacts-discoveries :is(#sc-filters-panel, #sc-filters-toggle, #sc-search-btn, #sc-active-chips) { display: none; }

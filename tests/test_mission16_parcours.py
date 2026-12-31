@@ -539,6 +539,7 @@ def test_m16_e2e_full_journey_trial_account_and_draft_campaign(browser):
     expect(page.locator("#sc-user-meta")).to_contain_text("Vous avez consulté vos 20 fiches gratuites")
 
     # Navigation to External sources and Signals with return
+    page.locator('.navitem[data-place="prospection"]').click()
     page.click("#scope-external")
     expect(page.locator("#discover.active")).to_be_visible()
     page.click("#prospection-signals-link")

@@ -156,7 +156,7 @@ def test_windows_firebase_dialog_preserves_filters_and_clears_password(browser):
     page.goto(f"{ORIGIN}/#directory")
     page.locator("#scope-local").click()
     page.locator("#dir-role").fill("Responsable maintenance")
-    page.locator("#scope-shared").click()
+    page.locator('.navitem[data-place="prospection"]').click()
     login = page.locator("#sc-connect-lodege-btn")
     login.click()
     email, password = page.locator("#sc-email"), page.locator("#sc-password")
