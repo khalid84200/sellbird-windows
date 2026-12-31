@@ -4,9 +4,23 @@
 import hashlib
 import json
 import re
+import ssl
 from PyInstaller.utils.win32 import versioninfo as vi
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all, collect_submodules
+
+_ssl_source = Path(ssl.__file__).read_text(encoding="utf-8")
+if "codex-rejected-cas.pem" in _ssl_source:
+    raise SystemExit(
+        "Refusing to bundle a patched Python ssl.py (codex-rejected-cas.pem). "
+        "Build with standard Windows CPython (.venv)."
+    )
+try:
+    ssl.create_default_context()
+except Exception as _ssl_exc:
+    raise SystemExit(
+        f"Refusing to bundle Python runtime with broken SSL context: {_ssl_exc}"
+    )
 
 ROOT = Path(SPECPATH)
 

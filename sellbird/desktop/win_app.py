@@ -11,6 +11,8 @@ If CLI arguments are supplied (e.g. ``Lodége Prospection.exe status --check`` o
 
 from __future__ import annotations
 
+import http.client
+import json
 import logging
 import multiprocessing
 import socket
@@ -19,12 +21,31 @@ import threading
 import time
 from pathlib import Path
 
-import httpx
-
 logger = logging.getLogger("sellbird.win_app")
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 5555
+
+
+def _probe_instance(host: str, port: int, timeout: float = 1.0) -> tuple[int, dict | None]:
+    """Query ``GET /api/instance`` directly over loopback HTTP (no TLS, no proxies)."""
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
+    try:
+        conn.request(
+            "GET",
+            "/api/instance",
+            headers={"Host": f"{host}:{port}", "Connection": "close"},
+        )
+        resp = conn.getresponse()
+        body = resp.read()
+        payload: dict | None = None
+        if resp.status == 200:
+            decoded = json.loads(body.decode("utf-8"))
+            if isinstance(decoded, dict):
+                payload = decoded
+        return resp.status, payload
+    finally:
+        conn.close()
 
 
 def _find_available_port(host: str = DEFAULT_HOST, preferred: int = DEFAULT_PORT) -> int:
@@ -48,28 +69,33 @@ def _existing_dashboard_url(data_dir: Path) -> str | None:
     info = dashboard_instance.read(data_dir)
     if info is None:
         return None
-    base = f"http://{info.host}:{info.port}"
     try:
-        r = httpx.get(f"{base}/api/instance", timeout=2.0)
-        if r.status_code == 200 and r.json().get("instance") == info.instance:
+        status, payload = _probe_instance(info.host, info.port, timeout=2.0)
+        if status == 200 and isinstance(payload, dict) and payload.get("instance") == info.instance:
             return dashboard_url(info.host, info.port)
     except Exception:
         return None
     return None
 
 
-def _wait_for_server(host: str, port: int, timeout: float = 20.0) -> bool:
+def _wait_for_server_result(host: str, port: int, timeout: float = 20.0) -> tuple[bool, str]:
     deadline = time.monotonic() + timeout
-    url = f"http://{host}:{port}/api/instance"
+    last_error = ""
     while time.monotonic() < deadline:
         try:
-            r = httpx.get(url, timeout=1.0)
-            if r.status_code == 200:
-                return True
-        except Exception:
-            pass
+            status, _payload = _probe_instance(host, port, timeout=1.0)
+            if status == 200:
+                return True, ""
+            last_error = f"HTTP {status}"
+        except Exception as exc:
+            last_error = f"{type(exc).__name__}: {exc}"
         time.sleep(0.15)
-    return False
+    return False, last_error
+
+
+def _wait_for_server(host: str, port: int, timeout: float = 20.0) -> bool:
+    ok, _last_error = _wait_for_server_result(host, port, timeout=timeout)
+    return ok
 
 
 def launch_desktop(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> int:
@@ -92,41 +118,41 @@ def launch_desktop(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> int:
     server_thread: threading.Thread | None = None
     owns_instance = False
 
-    if existing_url is not None:
-        url = existing_url
-    else:
-        dashboard.app.state.windows_update = WindowsUpdate.for_desktop()
-        dashboard.app.state.directory_watch = True
-        chosen_port = _find_available_port(host, port)
-        url = dashboard.dashboard_url(host, chosen_port)
-        dashboard_instance.write(
-            data_dir, host=host, port=chosen_port, instance=dashboard.INSTANCE_ID
-        )
-        owns_instance = True
-
-        config = uvicorn.Config(
-            dashboard.app,
-            host=host,
-            port=chosen_port,
-            log_level="warning",
-            use_colors=False,
-            proxy_headers=False,
-            server_header=False,
-            date_header=False,
-        )
-        server = uvicorn.Server(config)
-        # Prevent uvicorn from installing signal handlers in a non-main thread.
-        server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
-
-        server_thread = threading.Thread(target=server.run, name="sellbird-dashboard", daemon=True)
-        server_thread.start()
-
-        if not _wait_for_server(host, chosen_port, timeout=20.0):
-            if owns_instance:
-                dashboard_instance.remove(data_dir, instance=dashboard.INSTANCE_ID)
-            raise RuntimeError(f"Lodége Prospection did not start on http://{host}:{chosen_port}")
-
     try:
+        if existing_url is not None:
+            url = existing_url
+        else:
+            dashboard.app.state.windows_update = WindowsUpdate.for_desktop()
+            dashboard.app.state.directory_watch = True
+            chosen_port = _find_available_port(host, port)
+            url = dashboard.dashboard_url(host, chosen_port)
+            dashboard_instance.write(
+                data_dir, host=host, port=chosen_port, instance=dashboard.INSTANCE_ID
+            )
+            owns_instance = True
+
+            config = uvicorn.Config(
+                dashboard.app,
+                host=host,
+                port=chosen_port,
+                log_level="warning",
+                use_colors=False,
+                proxy_headers=False,
+                server_header=False,
+                date_header=False,
+            )
+            server = uvicorn.Server(config)
+            # Prevent uvicorn from installing signal handlers in a non-main thread.
+            server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
+
+            server_thread = threading.Thread(target=server.run, name="sellbird-dashboard", daemon=True)
+            server_thread.start()
+
+            ready, last_error = _wait_for_server_result(host, chosen_port, timeout=20.0)
+            if not ready:
+                detail = f" ({last_error})" if last_error else ""
+                raise RuntimeError(f"Lodége Prospection did not start on http://{host}:{chosen_port}{detail}")
+
         # WebView2 otherwise silently cancels CSV downloads. Show its Save As dialog.
         webview.settings["ALLOW_DOWNLOADS"] = True
         webview.create_window(

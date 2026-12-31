@@ -1,6 +1,6 @@
 ﻿; Inno Setup script for Sellbird (Windows Antigravity Edition)
 #define MyAppName "Lodége Prospection"
-#define MyAppVersion "0.5.36"
+#define MyAppVersion "0.5.37"
 #define MyAppPublisher "Lodége"
 #define MyAppURL "https://github.com/khalid84200/sellbird-windows"
 #define MyAppExeName "Lodége Prospection.exe"
