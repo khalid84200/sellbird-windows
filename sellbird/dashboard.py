@@ -4564,6 +4564,13 @@ async def analyze_import_batch_route(request: Request):
             resolutions=body.get("resolutions") if isinstance(body.get("resolutions"), dict) else None,
             owner_context=owner_ctx,
         )
+        if result["destination"] == "community" and owner_ctx.get("authenticated"):
+            try:
+                result["import_terms_accepted"] = (
+                    db_path.with_name("import-terms.txt").read_bytes() == b"lodege-import-v1"
+                )
+            except OSError:
+                result["import_terms_accepted"] = False
         return JSONResponse({"success": True, **result}, headers={"Cache-Control": "no-store"})
     except ImportBatchError as exc:
         return _batch_error_response(exc)

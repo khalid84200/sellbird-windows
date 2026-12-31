@@ -1,6 +1,6 @@
 ﻿; Inno Setup script for Sellbird (Windows Antigravity Edition)
 #define MyAppName "Lodége Prospection"
-#define MyAppVersion "0.5.33"
+#define MyAppVersion "0.5.34"
 #define MyAppPublisher "Lodége"
 #define MyAppURL "https://github.com/khalid84200/sellbird-windows"
 #define MyAppExeName "Lodége Prospection.exe"
@@ -66,6 +66,8 @@ Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChang
 Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Check: IsSellbirdUpdate; Flags: nowait postinstall skipifnotsilent runasoriginaluser
 
 [CustomMessages]
+french.ImportRule=Conditions du service Lodége Prospection — Partage des contacts%n%nLors d’un import standard avec un compte connecté, le bouton Importer ajoute automatiquement les fiches professionnelles admissibles à la base commune Lodége, sans confirmation supplémentaire. Les autres utilisateurs et les visiteurs (dans la limite de 20 fiches) peuvent rechercher ces informations, y compris le nom, le poste, l’entreprise, le lieu de travail, l’e-mail professionnel et le profil LinkedIn.%n%nLes notes, les téléphones et le fichier source restent privés. Importez uniquement des données que vous pouvez partager et respectez les oppositions des personnes concernées. Pour un import privé, choisissez « Mes contacts uniquement ». Aucun partage rétroactif.%n%nCette règle concerne le service en ligne pour ce profil Windows. La licence du logiciel ci-dessous reste inchangée.%n%n
+english.ImportRule=Lodége Prospection service terms — Contact sharing%n%nWhen signed in, clicking Import in the standard flow automatically adds eligible business contacts to the shared Lodége database without further confirmation. Other users and visitors (up to 20 records) can search these details, including name, role, company, work location, professional email and LinkedIn profile.%n%nNotes, phone numbers and the file remain private. Only import information you can share and respect objections. For private imports choose My contacts only. Prior imports are not shared retroactively.%n%nThis rule covers the online service for this Windows profile. The software license below remains unchanged.%n%n
 english.ForceCloseSellbird=Lodége Prospection is still running from the installation folder. Save any work you can. Do you want to force it to close so the update can continue?
 french.ForceCloseSellbird=Lodége Prospection fonctionne toujours depuis le dossier d’installation. Enregistrez votre travail si possible. Voulez-vous forcer sa fermeture pour poursuivre la mise à jour ?
 english.SellbirdStillRunning=The installed copy of Lodége Prospection is still running. Close it, then run the installer again.
@@ -88,6 +90,32 @@ type
     CanTerminate: Boolean;
   end;
   TSellbirdProcesses = array of TSellbirdProcess;
+
+var
+  TermsDisplayed: Boolean;
+
+function ImportTermsPath: String;
+begin
+  Result := ExpandConstant('{userappdata}\sellbird\data\import-terms.txt');
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpLicense) and not WizardSilent and not TermsDisplayed then
+  begin
+    WizardForm.LicenseMemo.Lines.Insert(0, CustomMessage('ImportRule'));
+    WizardForm.LicenseMemo.SelStart := 0;
+    TermsDisplayed := True;
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssPostInstall) and not WizardSilent and TermsDisplayed and
+     WizardForm.LicenseAcceptedRadio.Checked then
+    if ForceDirectories(ExtractFileDir(ImportTermsPath)) then
+      SaveStringToFile(ImportTermsPath, 'lodege-import-v1', False);
+end;
 
 function OpenProcess(Access: DWORD; InheritHandle: Boolean; ProcessId: DWORD): THandle;
   external 'OpenProcess@kernel32.dll stdcall';

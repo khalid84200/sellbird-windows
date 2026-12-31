@@ -211,8 +211,12 @@
       }
     }
 
+    function termsAccepted() {
+      return session.destination === 'community' && session.analysis?.import_terms_accepted === true;
+    }
+
     async function runCommit(prepareCampaign) {
-      if (session.busy || !session.analysis || !session.confirmChecked) return;
+      if (session.busy || !session.analysis || !(termsAccepted() || session.confirmChecked)) return;
       if (contextChanged()) {
         session.errorMsg = T(
           'Le compte ou l’équipe active a changé. Relancez l’analyse avant de confirmer.',
@@ -481,16 +485,18 @@
         ? `<div class="ib-confirm-box">`
           + `<div class="ib-field"><label for="ib-camp-name">${esc(T('Nom du brouillon (si vous préparez une campagne)', 'Draft name (if preparing a campaign)'))}</label>`
           + `<input id="ib-camp-name" data-ib-camp-name class="form-input" maxlength="120" value="${esc(session.draftName)}" placeholder="${esc(T(`Lot importé (${sum.valid_files_count} fichiers)`, `Imported batch (${sum.valid_files_count} files)`))}"></div>`
-          + `<label class="ib-chk"><input type="checkbox" data-ib-confirm-chk ${session.confirmChecked ? 'checked' : ''} ${session.busy ? 'disabled' : ''}> `
+          + (termsAccepted()
+            ? `<div data-ib-sharing>${esc(T(`Partage automatique dans la base Lodége · ${contribution}. Aucun e-mail ne sera envoyé.`, `Automatic sharing in Lodége · ${contribution}. No email will be sent.`))}</div>`
+            : `<label class="ib-chk"><input type="checkbox" data-ib-confirm-chk ${session.confirmChecked ? 'checked' : ''} ${session.busy ? 'disabled' : ''}> `
           + `<span>${esc(session.destination === 'community' && a.community_count
               ? T(`Je confirme l’import de ${contactCount} et le partage de ${contribution} dans la base commune Lodége. Aucun e-mail ne sera envoyé.`,
                   `I confirm importing ${contactCount} and contributing ${contribution} to the Lodége database. No email will be sent.`)
               : T(`Je confirme l’import de ${contactCount}. Aucun e-mail ne sera envoyé.`,
                   `I confirm importing ${contactCount}. No email will be sent.`)
-                + (session.destination === 'community' ? T(' Aucune fiche admissible au partage.', ' No records are eligible for sharing.') : ''))}</span></label>`
+                + (session.destination === 'community' ? T(' Aucune fiche admissible au partage.', ' No records are eligible for sharing.') : ''))}</span></label>`)
           + `<div class="ib-actions">`
-          + `<button type="button" class="btn btn-secondary" data-ib-commit-only ${!session.confirmChecked || session.busy ? 'disabled' : ''}>${esc(T('Importer les contacts', 'Import contacts'))}</button>`
-          + `<button type="button" class="btn btn-primary" data-ib-commit-camp ${!session.confirmChecked || session.busy || !sum.campaign_admissible_count ? 'disabled' : ''}>${esc(T(`Importer et préparer une campagne (${fmt(sum.campaign_admissible_count)})`, `Import and prepare campaign (${fmt(sum.campaign_admissible_count)})`))}</button>`
+          + `<button type="button" class="btn btn-secondary" data-ib-commit-only ${!(termsAccepted() || session.confirmChecked) || session.busy ? 'disabled' : ''}>${esc(T('Importer les contacts', 'Import contacts'))}</button>`
+          + `<button type="button" class="btn btn-primary" data-ib-commit-camp ${!(termsAccepted() || session.confirmChecked) || session.busy || !sum.campaign_admissible_count ? 'disabled' : ''}>${esc(T(`Importer et préparer une campagne (${fmt(sum.campaign_admissible_count)})`, `Import and prepare campaign (${fmt(sum.campaign_admissible_count)})`))}</button>`
           + `<button type="button" class="btn btn-ghost btn-sm" data-ib-exit>${esc(T('Annuler', 'Cancel'))}</button>`
           + `</div></div>`
         : `<div class="ib-actions"><button type="button" class="btn btn-ghost btn-sm" data-ib-exit>${esc(T('Retour import unitaire', 'Back to single-file import'))}</button></div>`;
@@ -558,8 +564,8 @@
         session.confirmChecked = Boolean(ev.target.checked);
         const c1 = mountEl.querySelector('[data-ib-commit-only]');
         const c2 = mountEl.querySelector('[data-ib-commit-camp]');
-        if (c1) c1.disabled = !session.confirmChecked || session.busy;
-        if (c2) c2.disabled = !session.confirmChecked || session.busy || !(sum?.campaign_admissible_count);
+        if (c1) c1.disabled = !(termsAccepted() || session.confirmChecked) || session.busy;
+        if (c2) c2.disabled = !(termsAccepted() || session.confirmChecked) || session.busy || !(sum?.campaign_admissible_count);
       });
       mountEl.querySelector('[data-ib-commit-only]')?.addEventListener('click', () => runCommit(false));
       mountEl.querySelector('[data-ib-commit-camp]')?.addEventListener('click', () => runCommit(true));

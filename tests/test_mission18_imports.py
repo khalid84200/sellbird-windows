@@ -751,6 +751,15 @@ def test_m18_api_offline_shared_preview_context_change_and_17b_campaign_draft(tm
                 "destination": "community"}
         seen_server_payloads.clear()
         plan = tc.post("/api/imports/batch/analyze", headers=headers, json=data).json()
+        assert plan["import_terms_accepted"] is False
+        marker = db_path.with_name("import-terms.txt")
+        marker.write_bytes(b"lodege-import-v0")
+        assert tc.post("/api/imports/batch/analyze", headers=headers, json=data).json()["import_terms_accepted"] is False
+        marker.write_bytes(b"lodege-import-v1")
+        plan = tc.post("/api/imports/batch/analyze", headers=headers, json=data).json()
+        assert plan["import_terms_accepted"] is True
+        local = tc.post("/api/imports/batch/analyze", headers=headers, json={**data, "destination": "private"})
+        assert "import_terms_accepted" not in local.json()
         assert not seen_server_payloads
         # Row 2 opted out. Row 3 has the same profile as the earlier import
         # but a different address, so it must not enter the database either.
