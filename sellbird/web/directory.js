@@ -94,6 +94,13 @@ const localDirectory = (() => {
   let activeDraftKind = 'commercial';
   let draftEdits = {commercial: null, application: null};
   let multiTerms = {role: [], city: [], industry: []};
+  // Mission 21B: Personal lists, tags, and explicit selection state (strictly local to this PC).
+  let personalLists = [], personalTags = [], favoritesCount = 0;
+  let activeListId = '', selectedTagIds = new Set(), tagMode = 'all';
+  let selectedCardIds = new Set(), selectionAllFiltered = false;
+  let lastFilteredSnapshot = null, bulkBusy = false, listsDialogBusy = false, tagsDialogBusy = false;
+  let listMergeState = null, listDeleteState = null, bulkListMode = 'add', dialogTriggerEl = null;
+  let lastBulkFeedback = {msg: '', isError: false};
   let cachedRoleTitles = [], roleTitlesLoaded = false, roleSuggestIdx = -1, roleSuggestItems = [];
   let rolePickerPending = false, roleSuggestTimer = 0;
   const notice = (msg, error = false) => {
@@ -125,8 +132,109 @@ const localDirectory = (() => {
         else delete raw[key];
       }
     }
-    return {...raw, entity, keywords: (el('query')?.value || '').trim()};
+    const out = {...raw, entity, keywords: (el('query')?.value || '').trim()};
+    if (activeListId) out.list_id = activeListId;
+    if (selectedTagIds.size) {
+      out.tag_ids = [...selectedTagIds];
+      out.tag_mode = tagMode;
+    }
+    return out;
   };
+  function clearSelection(hideFeedback = false) {
+    selectedCardIds.clear();
+    selectionAllFiltered = false;
+    if (hideFeedback) lastBulkFeedback = {msg: '', isError: false};
+    updateBulkBar();
+  }
+  function setBulkFeedback(msg, isError = false) {
+    lastBulkFeedback = {msg: msg || '', isError: Boolean(isError)};
+    const box = el('bulk-feedback');
+    if (!box) return;
+    box.textContent = lastBulkFeedback.msg;
+    box.classList.toggle('is-error', lastBulkFeedback.isError);
+    box.hidden = !lastBulkFeedback.msg;
+  }
+  function syncPersonalCatalogUI() {
+    const favBadge = el('fav-count');
+    if (favBadge) {
+      favBadge.textContent = fmt(favoritesCount);
+      favBadge.hidden = !favoritesCount && !data;
+    }
+    const sel = el('list-filter');
+    if (sel) {
+      const keep = activeListId;
+      sel.innerHTML = `<option value="">${esc(T('Toutes les fiches enregistrées', 'All saved contacts'))}</option>`
+        + personalLists.map(l =>
+          `<option value="${esc(l.id)}" data-no-i18n>${esc(l.name)} (${fmt(l.member_count)})</option>`
+        ).join('');
+      if (keep && personalLists.some(l => l.id === keep)) sel.value = keep;
+      else { sel.value = ''; if (keep && !personalLists.some(l => l.id === keep)) activeListId = ''; }
+    }
+    const wrap = el('tag-filter-wrap');
+    if (wrap) {
+      wrap.innerHTML = personalTags.map(t => {
+        const pressed = selectedTagIds.has(t.id);
+        return `<button type="button" class="dir-tag-pill" data-dir-tag-filter="${esc(t.id)}" aria-pressed="${pressed}" data-no-i18n>${esc(t.name)} (${fmt(t.card_count)})</button>`;
+      }).join('');
+    }
+    const modeSel = el('tag-mode');
+    if (modeSel) {
+      modeSel.hidden = selectedTagIds.size < 2;
+      modeSel.value = tagMode;
+    }
+  }
+  function updateBulkBar() {
+    const bar = el('bulk-bar');
+    if (!bar) return;
+    const total = Number(data?.total || 0);
+    const items = data?.items || [];
+    bar.hidden = !data || total === 0;
+    if (bar.hidden) return;
+    const pageIds = items.map(c => c.id);
+    const allPageSelected = pageIds.length > 0 && (selectionAllFiltered || pageIds.every(id => selectedCardIds.has(id)));
+    if (el('sel-page')) el('sel-page').checked = allPageSelected;
+    const selAllBtn = el('sel-all-filtered');
+    if (selAllBtn) {
+      selAllBtn.textContent = T(`Tout sélectionner (${fmt(total)} filtrées)`, `Select all filtered (${fmt(total)})`);
+      selAllBtn.hidden = total <= pageIds.length && selectionAllFiltered;
+    }
+    const effCount = selectionAllFiltered ? total : selectedCardIds.size;
+    const sumEl = el('sel-summary');
+    if (sumEl) {
+      if (!effCount) {
+        sumEl.textContent = T('0 sélectionnée', '0 selected');
+      } else if (selectionAllFiltered) {
+        sumEl.textContent = T(`${fmt(total)} fiche${total > 1 ? 's' : ''} (tous les résultats filtrés)`, `${fmt(total)} card${total > 1 ? 's' : ''} (all filtered results)`);
+      } else {
+        sumEl.textContent = T(`${fmt(effCount)} fiche${effCount > 1 ? 's' : ''} sélectionnée${effCount > 1 ? 's' : ''} (coche manuelle)`, `${fmt(effCount)} card${effCount > 1 ? 's' : ''} selected (manual)`);
+      }
+    }
+    const hasSel = effCount > 0 && !bulkBusy;
+    for (const id of ['bulk-add-list', 'bulk-remove-list', 'bulk-tags', 'bulk-campaign-commercial', 'bulk-campaign-application']) {
+      if (el(id)) el(id).disabled = !hasSel;
+    }
+    if (el('sel-clear')) el('sel-clear').disabled = !effCount || bulkBusy;
+    setBulkFeedback(lastBulkFeedback.msg, lastBulkFeedback.isError);
+  }
+  function currentSelectionPayload() {
+    if (selectionAllFiltered) {
+      return {scope: 'filtered', filters: lastFilteredSnapshot || filters()};
+    }
+    return {scope: 'ids', card_ids: [...selectedCardIds]};
+  }
+  function currentSelectionLabel() {
+    const total = Number(data?.total || 0);
+    if (selectionAllFiltered) {
+      return T(`${fmt(total)} fiche${total > 1 ? 's' : ''} (tous les résultats filtrés)`, `${fmt(total)} card${total > 1 ? 's' : ''} (all filtered results)`);
+    }
+    const n = selectedCardIds.size;
+    return T(`${fmt(n)} fiche${n > 1 ? 's' : ''} sélectionnée${n > 1 ? 's' : ''}`, `${fmt(n)} selected card${n > 1 ? 's' : ''}`);
+  }
+  function restoreDialogFocus(fallbackId = 'manage-lists-btn') {
+    const target = dialogTriggerEl && dialogTriggerEl.isConnected ? dialogTriggerEl : el(fallbackId);
+    dialogTriggerEl = null;
+    target?.focus?.({preventScroll: true});
+  }
   function updateEntityTabs() {
     const peopleBtn = el('tab-people');
     const compBtn = el('tab-companies');
@@ -175,6 +283,16 @@ const localDirectory = (() => {
     }
     if (c.saved) {
       chips.push(`<span class="sc-chip">${esc(T('Ma liste uniquement', 'My list only'))}<button type="button" data-dir-rm="saved" aria-label="${esc(T('Retirer Ma liste uniquement', 'Remove My list only'))}">×</button></span>`);
+    }
+    if (activeListId) {
+      const lst = personalLists.find(l => l.id === activeListId);
+      const lName = lst ? lst.name : activeListId;
+      chips.push(`<span class="sc-chip">${esc(T('Liste', 'List'))} : <span data-no-i18n>${esc(lName)}</span><button type="button" data-dir-rm="list_id" aria-label="${esc(T('Retirer le filtre liste', 'Remove list filter'))} ${esc(lName)}">×</button></span>`);
+    }
+    for (const tid of selectedTagIds) {
+      const tg = personalTags.find(t => t.id === tid);
+      const tName = tg ? tg.name : tid;
+      chips.push(`<span class="sc-chip">${esc(T('Étiquette', 'Tag'))} : <span data-no-i18n>${esc(tName)}</span><button type="button" data-dir-rm="tag" data-dir-rm-tag="${esc(tid)}" aria-label="${esc(T('Retirer l’étiquette', 'Remove tag'))} ${esc(tName)}">×</button></span>`);
     }
     if (c.state) {
       chips.push(`<span class="sc-chip">${esc(T('Historique', 'History'))} : ${esc(stateFilterLabel(c.state))}<button type="button" data-dir-rm="state" aria-label="${esc(T('Retirer le filtre historique', 'Remove history filter'))}">×</button></span>`);
@@ -518,6 +636,10 @@ const localDirectory = (() => {
   function render(d) {
     lastErrorState = null;
     loadingList = false;
+    if (Array.isArray(d.personal_lists)) personalLists = d.personal_lists;
+    if (Array.isArray(d.personal_tags)) personalTags = d.personal_tags;
+    if (typeof d.favorites_count === 'number') favoritesCount = d.favorites_count;
+    syncPersonalCatalogUI();
     el('start').hidden = true;
     el('pages').hidden = !d.total;
     el('results-head').hidden = false;
@@ -569,7 +691,7 @@ const localDirectory = (() => {
       const l3 = T('Contact', 'Contact');
       const l4 = T('Statut', 'Status');
       el('list').innerHTML =
-        `<div class="dir-row dir-head"><span>${esc(h1)}</span><span>${esc(h2)}</span><span>${esc(h3)}</span><span>${esc(h4)}</span><span class="dir-head-action" aria-hidden="true"></span></div>` +
+        `<div class="dir-row dir-head"><span class="dir-head-chk" aria-hidden="true"></span><span>${esc(h1)}</span><span>${esc(h2)}</span><span>${esc(h3)}</span><span>${esc(h4)}</span><span class="dir-head-action" aria-hidden="true"></span></div>` +
         d.items.map((c, i) => {
           const isCompanyOnly = !c.name && !c.email && !c.linkedin;
           const mainTitle = byCompany ? (c.company || T('Entreprise sans nom', 'Unnamed company')) : (c.name || c.company || c.email || T('Nom inconnu', 'Unknown name'));
@@ -581,6 +703,8 @@ const localDirectory = (() => {
           const hasDraft = hasAnySavedDraft(c);
           const savedBadge = saved ? ` <span class="dir-status dir-saved-badge">${esc(T('Ma liste', 'My list'))}</span>` : '';
           const draftBadge = hasDraft ? ` <span class="dir-status dir-draft-badge">${esc(T('Brouillon', 'Draft'))}</span>` : '';
+          const listBadges = (c.lists || []).map(l => ` <span class="dir-status dir-list-badge" data-no-i18n dir="auto">${esc(l.name)}</span>`).join('');
+          const tagBadges = (c.tags || []).map(t => ` <span class="dir-status dir-tag-badge" data-no-i18n dir="auto">#${esc(t.name)}</span>`).join('');
           const q = qualityInfo(c);
           const primaryContact = byCompany ? (c.company_phone || c.email || c.phone || '—') : (c.email || c.phone || '—');
           const altChannels = [
@@ -590,6 +714,7 @@ const localDirectory = (() => {
           ].filter(Boolean).join(' · ');
           const noCallBadge = c.no_call === 'yes' ? ` <span class="dir-status dir-flag-bad">${esc(T('Ne pas appeler', 'Do not call'))}</span>` : '';
           const isActive = activeCardId !== null && c.id === activeCardId;
+          const isChecked = selectionAllFiltered || selectedCardIds.has(c.id);
           const favName = c.name || c.company || T('cette fiche', 'this record');
           const favLabel = saved
             ? T(`Retirer ${favName} de ma liste`, `Remove ${favName} from my list`)
@@ -599,8 +724,9 @@ const localDirectory = (() => {
             ? T('Déjà contacté (CSV)', 'Contacted (CSV)')
             : stateLabel(c.state);
           return `<div class="dir-item${isActive ? ' is-active' : ''}" data-card-id="${c.id}">
+            <label class="dir-row-chk-wrap"><input type="checkbox" class="dir-row-chk" data-chk-id="${c.id}"${isChecked ? ' checked' : ''} aria-label="${esc(T('Sélectionner', 'Select'))} ${esc(favName)}"></label>
             <button type="button" class="dir-row dir-record" data-i="${i}" data-card-id="${c.id}"${isActive ? ' aria-current="true"' : ''}>
-              <span class="dir-identity"><span class="dir-col-label">${esc(l1)}</span>${monogram(byCompany ? c.company : c.name)}<strong data-no-i18n dir="auto">${escHtml(mainTitle)}</strong>${(savedBadge || draftBadge) ? `<span class="dir-row-badges">${savedBadge}${draftBadge}</span>` : ''}<small class="dir-role-sub" data-no-i18n dir="auto">${escHtml(mainSub)}</small></span>
+              <span class="dir-identity"><span class="dir-col-label">${esc(l1)}</span>${monogram(byCompany ? c.company : c.name)}<strong data-no-i18n dir="auto">${escHtml(mainTitle)}</strong>${(savedBadge || draftBadge || listBadges || tagBadges) ? `<span class="dir-row-badges">${savedBadge}${draftBadge}${listBadges}${tagBadges}</span>` : ''}<small class="dir-role-sub" data-no-i18n dir="auto">${escHtml(mainSub)}</small></span>
               <span class="dir-col-company"><span class="dir-col-label">${esc(l2)}</span><strong class="dir-company-main" data-no-i18n dir="auto">${escHtml(loc.primary)}</strong><small data-no-i18n dir="auto">${escHtml(loc.secondary)}</small></span>
               <span class="dir-col-contact"><span class="dir-col-label">${esc(l3)}</span><span class="dir-contact-main" data-no-i18n>${escHtml(primaryContact)}</span><small class="dir-contact-meta"><span class="dir-status dir-qual ${q.cls}">${esc(q.label)}</span>${noCallBadge}${altChannels ? ` <span class="dir-alt-channels" data-no-i18n>${escHtml(altChannels)}</span>` : ''}</small></span>
               <span class="dir-col-status"><span class="dir-col-label">${esc(l4)}</span><b class="dir-status dir-${c.state}">${esc(displayState)}</b><small>${escHtml(updatedLabel)}</small></span>
@@ -661,13 +787,17 @@ const localDirectory = (() => {
           `Page ${d.page} / ${totalPages} · ${fmt(startIdx)}–${fmt(endIdx)} of ${fmt(d.total)}`)
       : `0 / 0`;
     el('history').textContent = d.last ? T('Dernier import · ', 'Latest import · ') + d.last.source + ' · ' + date(d.last.imported) : '';
+    updateBulkBar();
   }
   async function load(page = 1, {restoreFocus = null, scrollTop = false} = {}) {
     const rev = ++revision;
+    const reqFilters = {...filters(), page};
+    lastFilteredSnapshot = {...reqFilters};
     // A locale change must not replace a pending request or error with the previous page.
     data = null;
     el('pages').hidden = true;
     el('results-head').hidden = true;
+    if (el('bulk-bar')) el('bulk-bar').hidden = true;
     for (const id of ['stats', 'coverage']) el(id).replaceChildren();
     loadingList = true;
     lastErrorState = null;
@@ -675,7 +805,7 @@ const localDirectory = (() => {
     el('start').hidden = true;
     el('list').innerHTML = `<div class="dir-empty" role="status"><strong>${esc(T('Recherche en cours…', 'Searching…'))}</strong><p>${esc(T('Consultation de votre base privée sur ce PC.', 'Checking your private database on this PC.'))}</p></div>`;
     try {
-      const result = await request('search', {...filters(), page});
+      const result = await request('search', reqFilters);
       if (rev === revision) {
         data = result;
         if (el('editor').open) lastListRevision = revision;
@@ -695,11 +825,16 @@ const localDirectory = (() => {
   function openSaved(savedOnly = true) {
     // Explicit search from Contacts. Clear unrelated filters, including the default country.
     multiTerms = {role: [], city: [], industry: []};
+    activeListId = '';
+    selectedTagIds.clear();
+    tagMode = 'all';
+    clearSelection(true);
     el('filters').reset();
     el('country').value = '';
     el('saved').checked = savedOnly;
     entity = 'people';
     updateEntityTabs();
+    syncPersonalCatalogUI();
     queueMicrotask(() => load(1));
   }
   function switchEntity(next, runNow = false) {
@@ -713,6 +848,7 @@ const localDirectory = (() => {
   function invalidate() {
     ++revision;
     data = null;
+    if (el('bulk-bar')) el('bulk-bar').hidden = true;
     loadingList = false;
     lastErrorState = null;
     activeCardId = null;
@@ -793,7 +929,115 @@ const localDirectory = (() => {
     if (c.state === 'blocked') pills.push(`<span class="dir-status dir-flag-bad">${esc(T('Désinscrit', 'Unsubscribed'))}</span>`);
     if (c.no_call === 'yes') pills.push(`<span class="dir-status dir-flag-bad">${esc(T('Ne pas appeler', 'Do not call'))}</span>`);
     if (c.state === 'bounce') pills.push(`<span class="dir-status dir-qual-bad">${esc(T('Rebond signalé', 'Bounce reported'))}</span>`);
+    if (c.tags?.length) {
+      for (const t of c.tags) {
+        pills.push(`<span class="dir-status dir-tag-badge" data-no-i18n dir="auto">#${esc(t.name)}</span>`);
+      }
+    }
     wrap.innerHTML = pills.join('');
+  }
+  function renderEditorMemberships(c) {
+    const box = el('editor-memberships');
+    if (!box) return;
+    if (!c) { box.hidden = true; box.replaceChildren(); return; }
+    const cLists = Array.isArray(c.lists) ? c.lists : [];
+    const cTags = Array.isArray(c.tags) ? c.tags : [];
+    const availLists = personalLists.filter(l => !cLists.some(m => m.id === l.id));
+    const availTags = personalTags.filter(t => !cTags.some(m => m.id === t.id));
+    box.innerHTML = `
+      <div class="dir-mem-section">
+        <span class="dir-mem-head">${esc(T('Listes personnelles', 'Personal lists'))}</span>
+        <div class="dir-mem-chips">
+          ${cLists.length ? cLists.map(l => `<span class="dir-mem-chip" data-no-i18n dir="auto">${esc(l.name)}<button type="button" data-ed-rm-list="${esc(l.id)}" aria-label="${esc(T('Retirer de', 'Remove from'))} ${esc(l.name)}">×</button></span>`).join('')
+            : `<span class="dir-hint">${esc(T('Aucune liste personnelle.', 'No personal list.'))}</span>`}
+        </div>
+        ${availLists.length ? `<div class="dir-mem-add">
+          <select class="form-input" id="dir-ed-list-select" aria-label="${esc(T('Choisir une liste', 'Pick a list'))}">
+            <option value="">${esc(T('Ajouter à une liste…', 'Add to a list…'))}</option>
+            ${availLists.map(l => `<option value="${esc(l.id)}" data-no-i18n>${esc(l.name)}</option>`).join('')}
+          </select>
+          <button type="button" class="btn btn-secondary btn-sm" id="dir-ed-add-list">${esc(T('Ajouter', 'Add'))}</button>
+        </div>` : ''}
+      </div>
+      <div class="dir-mem-section">
+        <span class="dir-mem-head">${esc(T('Étiquettes personnelles', 'Personal tags'))}</span>
+        <div class="dir-mem-chips">
+          ${cTags.length ? cTags.map(t => `<span class="dir-mem-chip" data-no-i18n dir="auto">#${esc(t.name)}<button type="button" data-ed-rm-tag="${esc(t.id)}" aria-label="${esc(T('Retirer l’étiquette', 'Remove tag'))} ${esc(t.name)}">×</button></span>`).join('')
+            : `<span class="dir-hint">${esc(T('Aucune étiquette.', 'No tags.'))}</span>`}
+        </div>
+        ${availTags.length ? `<div class="dir-mem-add">
+          <select class="form-input" id="dir-ed-tag-select" aria-label="${esc(T('Choisir une étiquette', 'Pick a tag'))}">
+            <option value="">${esc(T('Ajouter une étiquette…', 'Add a tag…'))}</option>
+            ${availTags.map(t => `<option value="${esc(t.id)}" data-no-i18n>${esc(t.name)}</option>`).join('')}
+          </select>
+          <button type="button" class="btn btn-secondary btn-sm" id="dir-ed-add-tag">${esc(T('Ajouter', 'Add'))}</button>
+        </div>` : ''}
+      </div>`;
+    box.querySelectorAll('[data-ed-rm-list]').forEach(btn => {
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          await request('list_members_remove', {list_id: btn.dataset.edRmList, scope: 'ids', card_ids: [c.id]});
+          c.lists = (c.lists || []).filter(l => l.id !== btn.dataset.edRmList);
+          await refreshPersonalListsMeta();
+          renderEditorBadges(c);
+          renderEditorMemberships(c);
+          if (data) await load(data.page);
+        } catch (e) { el('saved-state').textContent = e.message; btn.disabled = false; }
+      };
+    });
+    box.querySelectorAll('[data-ed-rm-tag]').forEach(btn => {
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          await request('tags_remove', {tag_ids: [btn.dataset.edRmTag], scope: 'ids', card_ids: [c.id]});
+          c.tags = (c.tags || []).filter(t => t.id !== btn.dataset.edRmTag);
+          await refreshPersonalListsMeta();
+          renderEditorBadges(c);
+          renderEditorMemberships(c);
+          if (data) await load(data.page);
+        } catch (e) { el('saved-state').textContent = e.message; btn.disabled = false; }
+      };
+    });
+    const addListBtn = el('ed-add-list');
+    if (addListBtn) addListBtn.onclick = async () => {
+      const lid = el('ed-list-select')?.value;
+      if (!lid) return;
+      addListBtn.disabled = true;
+      try {
+        await request('list_members_add', {list_id: lid, scope: 'ids', card_ids: [c.id]});
+        const lst = personalLists.find(l => l.id === lid);
+        if (lst && !(c.lists || []).some(l => l.id === lid)) c.lists = [...(c.lists || []), lst];
+        await refreshPersonalListsMeta();
+        renderEditorBadges(c);
+        renderEditorMemberships(c);
+        if (data) await load(data.page);
+      } catch (e) { el('saved-state').textContent = e.message; addListBtn.disabled = false; }
+    };
+    const addTagBtn = el('ed-add-tag');
+    if (addTagBtn) addTagBtn.onclick = async () => {
+      const tid = el('ed-tag-select')?.value;
+      if (!tid) return;
+      addTagBtn.disabled = true;
+      try {
+        await request('tags_apply', {tag_ids: [tid], scope: 'ids', card_ids: [c.id]});
+        const tg = personalTags.find(t => t.id === tid);
+        if (tg && !(c.tags || []).some(t => t.id === tid)) c.tags = [...(c.tags || []), tg];
+        await refreshPersonalListsMeta();
+        renderEditorBadges(c);
+        renderEditorMemberships(c);
+        if (data) await load(data.page);
+      } catch (e) { el('saved-state').textContent = e.message; addTagBtn.disabled = false; }
+    };
+  }
+  async function refreshPersonalListsMeta() {
+    try {
+      const r = await request('lists', {});
+      if (Array.isArray(r.lists)) personalLists = r.lists;
+      if (Array.isArray(r.tags)) personalTags = r.tags;
+      if (typeof r.favorites_count === 'number') favoritesCount = r.favorites_count;
+      syncPersonalCatalogUI();
+    } catch { /* ignore transient refresh errors */ }
   }
   const fields = () => JSON.stringify([...new FormData(el('form'))]);
   function savedDraftEntry(card, kind) {
@@ -879,6 +1123,8 @@ const localDirectory = (() => {
     const modeName = read ? T('Lecture', 'View') : mode === 'draft' ? T('Brouillon', 'Draft') : T('Édition', 'Edit');
     el('mode').textContent = modeName + ' · ' + T('Base privée', 'Private base');
     el('actions').hidden = el('summary').hidden = !read;
+    if (el('editor-memberships')) el('editor-memberships').hidden = !read || !editing;
+    if (read && editing) renderEditorMemberships(editing);
     el('back').hidden = read || !editing;
     el('personal').hidden = mode !== 'draft';
     el('form').hidden = mode !== 'edit';
@@ -1151,7 +1397,22 @@ const localDirectory = (() => {
         return;
       }
       const btn = event.target.closest('button[data-dir-rm]');
-      if (btn) removeFilter(btn.dataset.dirRm, btn.dataset.dirRmIdx, true);
+      if (!btn) return;
+      if (btn.dataset.dirRm === 'list_id') {
+        activeListId = '';
+        clearSelection(true);
+        syncPersonalCatalogUI();
+        load(1);
+        return;
+      }
+      if (btn.dataset.dirRm === 'tag') {
+        selectedTagIds.delete(btn.dataset.dirRmTag);
+        clearSelection(true);
+        syncPersonalCatalogUI();
+        load(1);
+        return;
+      }
+      removeFilter(btn.dataset.dirRm, btn.dataset.dirRmIdx, true);
     };
   }
   for (const key of MULTI_KEYS) {
@@ -1272,6 +1533,24 @@ const localDirectory = (() => {
     }
   }
   el('list').onclick = event => {
+    const chk = event.target.closest('input.dir-row-chk');
+    if (chk) {
+      event.stopPropagation();
+      const id = Number(chk.dataset.chkId);
+      if (selectionAllFiltered) {
+        // Switching from "all filtered" to manual drops hidden pages explicitly.
+        selectionAllFiltered = false;
+        selectedCardIds = new Set((data?.items || []).map(c => c.id));
+      }
+      if (chk.checked) selectedCardIds.add(id);
+      else selectedCardIds.delete(id);
+      updateBulkBar();
+      return;
+    }
+    if (event.target.closest('.dir-row-chk-wrap')) {
+      event.stopPropagation();
+      return;
+    }
     const fav = event.target.closest('button[data-fav-id]');
     if (fav && data?.items) {
       event.stopPropagation();
@@ -1295,8 +1574,13 @@ const localDirectory = (() => {
       else if (ctrl.tagName === 'INPUT' || ctrl.tagName === 'SELECT' || ctrl.tagName === 'TEXTAREA') ctrl.value = '';
     }
     multiTerms = {role: [], city: [], industry: []};
+    activeListId = '';
+    selectedTagIds.clear();
+    tagMode = 'all';
+    clearSelection(true);
     el('query').value = '';
     el('country').value = '';
+    syncPersonalCatalogUI();
     closeRoleSuggestions();
     invalidate();
   };
@@ -1924,10 +2208,446 @@ const localDirectory = (() => {
     const modal = b.closest('dialog');
     if (modal === el('editor') ? allowClose() : !importing) modal.close();
   });
+  document.querySelectorAll('#dir-content [data-dir-modal-close]').forEach(b => {
+    b.onclick = () => {
+      const d = el(b.dataset.dirModalClose);
+      d?.close();
+    };
+  });
+  for (const dlgId of ['lists-dialog', 'tags-dialog', 'bulk-list-dialog']) {
+    el(dlgId)?.addEventListener('close', () => restoreDialogFocus(dlgId === 'tags-dialog' ? 'manage-tags-btn' : 'manage-lists-btn'));
+  }
+
+  // ── Mission 21B: Personal Lists, Tags, Bulk Bar & Campaign Handoff Handlers ──
+  function setDialogError(id, msg) {
+    const node = el(id);
+    if (!node) return;
+    node.textContent = msg || '';
+    node.hidden = !msg;
+  }
+  function setListsStatus(msg) {
+    const node = el('lists-status');
+    if (!node) return;
+    node.textContent = msg || '';
+    node.hidden = !msg;
+  }
+  function renderListsDialog() {
+    const wrap = el('lists-items');
+    if (!wrap) return;
+    const q = normTerm(el('lists-search')?.value || '');
+    const filtered = personalLists.filter(l => !q || normTerm(l.name).includes(q));
+    if (!filtered.length) {
+      wrap.innerHTML = `<div class="dir-empty" role="status"><strong>${esc(personalLists.length ? T('Aucune liste ne correspond', 'No matching list') : T('Aucune liste personnelle', 'No personal lists yet'))}</strong><p>${esc(T('Créez une liste ci-dessus pour organiser vos fiches sans modifier vos favoris « Ma liste ».', 'Create a list above to organize your contacts without changing your starred favorites.'))}</p></div>`;
+    } else {
+      wrap.innerHTML = filtered.map(l => `
+        <div class="dir-list-row" data-list-row="${esc(l.id)}">
+          <div class="dir-list-row-main">
+            <strong dir="auto">${esc(l.name)}</strong>
+            <span class="dir-hint">${esc(amount(l.member_count, T('membre', 'member'), T('membres', 'members')))}</span>
+          </div>
+          <div class="dir-list-row-actions">
+            <button type="button" class="btn btn-secondary btn-sm" data-lst-open="${esc(l.id)}">${esc(T('Ouvrir', 'Open'))}</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-lst-rename="${esc(l.id)}">${esc(T('Renommer', 'Rename'))}</button>
+            ${personalLists.length > 1 ? `<button type="button" class="btn btn-ghost btn-sm" data-lst-merge="${esc(l.id)}">${esc(T('Fusionner', 'Merge'))}</button>` : ''}
+            <button type="button" class="btn btn-ghost btn-sm" data-lst-delete="${esc(l.id)}">${esc(T('Supprimer', 'Delete'))}</button>
+          </div>
+        </div>
+      `).join('');
+    }
+    renderListMergeBox();
+    renderListDeleteBox();
+  }
+  function renderListMergeBox() {
+    const box = el('list-merge-box');
+    if (!box) return;
+    if (!listMergeState) { box.hidden = true; box.replaceChildren(); return; }
+    const src = personalLists.find(l => l.id === listMergeState.sourceId);
+    if (!src) { listMergeState = null; box.hidden = true; return; }
+    const targets = personalLists.filter(l => l.id !== src.id);
+    const pv = listMergeState.preview;
+    box.className = 'dir-confirm-box';
+    box.innerHTML = `
+      <strong>${esc(T('Fusionner la liste', 'Merge list'))} « <span dir="auto">${esc(src.name)}</span> »</strong>
+      <div class="dir-modal-row">
+        <label for="dir-merge-target">${esc(T('Destination', 'Destination'))}</label>
+        <select class="form-input" id="dir-merge-target">
+          <option value="">${esc(T('Choisir une destination…', 'Pick a destination…'))}</option>
+          ${targets.map(t => `<option value="${esc(t.id)}"${listMergeState.targetId === t.id ? ' selected' : ''} data-no-i18n>${esc(t.name)} (${fmt(t.member_count)})</option>`).join('')}
+        </select>
+      </div>
+      ${pv ? `<p class="dir-hint" role="status">${esc(T(
+        `${fmt(pv.source_count)} membre(s) source · ${fmt(pv.target_count)} destination · ${fmt(pv.overlap_count)} doublon(s) · Total final : ${fmt(pv.final_count)} membre(s) distincts. La liste source sera supprimée, aucun contact ne sera supprimé.`,
+        `${fmt(pv.source_count)} source · ${fmt(pv.target_count)} target · ${fmt(pv.overlap_count)} duplicate(s) · Final total: ${fmt(pv.final_count)} distinct member(s). Source list will be removed; zero contacts will be deleted.`
+      ))}</p>` : ''}
+      <div class="dir-modal-row">
+        <button type="button" class="btn btn-primary btn-sm" id="dir-merge-confirm"${!pv || listsDialogBusy ? ' disabled' : ''}>${esc(T('Confirmer la fusion', 'Confirm merge'))}</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="dir-merge-cancel">${esc(T('Annuler', 'Cancel'))}</button>
+      </div>`;
+    box.hidden = false;
+    el('merge-target').onchange = async ev => {
+      const tgtId = ev.target.value;
+      listMergeState.targetId = tgtId;
+      listMergeState.preview = null;
+      setDialogError('lists-error', '');
+      if (tgtId) {
+        try {
+          listMergeState.preview = await request('list_merge_preview', {source_id: src.id, target_id: tgtId});
+        } catch (e) { setDialogError('lists-error', e.message); }
+      }
+      renderListMergeBox();
+    };
+    el('merge-cancel').onclick = () => { listMergeState = null; setDialogError('lists-error', ''); renderListMergeBox(); };
+    el('merge-confirm').onclick = async () => {
+      if (!listMergeState?.preview || listsDialogBusy) return;
+      listsDialogBusy = true;
+      el('merge-confirm').disabled = true;
+      setDialogError('lists-error', '');
+      try {
+        const res = await request('list_merge', {
+          source_id: listMergeState.preview.source.id,
+          target_id: listMergeState.preview.target.id,
+          source_revision: listMergeState.preview.source.revision,
+          target_revision: listMergeState.preview.target.revision,
+        });
+        if (activeListId === res.source.id) activeListId = res.target.id;
+        listMergeState = null;
+        await refreshPersonalListsMeta();
+        setListsStatus(T(
+          `Fusion terminée : ${fmt(res.final_count)} membre(s) distincts dans « ${res.target.name} » (${fmt(res.overlap_count)} doublon(s) évité(s)).`,
+          `Merge complete: ${fmt(res.final_count)} distinct member(s) in "${res.target.name}" (${fmt(res.overlap_count)} duplicate(s) skipped).`
+        ));
+        renderListsDialog();
+        if (data) await load(data.page);
+      } catch (e) { setDialogError('lists-error', e.message); }
+      finally { listsDialogBusy = false; renderListMergeBox(); }
+    };
+  }
+  function renderListDeleteBox() {
+    const box = el('list-delete-box');
+    if (!box) return;
+    if (!listDeleteState) { box.hidden = true; box.replaceChildren(); return; }
+    const lst = personalLists.find(l => l.id === listDeleteState.id);
+    if (!lst) { listDeleteState = null; box.hidden = true; return; }
+    box.className = 'dir-confirm-box is-danger';
+    box.innerHTML = `
+      <strong>${esc(T('Supprimer la liste', 'Delete list'))} « <span dir="auto">${esc(lst.name)}</span> » ?</strong>
+      <p class="dir-hint">${esc(T('Aucun contact, favori « Ma liste » ou brouillon ne sera supprimé.', 'No contact, starred favorite, or draft will be deleted.'))}</p>
+      <div class="dir-modal-row">
+        <button type="button" class="btn btn-primary btn-sm" id="dir-delete-confirm"${listsDialogBusy ? ' disabled' : ''}>${esc(T('Confirmer la suppression', 'Confirm delete'))}</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="dir-delete-cancel">${esc(T('Annuler', 'Cancel'))}</button>
+      </div>`;
+    box.hidden = false;
+    el('delete-cancel').onclick = () => { listDeleteState = null; renderListDeleteBox(); };
+    el('delete-confirm').onclick = async () => {
+      if (listsDialogBusy) return;
+      listsDialogBusy = true;
+      el('delete-confirm').disabled = true;
+      setDialogError('lists-error', '');
+      try {
+        await request('list_delete', {id: lst.id, revision: lst.revision});
+        if (activeListId === lst.id) { activeListId = ''; clearSelection(true); }
+        listDeleteState = null;
+        await refreshPersonalListsMeta();
+        setListsStatus(T(`Liste « ${lst.name} » supprimée. Vos contacts sont intacts.`, `List "${lst.name}" deleted. Your contacts are intact.`));
+        renderListsDialog();
+        if (data) await load(data.page);
+      } catch (e) { setDialogError('lists-error', e.message); }
+      finally { listsDialogBusy = false; renderListDeleteBox(); }
+    };
+  }
+  async function openListsDialog(trigger) {
+    dialogTriggerEl = trigger || el('manage-lists-btn');
+    listMergeState = null;
+    listDeleteState = null;
+    setDialogError('lists-error', '');
+    setListsStatus('');
+    if (el('lists-search')) el('lists-search').value = '';
+    await refreshPersonalListsMeta();
+    renderListsDialog();
+    el('lists-dialog')?.showModal();
+    el('lists-title')?.focus({preventScroll: true});
+  }
+  function renderTagsDialog() {
+    const wrap = el('tags-items');
+    if (!wrap) return;
+    const effCount = selectionAllFiltered ? Number(data?.total || 0) : selectedCardIds.size;
+    const note = el('tags-scope-note');
+    if (note) {
+      note.textContent = effCount ? T(`Sélection active : ${currentSelectionLabel()}`, `Active selection: ${currentSelectionLabel()}`) : '';
+      note.hidden = !effCount;
+    }
+    if (!personalTags.length) {
+      wrap.innerHTML = `<div class="dir-empty" role="status"><strong>${esc(T('Aucune étiquette', 'No tags yet'))}</strong><p>${esc(T('Créez une étiquette ci-dessus pour classer vos contacts.', 'Create a tag above to classify your contacts.'))}</p></div>`;
+      return;
+    }
+    wrap.innerHTML = personalTags.map(t => `
+      <div class="dir-tag-row" data-tag-row="${esc(t.id)}">
+        <div class="dir-tag-row-main">
+          <strong dir="auto">#${esc(t.name)}</strong>
+          <span class="dir-hint">${esc(amount(t.card_count, T('fiche', 'record'), T('fiches', 'records')))}</span>
+        </div>
+        <div class="dir-tag-row-actions">
+          ${effCount ? `<button type="button" class="btn btn-secondary btn-sm" data-tg-apply="${esc(t.id)}">${esc(T('Appliquer', 'Apply'))}</button>` : ''}
+          ${effCount ? `<button type="button" class="btn btn-ghost btn-sm" data-tg-remove="${esc(t.id)}">${esc(T('Retirer', 'Remove'))}</button>` : ''}
+          <button type="button" class="btn btn-ghost btn-sm" data-tg-delete="${esc(t.id)}">${esc(T('Supprimer', 'Delete'))}</button>
+        </div>
+      </div>
+    `).join('');
+  }
+  async function openTagsDialog(trigger) {
+    dialogTriggerEl = trigger || el('manage-tags-btn');
+    setDialogError('tags-error', '');
+    await refreshPersonalListsMeta();
+    renderTagsDialog();
+    el('tags-dialog')?.showModal();
+    el('tags-title')?.focus({preventScroll: true});
+  }
+  async function openBulkListDialog(mode, trigger) {
+    bulkListMode = mode === 'remove' ? 'remove' : 'add';
+    dialogTriggerEl = trigger;
+    setDialogError('bulk-list-error', '');
+    await refreshPersonalListsMeta();
+    if (el('bulk-list-title')) {
+      el('bulk-list-title').textContent = bulkListMode === 'remove'
+        ? T('Retirer d’une liste personnelle', 'Remove from a personal list')
+        : T('Ajouter à une liste personnelle', 'Add to a personal list');
+    }
+    if (el('bulk-list-scope')) {
+      el('bulk-list-scope').textContent = T(`Portée : ${currentSelectionLabel()}`, `Scope: ${currentSelectionLabel()}`);
+    }
+    const qForm = el('bulk-list-quick-create');
+    if (qForm) qForm.hidden = bulkListMode !== 'add';
+    const picker = el('bulk-list-picker');
+    if (picker) {
+      picker.innerHTML = personalLists.length
+        ? personalLists.map(l => `<div class="dir-list-row"><div class="dir-list-row-main"><strong dir="auto">${esc(l.name)}</strong><span class="dir-hint">${esc(amount(l.member_count, T('membre', 'member'), T('membres', 'members')))}</span></div><button type="button" class="btn btn-primary btn-sm" data-bulk-pick-list="${esc(l.id)}">${esc(bulkListMode === 'remove' ? T('Retirer', 'Remove') : T('Ajouter', 'Add'))}</button></div>`).join('')
+        : `<p class="dir-hint">${esc(T('Aucune liste personnelle encore créée.', 'No personal list created yet.'))}</p>`;
+    }
+    el('bulk-list-dialog')?.showModal();
+    el('bulk-list-title')?.focus({preventScroll: true});
+  }
+  if (el('manage-lists-btn')) el('manage-lists-btn').onclick = e => openListsDialog(e.currentTarget);
+  if (el('manage-tags-btn')) el('manage-tags-btn').onclick = e => openTagsDialog(e.currentTarget);
+  if (el('bulk-tags')) el('bulk-tags').onclick = e => openTagsDialog(e.currentTarget);
+  if (el('bulk-add-list')) el('bulk-add-list').onclick = e => openBulkListDialog('add', e.currentTarget);
+  if (el('bulk-remove-list')) el('bulk-remove-list').onclick = e => openBulkListDialog('remove', e.currentTarget);
+  if (el('list-filter')) el('list-filter').onchange = e => {
+    activeListId = e.target.value || '';
+    clearSelection(true);
+    load(1);
+  };
+  if (el('tag-mode')) el('tag-mode').onchange = e => {
+    tagMode = e.target.value === 'any' ? 'any' : 'all';
+    if (selectedTagIds.size) load(1);
+  };
+  if (el('tag-filter-wrap')) el('tag-filter-wrap').onclick = e => {
+    const btn = e.target.closest('button[data-dir-tag-filter]');
+    if (!btn) return;
+    const tid = btn.dataset.dirTagFilter;
+    if (selectedTagIds.has(tid)) selectedTagIds.delete(tid);
+    else selectedTagIds.add(tid);
+    clearSelection(true);
+    syncPersonalCatalogUI();
+    load(1);
+  };
+  if (el('sel-page')) el('sel-page').onchange = e => {
+    const items = data?.items || [];
+    selectionAllFiltered = false;
+    items.forEach(c => e.target.checked ? selectedCardIds.add(c.id) : selectedCardIds.delete(c.id));
+    el('list')?.querySelectorAll('input.dir-row-chk').forEach(chk => { chk.checked = e.target.checked; });
+    updateBulkBar();
+  };
+  if (el('sel-all-filtered')) el('sel-all-filtered').onclick = () => {
+    selectionAllFiltered = true;
+    selectedCardIds.clear();
+    el('list')?.querySelectorAll('input.dir-row-chk').forEach(chk => { chk.checked = true; });
+    updateBulkBar();
+  };
+  if (el('sel-clear')) el('sel-clear').onclick = () => {
+    clearSelection(true);
+    el('list')?.querySelectorAll('input.dir-row-chk').forEach(chk => { chk.checked = false; });
+    updateBulkBar();
+  };
+  if (el('lists-search')) el('lists-search').oninput = () => renderListsDialog();
+  if (el('list-create-form')) el('list-create-form').onsubmit = async e => {
+    e.preventDefault();
+    if (listsDialogBusy) return;
+    const name = el('list-create-name')?.value || '';
+    listsDialogBusy = true;
+    setDialogError('lists-error', '');
+    try {
+      const res = await request('list_create', {name});
+      el('list-create-name').value = '';
+      await refreshPersonalListsMeta();
+      setListsStatus(T(`Liste « ${res.list.name} » créée.`, `List "${res.list.name}" created.`));
+      renderListsDialog();
+    } catch (err) { setDialogError('lists-error', err.message); }
+    finally { listsDialogBusy = false; }
+  };
+  if (el('lists-items')) el('lists-items').onclick = async e => {
+    const openBtn = e.target.closest('[data-lst-open]');
+    if (openBtn) {
+      activeListId = openBtn.dataset.lstOpen;
+      clearSelection(true);
+      syncPersonalCatalogUI();
+      el('lists-dialog')?.close();
+      await load(1);
+      return;
+    }
+    const renBtn = e.target.closest('[data-lst-rename]');
+    if (renBtn) {
+      const lst = personalLists.find(l => l.id === renBtn.dataset.lstRename);
+      if (!lst) return;
+      const next = window.prompt(T('Nouveau nom de la liste :', 'New list name:'), lst.name);
+      if (next === null) return;
+      setDialogError('lists-error', '');
+      try {
+        const res = await request('list_rename', {id: lst.id, name: next, revision: lst.revision});
+        await refreshPersonalListsMeta();
+        setListsStatus(T(`Liste renommée en « ${res.list.name} ».`, `List renamed to "${res.list.name}".`));
+        renderListsDialog();
+        if (data) await load(data.page);
+      } catch (err) { setDialogError('lists-error', err.message); }
+      return;
+    }
+    const mergeBtn = e.target.closest('[data-lst-merge]');
+    if (mergeBtn) {
+      listDeleteState = null;
+      listMergeState = {sourceId: mergeBtn.dataset.lstMerge, targetId: '', preview: null};
+      setDialogError('lists-error', '');
+      renderListsDialog();
+      return;
+    }
+    const delBtn = e.target.closest('[data-lst-delete]');
+    if (delBtn) {
+      listMergeState = null;
+      listDeleteState = {id: delBtn.dataset.lstDelete};
+      setDialogError('lists-error', '');
+      renderListsDialog();
+    }
+  };
+  if (el('tag-create-form')) el('tag-create-form').onsubmit = async e => {
+    e.preventDefault();
+    if (tagsDialogBusy) return;
+    tagsDialogBusy = true;
+    setDialogError('tags-error', '');
+    try {
+      await request('tag_create', {name: el('tag-create-name')?.value || ''});
+      el('tag-create-name').value = '';
+      await refreshPersonalListsMeta();
+      renderTagsDialog();
+    } catch (err) { setDialogError('tags-error', err.message); }
+    finally { tagsDialogBusy = false; }
+  };
+  if (el('tags-items')) el('tags-items').onclick = async e => {
+    const applyBtn = e.target.closest('[data-tg-apply]');
+    const remBtn = e.target.closest('[data-tg-remove]');
+    const delBtn = e.target.closest('[data-tg-delete]');
+    if (delBtn) {
+      const tid = delBtn.dataset.tgDelete;
+      setDialogError('tags-error', '');
+      try {
+        await request('tag_delete', {id: tid});
+        selectedTagIds.delete(tid);
+        await refreshPersonalListsMeta();
+        renderTagsDialog();
+        if (data) await load(data.page);
+      } catch (err) { setDialogError('tags-error', err.message); }
+      return;
+    }
+    if (applyBtn || remBtn) {
+      const tid = applyBtn ? applyBtn.dataset.tgApply : remBtn.dataset.tgRemove;
+      const action = applyBtn ? 'tags_apply' : 'tags_remove';
+      setDialogError('tags-error', '');
+      try {
+        const res = await request(action, {tag_ids: [tid], ...currentSelectionPayload()});
+        await refreshPersonalListsMeta();
+        setBulkFeedback(applyBtn
+          ? T(`Étiquette appliquée (${fmt(res.added_links)} ajout(s) sur ${fmt(res.selected_count)} fiche(s)).`, `Tag applied (${fmt(res.added_links)} added across ${fmt(res.selected_count)} card(s)).`)
+          : T(`Étiquette retirée (${fmt(res.removed_links)} retrait(s) sur ${fmt(res.selected_count)} fiche(s)).`, `Tag removed (${fmt(res.removed_links)} removed across ${fmt(res.selected_count)} card(s)).`));
+        renderTagsDialog();
+        if (data) await load(data.page);
+      } catch (err) { setDialogError('tags-error', err.message); }
+    }
+  };
+  if (el('bulk-list-picker')) el('bulk-list-picker').onclick = async e => {
+    const btn = e.target.closest('[data-bulk-pick-list]');
+    if (!btn || bulkBusy) return;
+    bulkBusy = true;
+    btn.disabled = true;
+    setDialogError('bulk-list-error', '');
+    try {
+      const lid = btn.dataset.bulkPickList;
+      const action = bulkListMode === 'remove' ? 'list_members_remove' : 'list_members_add';
+      const res = await request(action, {list_id: lid, ...currentSelectionPayload()});
+      const lst = personalLists.find(l => l.id === lid);
+      const lName = lst ? lst.name : lid;
+      el('bulk-list-dialog')?.close();
+      await refreshPersonalListsMeta();
+      setBulkFeedback(bulkListMode === 'remove'
+        ? T(`${fmt(res.removed_count)} fiche(s) retirée(s) de « ${lName} ». Les contacts restent dans l’annuaire.`, `${fmt(res.removed_count)} card(s) removed from "${lName}". Contacts remain in your directory.`)
+        : T(`${fmt(res.added_count)} ajoutée(s), ${fmt(res.already_count)} déjà présente(s) dans « ${lName} ».`, `${fmt(res.added_count)} added, ${fmt(res.already_count)} already in "${lName}".`));
+      if (data) await load(data.page);
+    } catch (err) { setDialogError('bulk-list-error', err.message); }
+    finally { bulkBusy = false; btn.disabled = false; updateBulkBar(); }
+  };
+  if (el('bulk-list-quick-create')) el('bulk-list-quick-create').onsubmit = async e => {
+    e.preventDefault();
+    if (bulkBusy) return;
+    bulkBusy = true;
+    setDialogError('bulk-list-error', '');
+    try {
+      const created = await request('list_create', {name: el('bulk-list-new-name')?.value || ''});
+      const res = await request('list_members_add', {list_id: created.list.id, ...currentSelectionPayload()});
+      el('bulk-list-new-name').value = '';
+      el('bulk-list-dialog')?.close();
+      await refreshPersonalListsMeta();
+      setBulkFeedback(T(`Liste « ${created.list.name} » créée et ${fmt(res.added_count)} fiche(s) ajoutée(s).`, `List "${created.list.name}" created with ${fmt(res.added_count)} card(s) added.`));
+      if (data) await load(data.page);
+    } catch (err) { setDialogError('bulk-list-error', err.message); }
+    finally { bulkBusy = false; updateBulkBar(); }
+  };
+  async function launchBulkCampaign(objective) {
+    if (bulkBusy) return;
+    bulkBusy = true;
+    updateBulkBar();
+    setBulkFeedback('');
+    try {
+      const res = await request('prepare_campaign', {
+        objective,
+        lang: window.sellbirdI18n?.lang === 'en' ? 'en' : 'fr',
+        ...currentSelectionPayload(),
+      });
+      const exclTxt = res.excluded_count
+        ? T(` · ${fmt(res.excluded_count)} exclue(s) (${res.excluded.map(x => `${x.name} : ${x.exclusion_reason}`).join(' ; ')})`,
+            ` · ${fmt(res.excluded_count)} excluded (${res.excluded.map(x => `${x.name}: ${x.exclusion_reason}`).join('; ')})`)
+        : '';
+      setBulkFeedback(T(
+        `Brouillon préparé (${fmt(res.eligible_count)} destinataire(s), aucun envoi)${exclTxt}.`,
+        `Draft prepared (${fmt(res.eligible_count)} recipient(s), zero sends)${exclTxt}.`
+      ));
+      if (window.sellbirdCampaignWorkbench?.openDraft) {
+        await window.sellbirdCampaignWorkbench.openDraft(res.campaign_id, {
+          onReturnSelection: () => { goTab('contacts-local'); },
+        });
+      }
+    } catch (err) {
+      setBulkFeedback(err.message || T('Impossible de préparer le brouillon.', 'Could not prepare draft.'), true);
+    } finally {
+      bulkBusy = false;
+      updateBulkBar();
+    }
+  }
+  if (el('bulk-campaign-commercial')) el('bulk-campaign-commercial').onclick = () => launchBulkCampaign('commercial');
+  if (el('bulk-campaign-application')) el('bulk-campaign-application').onclick = () => launchBulkCampaign('application');
   document.addEventListener('sellbird-language-change', () => {
     updateEntityTabs();
     renderChips();
     toggleLabel();
+    syncPersonalCatalogUI();
+    updateBulkBar();
+    if (el('lists-dialog')?.open) renderListsDialog();
+    if (el('tags-dialog')?.open) renderTagsDialog();
     if (data) render(data);
     else if (lastErrorState) renderErrorState(lastErrorState);
     else if (loadingList) {

@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import re
+import secrets
 import sqlite3
 import time
 import unicodedata
@@ -514,6 +515,32 @@ def connect(path, write=False):
               synced_at TEXT NOT NULL DEFAULT '');
             CREATE INDEX IF NOT EXISTS idx_csq_status_retry ON community_sync_queue(status, next_retry_at);
             CREATE INDEX IF NOT EXISTS idx_csq_batch ON community_sync_queue(batch_id);
+            CREATE TABLE IF NOT EXISTS personal_lists (
+              id TEXT PRIMARY KEY,
+              name TEXT NOT NULL,
+              name_norm TEXT NOT NULL UNIQUE,
+              revision INTEGER NOT NULL DEFAULT 1,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS personal_list_members (
+              list_id TEXT NOT NULL REFERENCES personal_lists(id) ON DELETE CASCADE,
+              card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+              added_at TEXT NOT NULL,
+              PRIMARY KEY (list_id, card_id));
+            CREATE INDEX IF NOT EXISTS idx_plm_card ON personal_list_members(card_id, list_id);
+            CREATE TABLE IF NOT EXISTS personal_tags (
+              id TEXT PRIMARY KEY,
+              name TEXT NOT NULL,
+              name_norm TEXT NOT NULL UNIQUE,
+              revision INTEGER NOT NULL DEFAULT 1,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS personal_card_tags (
+              tag_id TEXT NOT NULL REFERENCES personal_tags(id) ON DELETE CASCADE,
+              card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+              added_at TEXT NOT NULL,
+              PRIMARY KEY (tag_id, card_id));
+            CREATE INDEX IF NOT EXISTS idx_pct_card ON personal_card_tags(card_id, tag_id);
         """)
         db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         yield db
@@ -869,6 +896,28 @@ def filters(params):
     parts, args = [], []
     if params.get("saved"):
         parts.append("id IN (SELECT card_id FROM private_work WHERE saved=1)")
+    list_id = params.get("list_id")
+    if isinstance(list_id, str) and list_id.strip():
+        parts.append("id IN (SELECT card_id FROM personal_list_members WHERE list_id=?)")
+        args.append(list_id.strip())
+    raw_tags = params.get("tag_ids")
+    if isinstance(raw_tags, (list, tuple)):
+        tag_ids = []
+        seen_t = set()
+        for t in raw_tags:
+            if isinstance(t, str) and t.strip() and t.strip() not in seen_t:
+                seen_t.add(t.strip())
+                tag_ids.append(t.strip())
+        if tag_ids:
+            tag_mode = "any" if params.get("tag_mode") == "any" else "all"
+            if tag_mode == "any":
+                slots = ",".join("?" for _ in tag_ids)
+                parts.append(f"id IN (SELECT card_id FROM personal_card_tags WHERE tag_id IN ({slots}))")
+                args.extend(tag_ids)
+            else:
+                for tid in tag_ids:
+                    parts.append("id IN (SELECT card_id FROM personal_card_tags WHERE tag_id=?)")
+                    args.append(tid)
     if params.get("country"):
         parts.append("country=?")
         args.append(country(params["country"]))
@@ -939,6 +988,8 @@ def search(path, params, export=False):
         items = []
         page_rows = db.execute(query + " LIMIT ? OFFSET ?", (*args, PAGE, (page-1) * PAGE)).fetchall()
         followups = {}
+        card_lists = {}
+        card_tags = {}
         if page_rows:
             ids = [row["id"] for row in page_rows]
             slots = ",".join("?" for _ in ids)
@@ -951,6 +1002,24 @@ def search(path, params, export=False):
                 draft_rows.setdefault(row["card_id"], {})[row["kind"]] = {
                     "draft": row["draft"], "revision": row["revision"]
                 }
+            for row in db.execute(
+                f"SELECT m.card_id, l.id, l.name, l.revision FROM personal_list_members m "
+                f"JOIN personal_lists l ON l.id=m.list_id "
+                f"WHERE m.card_id IN ({slots}) ORDER BY l.name_norm, l.id",
+                ids,
+            ):
+                card_lists.setdefault(row["card_id"], []).append(
+                    {"id": row["id"], "name": row["name"], "revision": row["revision"]}
+                )
+            for row in db.execute(
+                f"SELECT ct.card_id, t.id, t.name, t.revision FROM personal_card_tags ct "
+                f"JOIN personal_tags t ON t.id=ct.tag_id "
+                f"WHERE ct.card_id IN ({slots}) ORDER BY t.name_norm, t.id",
+                ids,
+            ):
+                card_tags.setdefault(row["card_id"], []).append(
+                    {"id": row["id"], "name": row["name"], "revision": row["revision"]}
+                )
             for cid in work_rows.keys() | draft_rows.keys():
                 w = work_rows.get(cid)
                 dr = draft_rows.get(cid, {})
@@ -967,8 +1036,14 @@ def search(path, params, export=False):
                     "drafts": {"commercial": comm, "application": app},
                 }
         for record in page_rows:
-            items.append({**unpack(record), "personal": followups.get(record["id"]), "id": record["id"], "state": record["contact_state"],
+            cid = record["id"]
+            items.append({**unpack(record), "personal": followups.get(cid),
+                          "lists": card_lists.get(cid, []), "tags": card_tags.get(cid, []),
+                          "id": cid, "state": record["contact_state"],
                           "updated": record["updated"], "source": record["source"], "locked": json.loads(record["locked"])})
+        favorites_count = db.execute("SELECT count(*) FROM private_work WHERE saved=1").fetchone()[0]
+        personal_lists = _fetch_personal_lists(db)
+        personal_tags = _fetch_personal_tags(db)
         countries = dict(db.execute("SELECT country,count(*) FROM cards GROUP BY country ORDER BY country"))
         last = db.execute("SELECT source,imported,report FROM imports ORDER BY imported DESC LIMIT 1").fetchone()
         audit = {r["key"]: json.loads(r["value"]) for r in db.execute("SELECT * FROM maintenance")}
@@ -989,6 +1064,9 @@ def search(path, params, export=False):
             ).fetchone()[0]
         return {**stats, "items": items, "countries": countries, "page": page, "page_size": PAGE,
                 "matching_companies": matching_companies,
+                "favorites_count": favorites_count,
+                "personal_lists": personal_lists,
+                "personal_tags": personal_tags,
                 "inbox": str(path.parent / INBOX), "last": dict(last) if last else None, "audit": audit}
 
 
@@ -1045,3 +1123,515 @@ def scan(path):
         db.executemany("INSERT OR REPLACE INTO maintenance VALUES (?,?)",
                        [(k, json.dumps(v)) for k, v in data.items()])
     return report
+
+
+# ── Personal Lists, Personal Tags & Bulk Operations (Mission 21B) ─────────────────────────
+# Strictly local to annuaire.sqlite3 (profile-isolated). Never writes to private_work.saved
+# ("Ma liste"), never touches private_drafts, never queues community catalog contributions.
+
+MAX_LABEL_LEN = 80
+MAX_BULK_ITEMS = 1000
+RESERVED_LIST_NORMS = frozenset({"ma liste", "my list", "favoris", "favorites", "favourites"})
+PERSONAL_TABLES = ("personal_card_tags", "personal_tags", "personal_list_members", "personal_lists")
+
+
+class DirectoryConflictError(ValueError):
+    """Raised on optimistic concurrency or uniqueness conflict (maps to HTTP 409)."""
+
+
+class DirectoryNotFoundError(ValueError):
+    """Raised when a requested local list or tag does not exist (maps to HTTP 404)."""
+
+
+def _clean_label(name, *, kind="list"):
+    if not isinstance(name, str):
+        raise ValueError("Nom invalide.")
+    cleaned = " ".join(name.replace("\x00", "").split())
+    if not cleaned:
+        raise ValueError("Indiquez un nom de liste." if kind == "list" else "Indiquez un nom d’étiquette.")
+    if len(cleaned) > MAX_LABEL_LEN:
+        raise ValueError(f"Nom trop long ({MAX_LABEL_LEN} caractères maximum).")
+    norm = fold(cleaned)
+    if not norm:
+        raise ValueError("Nom invalide.")
+    if kind == "list" and norm in RESERVED_LIST_NORMS:
+        raise DirectoryConflictError(
+            "Ce nom est réservé aux favoris « Ma liste ». Choisissez un autre nom."
+        )
+    return cleaned, norm
+
+
+def _fetch_personal_lists(db, query=""):
+    q_norm = fold(query) if isinstance(query, str) else ""
+    rows = db.execute("""
+        SELECT l.id, l.name, l.name_norm, l.revision, l.created_at, l.updated_at,
+               COUNT(DISTINCT m.card_id) AS member_count
+        FROM personal_lists l
+        LEFT JOIN personal_list_members m ON m.list_id = l.id
+        GROUP BY l.id
+        ORDER BY l.name_norm, l.id
+    """).fetchall()
+    out = []
+    for r in rows:
+        if q_norm and q_norm not in r["name_norm"]:
+            continue
+        out.append({
+            "id": r["id"],
+            "name": r["name"],
+            "member_count": int(r["member_count"] or 0),
+            "revision": int(r["revision"]),
+            "created_at": r["created_at"],
+            "updated_at": r["updated_at"],
+        })
+    return out
+
+
+def _fetch_personal_tags(db, query=""):
+    q_norm = fold(query) if isinstance(query, str) else ""
+    rows = db.execute("""
+        SELECT t.id, t.name, t.name_norm, t.revision, t.created_at, t.updated_at,
+               COUNT(DISTINCT ct.card_id) AS card_count
+        FROM personal_tags t
+        LEFT JOIN personal_card_tags ct ON ct.tag_id = t.id
+        GROUP BY t.id
+        ORDER BY t.name_norm, t.id
+    """).fetchall()
+    out = []
+    for r in rows:
+        if q_norm and q_norm not in r["name_norm"]:
+            continue
+        out.append({
+            "id": r["id"],
+            "name": r["name"],
+            "card_count": int(r["card_count"] or 0),
+            "revision": int(r["revision"]),
+            "created_at": r["created_at"],
+            "updated_at": r["updated_at"],
+        })
+    return out
+
+
+def migrate_personal_lists(path):
+    """Idempotent schema migration for personal lists and tags on an existing 0.5.38 DB."""
+    with connect(path, True) as db:
+        counts = {t: db.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in PERSONAL_TABLES}
+        cards = db.execute("SELECT count(*) FROM cards").fetchone()[0]
+        favs = db.execute("SELECT count(*) FROM private_work WHERE saved=1").fetchone()[0]
+    return {"tables": counts, "cards": cards, "favorites": favs}
+
+
+def rollback_personal_lists(path):
+    """Reversibly drop only the 4 Mission 21B tables. Preserves all 0.5.38 data untouched."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path, timeout=10)) as db, db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("BEGIN IMMEDIATE")
+        for tbl in PERSONAL_TABLES:
+            db.execute(f"DROP TABLE IF EXISTS {tbl}")
+    return {"dropped": list(PERSONAL_TABLES)}
+
+
+def list_personal_lists(path, query=""):
+    with connect(path) as db:
+        lists = _fetch_personal_lists(db, query)
+        tags = _fetch_personal_tags(db)
+        fav_count = db.execute("SELECT count(*) FROM private_work WHERE saved=1").fetchone()[0]
+    return {"lists": lists, "tags": tags, "favorites_count": int(fav_count)}
+
+
+def create_personal_list(path, name):
+    cleaned, norm = _clean_label(name, kind="list")
+    now = timestamp()
+    lid = f"plist-{secrets.token_hex(6)}"
+    with connect(path, True) as db:
+        existing = db.execute("SELECT id FROM personal_lists WHERE name_norm=?", (norm,)).fetchone()
+        if existing:
+            raise DirectoryConflictError("Une liste personnelle portant ce nom existe déjà.")
+        db.execute(
+            "INSERT INTO personal_lists(id, name, name_norm, revision, created_at, updated_at) "
+            "VALUES (?, ?, ?, 1, ?, ?)",
+            (lid, cleaned, norm, now, now),
+        )
+    return {
+        "list": {
+            "id": lid,
+            "name": cleaned,
+            "member_count": 0,
+            "revision": 1,
+            "created_at": now,
+            "updated_at": now,
+        }
+    }
+
+
+def rename_personal_list(path, list_id, name, revision=None):
+    if not isinstance(list_id, str) or not list_id.strip():
+        raise ValueError("Identifiant de liste invalide.")
+    list_id = list_id.strip()
+    cleaned, norm = _clean_label(name, kind="list")
+    now = timestamp()
+    with connect(path, True) as db:
+        cur = db.execute("SELECT * FROM personal_lists WHERE id=?", (list_id,)).fetchone()
+        if not cur:
+            raise DirectoryNotFoundError("Liste personnelle introuvable.")
+        if revision is not None and (type(revision) is not int or int(cur["revision"]) != revision):
+            raise DirectoryConflictError("Cette liste a été modifiée ailleurs. Rechargez « Mes listes ».")
+        dup = db.execute(
+            "SELECT id FROM personal_lists WHERE name_norm=? AND id<>?", (norm, list_id)
+        ).fetchone()
+        if dup:
+            raise DirectoryConflictError("Une autre liste personnelle porte déjà ce nom.")
+        new_rev = int(cur["revision"]) + 1
+        db.execute(
+            "UPDATE personal_lists SET name=?, name_norm=?, revision=?, updated_at=? WHERE id=?",
+            (cleaned, norm, new_rev, now, list_id),
+        )
+        member_count = db.execute(
+            "SELECT count(DISTINCT card_id) FROM personal_list_members WHERE list_id=?", (list_id,)
+        ).fetchone()[0]
+    return {
+        "list": {
+            "id": list_id,
+            "name": cleaned,
+            "member_count": int(member_count),
+            "revision": new_rev,
+            "created_at": cur["created_at"],
+            "updated_at": now,
+        }
+    }
+
+
+def delete_personal_list(path, list_id, revision=None):
+    if not isinstance(list_id, str) or not list_id.strip():
+        raise ValueError("Identifiant de liste invalide.")
+    list_id = list_id.strip()
+    with connect(path, True) as db:
+        cur = db.execute("SELECT * FROM personal_lists WHERE id=?", (list_id,)).fetchone()
+        if not cur:
+            raise DirectoryNotFoundError("Liste personnelle introuvable.")
+        if revision is not None and (type(revision) is not int or int(cur["revision"]) != revision):
+            raise DirectoryConflictError("Cette liste a été modifiée ailleurs. Rechargez « Mes listes ».")
+        member_count = db.execute(
+            "SELECT count(DISTINCT card_id) FROM personal_list_members WHERE list_id=?", (list_id,)
+        ).fetchone()[0]
+        # Only removes the list and its membership links; cards, private_work, and private_drafts are preserved.
+        db.execute("DELETE FROM personal_lists WHERE id=?", (list_id,))
+    return {"deleted_id": list_id, "removed_memberships": int(member_count)}
+
+
+def _merge_preview_on_db(db, source_id, target_id):
+    src = db.execute("SELECT * FROM personal_lists WHERE id=?", (source_id,)).fetchone()
+    if not src:
+        raise DirectoryNotFoundError("Liste source introuvable.")
+    tgt = db.execute("SELECT * FROM personal_lists WHERE id=?", (target_id,)).fetchone()
+    if not tgt:
+        raise DirectoryNotFoundError("Liste de destination introuvable.")
+    src_count = db.execute(
+        "SELECT count(DISTINCT card_id) FROM personal_list_members WHERE list_id=?", (source_id,)
+    ).fetchone()[0]
+    tgt_count = db.execute(
+        "SELECT count(DISTINCT card_id) FROM personal_list_members WHERE list_id=?", (target_id,)
+    ).fetchone()[0]
+    overlap_count = db.execute(
+        "SELECT count(*) FROM personal_list_members s "
+        "JOIN personal_list_members t ON t.card_id = s.card_id "
+        "WHERE s.list_id=? AND t.list_id=?",
+        (source_id, target_id),
+    ).fetchone()[0]
+    added_count = int(src_count) - int(overlap_count)
+    final_count = int(tgt_count) + added_count
+    return {
+        "source": {"id": src["id"], "name": src["name"], "revision": int(src["revision"])},
+        "target": {"id": tgt["id"], "name": tgt["name"], "revision": int(tgt["revision"])},
+        "source_count": int(src_count),
+        "target_count": int(tgt_count),
+        "overlap_count": int(overlap_count),
+        "added_count": added_count,
+        "final_count": final_count,
+    }
+
+
+def preview_merge_personal_lists(path, source_id, target_id):
+    if not isinstance(source_id, str) or not isinstance(target_id, str):
+        raise ValueError("Identifiants de listes invalides.")
+    source_id, target_id = source_id.strip(), target_id.strip()
+    if not source_id or not target_id or source_id == target_id:
+        raise ValueError("Choisissez deux listes distinctes à fusionner.")
+    with connect(path) as db:
+        return _merge_preview_on_db(db, source_id, target_id)
+
+
+def merge_personal_lists(
+    path,
+    source_id,
+    target_id,
+    *,
+    source_revision=None,
+    target_revision=None,
+    _fail_after_insert=False,
+):
+    if not isinstance(source_id, str) or not isinstance(target_id, str):
+        raise ValueError("Identifiants de listes invalides.")
+    source_id, target_id = source_id.strip(), target_id.strip()
+    if not source_id or not target_id or source_id == target_id:
+        raise ValueError("Choisissez deux listes distinctes à fusionner.")
+    now = timestamp()
+    with connect(path, True) as db:
+        preview = _merge_preview_on_db(db, source_id, target_id)
+        if source_revision is not None and (
+            type(source_revision) is not int or preview["source"]["revision"] != source_revision
+        ):
+            raise DirectoryConflictError("La liste source a été modifiée ailleurs. Rechargez la prévisualisation.")
+        if target_revision is not None and (
+            type(target_revision) is not int or preview["target"]["revision"] != target_revision
+        ):
+            raise DirectoryConflictError("La liste de destination a été modifiée ailleurs. Rechargez la prévisualisation.")
+        db.execute(
+            "INSERT OR IGNORE INTO personal_list_members(list_id, card_id, added_at) "
+            "SELECT ?, card_id, ? FROM personal_list_members WHERE list_id=?",
+            (target_id, now, source_id),
+        )
+        if _fail_after_insert:
+            raise RuntimeError("Interruption simulée en cours de fusion.")
+        new_rev = preview["target"]["revision"] + 1
+        db.execute(
+            "UPDATE personal_lists SET revision=?, updated_at=? WHERE id=?",
+            (new_rev, now, target_id),
+        )
+        db.execute("DELETE FROM personal_lists WHERE id=?", (source_id,))
+        final_count = db.execute(
+            "SELECT count(DISTINCT card_id) FROM personal_list_members WHERE list_id=?", (target_id,)
+        ).fetchone()[0]
+    return {
+        **preview,
+        "target": {**preview["target"], "revision": new_rev},
+        "final_count": int(final_count),
+    }
+
+
+def list_personal_tags(path, query=""):
+    with connect(path) as db:
+        return {"tags": _fetch_personal_tags(db, query)}
+
+
+def create_personal_tag(path, name):
+    cleaned, norm = _clean_label(name, kind="tag")
+    now = timestamp()
+    tid = f"ptag-{secrets.token_hex(6)}"
+    with connect(path, True) as db:
+        existing = db.execute("SELECT id FROM personal_tags WHERE name_norm=?", (norm,)).fetchone()
+        if existing:
+            raise DirectoryConflictError("Une étiquette portant ce nom existe déjà.")
+        db.execute(
+            "INSERT INTO personal_tags(id, name, name_norm, revision, created_at, updated_at) "
+            "VALUES (?, ?, ?, 1, ?, ?)",
+            (tid, cleaned, norm, now, now),
+        )
+    return {
+        "tag": {
+            "id": tid,
+            "name": cleaned,
+            "card_count": 0,
+            "revision": 1,
+            "created_at": now,
+            "updated_at": now,
+        }
+    }
+
+
+def delete_personal_tag(path, tag_id):
+    if not isinstance(tag_id, str) or not tag_id.strip():
+        raise ValueError("Identifiant d’étiquette invalide.")
+    tag_id = tag_id.strip()
+    with connect(path, True) as db:
+        cur = db.execute("SELECT id FROM personal_tags WHERE id=?", (tag_id,)).fetchone()
+        if not cur:
+            raise DirectoryNotFoundError("Étiquette introuvable.")
+        removed = db.execute(
+            "SELECT count(DISTINCT card_id) FROM personal_card_tags WHERE tag_id=?", (tag_id,)
+        ).fetchone()[0]
+        db.execute("DELETE FROM personal_tags WHERE id=?", (tag_id,))
+    return {"deleted_id": tag_id, "removed_links": int(removed)}
+
+
+def _resolve_card_ids_on_db(db, *, scope="ids", card_ids=None, filter_params=None, max_items=MAX_BULK_ITEMS):
+    if scope == "filtered":
+        params = filter_params if isinstance(filter_params, dict) else {}
+        where, args = filters(params)
+        rows = db.execute(f"SELECT id FROM cards WHERE {where} ORDER BY company, id LIMIT ?", (*args, max_items + 1)).fetchall()
+        if len(rows) > max_items:
+            raise ValueError(f"Sélection trop volumineuse ({max_items} fiches maximum par opération).")
+        return [int(r["id"]) for r in rows]
+    if scope != "ids":
+        raise ValueError("Portée de sélection invalide.")
+    if not isinstance(card_ids, list):
+        raise ValueError("Sélection de fiches invalide.")
+    out = []
+    seen = set()
+    for raw_id in card_ids:
+        if type(raw_id) is not int or not 0 < raw_id < 2**63:
+            raise ValueError("Identifiant de fiche invalide.")
+        if raw_id not in seen:
+            seen.add(raw_id)
+            out.append(raw_id)
+    if len(out) > max_items:
+        raise ValueError(f"Sélection trop volumineuse ({max_items} fiches maximum par opération).")
+    if not out:
+        return []
+    slots = ",".join("?" for _ in out)
+    existing = {int(r["id"]) for r in db.execute(f"SELECT id FROM cards WHERE id IN ({slots})", out).fetchall()}
+    return [cid for cid in out if cid in existing]
+
+
+def resolve_card_ids(path, *, scope="ids", card_ids=None, filter_params=None, max_items=MAX_BULK_ITEMS):
+    with connect(path) as db:
+        return _resolve_card_ids_on_db(db, scope=scope, card_ids=card_ids, filter_params=filter_params, max_items=max_items)
+
+
+def add_cards_to_list(path, list_id, *, scope="ids", card_ids=None, filter_params=None):
+    if not isinstance(list_id, str) or not list_id.strip():
+        raise ValueError("Identifiant de liste invalide.")
+    list_id = list_id.strip()
+    now = timestamp()
+    with connect(path, True) as db:
+        lst = db.execute("SELECT * FROM personal_lists WHERE id=?", (list_id,)).fetchone()
+        if not lst:
+            raise DirectoryNotFoundError("Liste personnelle introuvable.")
+        resolved = _resolve_card_ids_on_db(db, scope=scope, card_ids=card_ids, filter_params=filter_params)
+        if not resolved:
+            raise ValueError("Aucune fiche valide sélectionnée.")
+        before = db.execute(
+            "SELECT count(DISTINCT card_id) FROM personal_list_members WHERE list_id=?", (list_id,)
+        ).fetchone()[0]
+        db.executemany(
+            "INSERT OR IGNORE INTO personal_list_members(list_id, card_id, added_at) VALUES (?, ?, ?)",
+            [(list_id, cid, now) for cid in resolved],
+        )
+        after = db.execute(
+            "SELECT count(DISTINCT card_id) FROM personal_list_members WHERE list_id=?", (list_id,)
+        ).fetchone()[0]
+        added = int(after) - int(before)
+        new_rev = int(lst["revision"])
+        if added > 0:
+            new_rev += 1
+            db.execute("UPDATE personal_lists SET revision=?, updated_at=? WHERE id=?", (new_rev, now, list_id))
+    return {
+        "list_id": list_id,
+        "selected_count": len(resolved),
+        "added_count": added,
+        "already_count": len(resolved) - added,
+        "member_count": int(after),
+        "revision": new_rev,
+    }
+
+
+def remove_cards_from_list(path, list_id, *, scope="ids", card_ids=None, filter_params=None):
+    if not isinstance(list_id, str) or not list_id.strip():
+        raise ValueError("Identifiant de liste invalide.")
+    list_id = list_id.strip()
+    now = timestamp()
+    with connect(path, True) as db:
+        lst = db.execute("SELECT * FROM personal_lists WHERE id=?", (list_id,)).fetchone()
+        if not lst:
+            raise DirectoryNotFoundError("Liste personnelle introuvable.")
+        resolved = _resolve_card_ids_on_db(db, scope=scope, card_ids=card_ids, filter_params=filter_params)
+        if not resolved:
+            raise ValueError("Aucune fiche valide sélectionnée.")
+        slots = ",".join("?" for _ in resolved)
+        cur = db.execute(
+            f"DELETE FROM personal_list_members WHERE list_id=? AND card_id IN ({slots})",
+            (list_id, *resolved),
+        )
+        removed = int(cur.rowcount or 0)
+        after = db.execute(
+            "SELECT count(DISTINCT card_id) FROM personal_list_members WHERE list_id=?", (list_id,)
+        ).fetchone()[0]
+        new_rev = int(lst["revision"])
+        if removed > 0:
+            new_rev += 1
+            db.execute("UPDATE personal_lists SET revision=?, updated_at=? WHERE id=?", (new_rev, now, list_id))
+    return {
+        "list_id": list_id,
+        "selected_count": len(resolved),
+        "removed_count": removed,
+        "member_count": int(after),
+        "revision": new_rev,
+    }
+
+
+def apply_tags_to_cards(path, tag_ids, *, scope="ids", card_ids=None, filter_params=None):
+    if not isinstance(tag_ids, list) or not tag_ids:
+        raise ValueError("Sélectionnez au moins une étiquette.")
+    clean_tags = list(dict.fromkeys(str(t).strip() for t in tag_ids if isinstance(t, str) and t.strip()))
+    if not clean_tags:
+        raise ValueError("Sélectionnez au moins une étiquette.")
+    now = timestamp()
+    with connect(path, True) as db:
+        slots = ",".join("?" for _ in clean_tags)
+        found = {r["id"] for r in db.execute(f"SELECT id FROM personal_tags WHERE id IN ({slots})", clean_tags).fetchall()}
+        if len(found) != len(clean_tags):
+            raise DirectoryNotFoundError("Une ou plusieurs étiquettes sont introuvables.")
+        resolved = _resolve_card_ids_on_db(db, scope=scope, card_ids=card_ids, filter_params=filter_params)
+        if not resolved:
+            raise ValueError("Aucune fiche valide sélectionnée.")
+        pairs = [(tid, cid, now) for tid in clean_tags for cid in resolved]
+        before = db.execute(f"SELECT count(*) FROM personal_card_tags WHERE tag_id IN ({slots})", clean_tags).fetchone()[0]
+        db.executemany("INSERT OR IGNORE INTO personal_card_tags(tag_id, card_id, added_at) VALUES (?, ?, ?)", pairs)
+        after = db.execute(f"SELECT count(*) FROM personal_card_tags WHERE tag_id IN ({slots})", clean_tags).fetchone()[0]
+        added = int(after) - int(before)
+        if added > 0:
+            db.execute(
+                f"UPDATE personal_tags SET revision=revision+1, updated_at=? WHERE id IN ({slots})",
+                (now, *clean_tags),
+            )
+    return {"selected_count": len(resolved), "tag_ids": clean_tags, "added_links": added}
+
+
+def remove_tags_from_cards(path, tag_ids, *, scope="ids", card_ids=None, filter_params=None):
+    if not isinstance(tag_ids, list) or not tag_ids:
+        raise ValueError("Sélectionnez au moins une étiquette.")
+    clean_tags = list(dict.fromkeys(str(t).strip() for t in tag_ids if isinstance(t, str) and t.strip()))
+    if not clean_tags:
+        raise ValueError("Sélectionnez au moins une étiquette.")
+    now = timestamp()
+    with connect(path, True) as db:
+        slots = ",".join("?" for _ in clean_tags)
+        found = {r["id"] for r in db.execute(f"SELECT id FROM personal_tags WHERE id IN ({slots})", clean_tags).fetchall()}
+        if len(found) != len(clean_tags):
+            raise DirectoryNotFoundError("Une ou plusieurs étiquettes sont introuvables.")
+        resolved = _resolve_card_ids_on_db(db, scope=scope, card_ids=card_ids, filter_params=filter_params)
+        if not resolved:
+            raise ValueError("Aucune fiche valide sélectionnée.")
+        c_slots = ",".join("?" for _ in resolved)
+        cur = db.execute(
+            f"DELETE FROM personal_card_tags WHERE tag_id IN ({slots}) AND card_id IN ({c_slots})",
+            (*clean_tags, *resolved),
+        )
+        removed = int(cur.rowcount or 0)
+        if removed > 0:
+            db.execute(
+                f"UPDATE personal_tags SET revision=revision+1, updated_at=? WHERE id IN ({slots})",
+                (now, *clean_tags),
+            )
+    return {"selected_count": len(resolved), "tag_ids": clean_tags, "removed_links": removed}
+
+
+def load_cards_for_campaign(path, *, scope="ids", card_ids=None, filter_params=None):
+    """Read selected local cards strictly for draft campaign preparation (read-only)."""
+    with connect(path) as db:
+        resolved = _resolve_card_ids_on_db(db, scope=scope, card_ids=card_ids, filter_params=filter_params)
+        if not resolved:
+            return []
+        slots = ",".join("?" for _ in resolved)
+        rows = db.execute(f"SELECT * FROM cards WHERE id IN ({slots}) ORDER BY company, id", resolved).fetchall()
+    return [
+        {
+            **unpack(record),
+            "id": record["id"],
+            "state": record["contact_state"],
+            "source": record["source"],
+            "updated": record["updated"],
+        }
+        for record in rows
+    ]

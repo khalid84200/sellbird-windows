@@ -556,9 +556,27 @@
             <button type="button" class="sc-tab" id="dir-tab-people" role="tab" data-dir-entity="people" aria-selected="true"><svg class="icon premium-icon" aria-hidden="true"><use href="#i-contacts"/></svg><span data-en="People">Personnes</span></button>
             <button type="button" class="sc-tab" id="dir-tab-companies" role="tab" data-dir-entity="companies" aria-selected="false"><svg class="icon premium-icon" aria-hidden="true"><use href="#i-companies"/></svg><span data-en="Companies">Entreprises</span></button>
           </div>
-          <label class="dir-check dir-saved-inline" title="Afficher uniquement les fiches ajoutées à votre liste privée sur ce PC." data-en-title="Show only records added to your private list on this PC."><input type="checkbox" name="saved" id="dir-saved"> <span data-en="My list only">Ma liste uniquement</span></label>
+          <label class="dir-check dir-saved-inline" title="Afficher uniquement les fiches ajoutées à vos favoris « Ma liste » sur ce PC." data-en-title="Show only records starred in your 'My list' favorites on this PC."><input type="checkbox" name="saved" id="dir-saved"> <span data-en="My list only">Ma liste uniquement</span> <span class="dir-pill-count" id="dir-fav-count" data-no-i18n hidden>0</span></label>
           <span class="dir-scope-meta" id="dir-scope-meta" data-en="Saved contacts only">Vos contacts enregistrés uniquement</span>
           <button type="reset" class="dir-link dir-reset-btn" data-en="Reset">Réinitialiser</button>
+        </div>
+
+        <div class="dir-lists-bar" id="dir-lists-bar" role="region" aria-label="Listes et étiquettes personnelles" data-en-aria-label="Personal lists and tags">
+          <div class="dir-lists-bar-group">
+            <label class="dir-list-filter-label" for="dir-list-filter" data-en="Personal list">Liste personnelle</label>
+            <select class="form-input dir-list-select" id="dir-list-filter" aria-label="Filtrer par liste personnelle" data-en-aria-label="Filter by personal list">
+              <option value="" data-en="All saved contacts">Toutes les fiches enregistrées</option>
+            </select>
+            <button type="button" class="btn btn-secondary btn-sm" id="dir-manage-lists-btn" data-en="My lists">Mes listes</button>
+          </div>
+          <div class="dir-lists-bar-group dir-tags-group">
+            <button type="button" class="btn btn-secondary btn-sm" id="dir-manage-tags-btn" data-en="Tags">Étiquettes</button>
+            <select class="form-input dir-tag-mode-select" id="dir-tag-mode" aria-label="Combinaison des étiquettes" data-en-aria-label="Tag matching mode" hidden>
+              <option value="all" data-en="All selected tags (AND)">Toutes les étiquettes (ET)</option>
+              <option value="any" data-en="Any selected tag (OR)">Au moins une étiquette (OU)</option>
+            </select>
+            <div class="dir-tag-filter-wrap" id="dir-tag-filter-wrap" role="group" aria-label="Filtrer par étiquette" data-en-aria-label="Filter by tag"></div>
+          </div>
         </div>
 
         <div class="dir-query-grid">
@@ -619,6 +637,22 @@
           <div id="dir-stats" aria-live="polite"></div>
           <div id="dir-coverage" class="dir-hint"></div>
         </div>
+        <div class="dir-bulk-bar" id="dir-bulk-bar" hidden>
+          <div class="dir-bulk-top">
+            <label class="dir-check"><input type="checkbox" id="dir-sel-page"> <span data-en="Select visible page">Sélectionner la page visible</span></label>
+            <button type="button" class="btn btn-ghost btn-sm" id="dir-sel-all-filtered" data-en="Select all filtered">Tout sélectionner (filtrés)</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="dir-sel-clear" data-en="Deselect all">Tout désélectionner</button>
+            <span class="dir-sel-summary" id="dir-sel-summary" aria-live="polite" data-no-i18n></span>
+          </div>
+          <div class="dir-bulk-actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="dir-bulk-add-list" disabled data-en="Add to list">Ajouter à une liste</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="dir-bulk-remove-list" disabled data-en="Remove from list">Retirer d’une liste</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="dir-bulk-tags" disabled data-en="Manage tags">Étiquettes</button>
+            <button type="button" class="btn btn-primary btn-sm" id="dir-bulk-campaign-commercial" disabled data-en="Sales draft">Campagne commerciale</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="dir-bulk-campaign-application" disabled data-en="Application draft">Candidature spontanée</button>
+          </div>
+          <div class="dir-bulk-feedback" id="dir-bulk-feedback" role="status" aria-live="polite" data-no-i18n hidden></div>
+        </div>
         <div id="dir-list"></div>
         <div class="dir-empty" id="dir-start">
           <strong data-en="Who would you like to find?">Qui souhaitez-vous trouver ?</strong>
@@ -653,6 +687,7 @@
           <button class="btn btn-secondary btn-sm" id="dir-compose" data-en="Write a draft">Rédiger un brouillon</button>
           <button class="btn btn-ghost btn-sm" id="dir-edit" data-en="Edit">Modifier</button>
         </div>
+        <div id="dir-editor-memberships" class="dir-editor-memberships" hidden></div>
         <div id="dir-personal" hidden>
           <div class="sc-tabs dir-draft-tabs" role="tablist" aria-label="Type de brouillon" data-en-aria-label="Draft type">
             <button type="button" class="sc-tab" id="dir-draft-kind-commercial" role="tab" data-draft-kind="commercial" aria-selected="true" data-en="Sales outreach">Contact commercial</button>
@@ -673,6 +708,52 @@
           <p class="dir-hint" data-en="Fields edited here take priority on future imports. A person requires an email or LinkedIn profile. For a company-only record, leave the person name blank.">Les champs corrigés ici restent prioritaires lors des prochains imports. Une personne nécessite un e-mail ou un profil LinkedIn. Pour une entreprise seule, laissez le nom de la personne vide.</p>
           <p class="dir-error" role="alert"></p>
           <button class="btn btn-primary" data-en="Save record">Enregistrer la fiche</button>
+        </form>
+      </dialog>
+      <dialog class="modal dir-lists-modal" id="dir-lists-dialog" aria-labelledby="dir-lists-title">
+        <div class="dir-line">
+          <h2 id="dir-lists-title" tabindex="-1" data-en="My personal lists">Mes listes personnelles</h2>
+          <button type="button" class="dir-link" data-dir-modal-close="lists-dialog" data-en="Close">Fermer</button>
+        </div>
+        <p class="dir-hint" data-en="Local to this PC only. Distinct from your starred 'My list' favorites and from shared team lists. Never sent to the shared catalog.">Enregistrées uniquement sur ce PC. Distinctes de vos favoris « Ma liste » et des listes partagées de votre équipe. Jamais transmises au catalogue commun.</p>
+        <div class="dir-modal-row">
+          <input class="form-input" id="dir-lists-search" type="search" maxlength="80" placeholder="Rechercher une liste…" data-en-placeholder="Search a list…" aria-label="Rechercher une liste personnelle" data-en-aria-label="Search a personal list">
+        </div>
+        <form id="dir-list-create-form" class="dir-modal-row">
+          <input class="form-input" id="dir-list-create-name" maxlength="80" placeholder="Nouvelle liste personnelle…" data-en-placeholder="New personal list…" aria-label="Nom de la nouvelle liste" data-en-aria-label="New list name">
+          <button type="submit" class="btn btn-primary btn-sm" id="dir-list-create-submit" data-en="Create list">Créer</button>
+        </form>
+        <p class="dir-error" id="dir-lists-error" role="alert" data-no-i18n hidden></p>
+        <p class="dir-hint" id="dir-lists-status" role="status" data-no-i18n hidden></p>
+        <div id="dir-lists-items" class="dir-lists-items" data-no-i18n></div>
+        <div id="dir-list-merge-box" class="dir-confirm-box" hidden></div>
+        <div id="dir-list-delete-box" class="dir-confirm-box" hidden></div>
+      </dialog>
+      <dialog class="modal dir-lists-modal" id="dir-tags-dialog" aria-labelledby="dir-tags-title">
+        <div class="dir-line">
+          <h2 id="dir-tags-title" tabindex="-1" data-en="Personal tags">Étiquettes personnelles</h2>
+          <button type="button" class="dir-link" data-dir-modal-close="tags-dialog" data-en="Close">Fermer</button>
+        </div>
+        <p class="dir-hint" data-en="Local tags on this PC only. Never shared with the catalog.">Étiquettes locales sur ce PC uniquement. Jamais partagées avec le catalogue.</p>
+        <p class="dir-hint" id="dir-tags-scope-note" data-no-i18n hidden></p>
+        <form id="dir-tag-create-form" class="dir-modal-row">
+          <input class="form-input" id="dir-tag-create-name" maxlength="80" placeholder="Nouvelle étiquette…" data-en-placeholder="New tag…" aria-label="Nom de la nouvelle étiquette" data-en-aria-label="New tag name">
+          <button type="submit" class="btn btn-primary btn-sm" id="dir-tag-create-submit" data-en="Create tag">Créer</button>
+        </form>
+        <p class="dir-error" id="dir-tags-error" role="alert" data-no-i18n hidden></p>
+        <div id="dir-tags-items" class="dir-tags-items" data-no-i18n></div>
+      </dialog>
+      <dialog class="modal dir-lists-modal" id="dir-bulk-list-dialog" aria-labelledby="dir-bulk-list-title">
+        <div class="dir-line">
+          <h2 id="dir-bulk-list-title" tabindex="-1" data-no-i18n>Ajouter à une liste</h2>
+          <button type="button" class="dir-link" data-dir-modal-close="bulk-list-dialog" data-en="Close">Fermer</button>
+        </div>
+        <p class="dir-hint" id="dir-bulk-list-scope" data-no-i18n></p>
+        <p class="dir-error" id="dir-bulk-list-error" role="alert" data-no-i18n hidden></p>
+        <div id="dir-bulk-list-picker" class="dir-modal-col"></div>
+        <form id="dir-bulk-list-quick-create" class="dir-modal-row" hidden>
+          <input class="form-input" id="dir-bulk-list-new-name" maxlength="80" placeholder="Ou créer une nouvelle liste…" data-en-placeholder="Or create a new list…" aria-label="Nouvelle liste personnelle" data-en-aria-label="New personal list">
+          <button type="submit" class="btn btn-secondary btn-sm" data-en="Create & add">Créer et ajouter</button>
         </form>
       </dialog>
       <dialog class="modal" id="dir-uploader" aria-labelledby="dir-uploader-title">

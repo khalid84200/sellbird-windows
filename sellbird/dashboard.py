@@ -4506,6 +4506,141 @@ async def private_directory(action: str, request: Request):
     except (ValueError, RecursionError):
         return _refuse("Requête illisible.", 400)
 
+    def _validate_search_params(p):
+        if any(not isinstance(p.get(k, ""), str) or len(p.get(k, "")) > 256
+               for k in ("country", "state", "keywords", "role", "city", "industry", "company", "list_id")):
+            raise ValueError("Filtre trop long.")
+        if p.get("entity", "") not in ("", "people", "companies"):
+            raise ValueError("Type de recherche incorrect.")
+        if p.get("tag_mode", "all") not in ("", "all", "any"):
+            raise ValueError("Mode de combinaison des étiquettes incorrect.")
+        raw_tags = p.get("tag_ids")
+        if raw_tags is not None:
+            if not isinstance(raw_tags, list) or len(raw_tags) > 50 or any(
+                not isinstance(t, str) or len(t) > 64 for t in raw_tags
+            ):
+                raise ValueError("Étiquettes de filtre incorrectes.")
+        if not isinstance(p.get("page", 1), int):
+            raise ValueError("Page incorrecte.")
+
+    if action == "prepare_campaign":
+        from sellbird.campaign_workbench import CampaignWorkbenchError, create_workbench_draft
+        from sellbird.selection_handoff import sanitize_person_card
+        import re as _re
+
+        try:
+            scope = str(body.get("scope") or "ids")
+            card_ids = body.get("card_ids") if isinstance(body.get("card_ids"), list) else []
+            filt = body.get("filters") if isinstance(body.get("filters"), dict) else {}
+            if scope == "filtered":
+                _validate_search_params(filt)
+            cards = await asyncio.to_thread(
+                directory.load_cards_for_campaign,
+                path,
+                scope=scope,
+                card_ids=card_ids,
+                filter_params=filt,
+            )
+            if not cards:
+                return _refuse("Aucune fiche valide sélectionnée.", 400)
+            email_re = _re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+            seen_emails: set[str] = set()
+            eligible: list[dict] = []
+            excluded: list[dict] = []
+            for card in cards:
+                label = card.get("name") or card.get("company") or card.get("email") or f"#{card.get('id')}"
+                em = str(card.get("email") or "").strip().lower()
+                if card.get("unsubscribed") == "yes" or card.get("state") == "blocked":
+                    excluded.append({"id": card.get("id"), "name": label, "email": em or None,
+                                     "exclusion_code": "opted_out",
+                                     "exclusion_reason": "Opposition enregistrée sur ce contact"})
+                    continue
+                if card.get("bounced") == "yes" or card.get("state") == "bounce":
+                    excluded.append({"id": card.get("id"), "name": label, "email": em or None,
+                                     "exclusion_code": "bounced",
+                                     "exclusion_reason": "Rebond e-mail signalé sur ce contact"})
+                    continue
+                if not em or not email_re.fullmatch(em):
+                    excluded.append({"id": card.get("id"), "name": label, "email": None,
+                                     "exclusion_code": "missing_email",
+                                     "exclusion_reason": "Adresse e-mail absente ou invalide"})
+                    continue
+                if em in seen_emails:
+                    excluded.append({"id": card.get("id"), "name": label, "email": em,
+                                     "exclusion_code": "duplicate_email",
+                                     "exclusion_reason": "Doublon d’adresse e-mail dans la sélection"})
+                    continue
+                seen_emails.add(em)
+                clean = sanitize_person_card({
+                    "full_name": card.get("name") or "",
+                    "title": card.get("title") or "",
+                    "company_name": card.get("company") or "",
+                    "company_domain": card.get("domain") or "",
+                    "industry": card.get("industry") or "",
+                    "work_country": card.get("country") or "",
+                    "work_city": card.get("city") or "",
+                    "email": em,
+                    "email_status": (
+                        "verified" if str(card.get("email_quality") or "").lower() == "verified"
+                        else ("guess" if str(card.get("email_quality") or "").lower() == "extrapolated" else "")
+                    ),
+                    "linkedin": card.get("linkedin") or "",
+                    "provenance": "local_directory",
+                }, default_provenance="local_directory")
+                if clean:
+                    clean["email"] = em
+                    clean["company"] = clean.get("company_name") or ""
+                    eligible.append(clean)
+            if not eligible:
+                return JSONResponse(
+                    {
+                        "success": False,
+                        "error": "no_eligible_recipients",
+                        "message": "Aucun destinataire éligible après dédoublonnage et contrôle des oppositions.",
+                        "eligible_count": 0,
+                        "excluded_count": len(excluded),
+                        "excluded": excluded,
+                    },
+                    status_code=400,
+                    headers={"Cache-Control": "no-store"},
+                )
+            obj = "application" if str(body.get("objective") or "").strip().lower() == "application" else "commercial"
+            lang = "en" if str(body.get("lang") or "fr").lower() == "en" else "fr"
+            state = _state()
+            config, env = _workbench_config_and_env()
+            wb = await create_workbench_draft(
+                state,
+                config,
+                env,
+                name=str(body.get("name") or ""),
+                objective=obj,
+                recipients=eligible,
+                source_origin="local_directory",
+                lang=lang,
+                owner_context=None,
+            )
+            return JSONResponse(
+                {
+                    "success": True,
+                    **wb,
+                    "objective": obj,
+                    "selected_count": len(cards),
+                    "eligible_count": len(eligible),
+                    "excluded_count": len(excluded),
+                    "excluded": excluded,
+                    "source_list_untouched": True,
+                },
+                headers={"Cache-Control": "no-store"},
+            )
+        except CampaignWorkbenchError as exc:
+            return _cw_error_response(exc)
+        except directory.DirectoryNotFoundError as exc:
+            return _refuse(str(exc), 404)
+        except ValueError as exc:
+            return _refuse(str(exc), 400)
+        except (OSError, sqlite3.Error):
+            return _refuse("Accès impossible à la base locale. Vérifiez le dossier et l’espace libre.", 500)
+
     def run():
         if action == "metadata":
             return {"inbox": str(path.parent / directory.INBOX)}
@@ -4516,14 +4651,85 @@ async def private_directory(action: str, request: Request):
         if action == "export":
             return _export_disabled_response()
         if action == "search":
-            if any(not isinstance(body.get(k, ""), str) or len(body.get(k, "")) > 256
-                   for k in ("country", "state", "keywords", "role", "city", "industry", "company")):
-                raise ValueError("Filtre trop long.")
-            if body.get("entity", "") not in ("", "people", "companies"):
-                raise ValueError("Type de recherche incorrect.")
-            if not isinstance(body.get("page", 1), int):
-                raise ValueError("Page incorrecte.")
+            _validate_search_params(body)
             return directory.search(path, body)
+        if action == "lists":
+            q = body.get("query", "")
+            return directory.list_personal_lists(path, q if isinstance(q, str) else "")
+        if action == "list_create":
+            return directory.create_personal_list(path, body.get("name"))
+        if action == "list_rename":
+            return directory.rename_personal_list(
+                path, body.get("id"), body.get("name"), revision=body.get("revision")
+            )
+        if action == "list_delete":
+            return directory.delete_personal_list(
+                path, body.get("id"), revision=body.get("revision")
+            )
+        if action == "list_merge_preview":
+            return directory.preview_merge_personal_lists(
+                path, body.get("source_id"), body.get("target_id")
+            )
+        if action == "list_merge":
+            return directory.merge_personal_lists(
+                path,
+                body.get("source_id"),
+                body.get("target_id"),
+                source_revision=body.get("source_revision"),
+                target_revision=body.get("target_revision"),
+            )
+        if action == "list_members_add":
+            filt = body.get("filters") if isinstance(body.get("filters"), dict) else {}
+            scope = str(body.get("scope") or "ids")
+            if scope == "filtered":
+                _validate_search_params(filt)
+            return directory.add_cards_to_list(
+                path,
+                body.get("list_id"),
+                scope=scope,
+                card_ids=body.get("card_ids") if isinstance(body.get("card_ids"), list) else [],
+                filter_params=filt,
+            )
+        if action == "list_members_remove":
+            filt = body.get("filters") if isinstance(body.get("filters"), dict) else {}
+            scope = str(body.get("scope") or "ids")
+            if scope == "filtered":
+                _validate_search_params(filt)
+            return directory.remove_cards_from_list(
+                path,
+                body.get("list_id"),
+                scope=scope,
+                card_ids=body.get("card_ids") if isinstance(body.get("card_ids"), list) else [],
+                filter_params=filt,
+            )
+        if action == "tag_create":
+            return directory.create_personal_tag(path, body.get("name"))
+        if action == "tag_delete":
+            return directory.delete_personal_tag(path, body.get("id"))
+        if action == "tags_apply":
+            filt = body.get("filters") if isinstance(body.get("filters"), dict) else {}
+            scope = str(body.get("scope") or "ids")
+            if scope == "filtered":
+                _validate_search_params(filt)
+            return directory.apply_tags_to_cards(
+                path,
+                body.get("tag_ids"),
+                scope=scope,
+                card_ids=body.get("card_ids") if isinstance(body.get("card_ids"), list) else [],
+                filter_params=filt,
+            )
+        if action == "tags_remove":
+            filt = body.get("filters") if isinstance(body.get("filters"), dict) else {}
+            scope = str(body.get("scope") or "ids")
+            if scope == "filtered":
+                _validate_search_params(filt)
+            return directory.remove_tags_from_cards(
+                path,
+                body.get("tag_ids"),
+                scope=scope,
+                card_ids=body.get("card_ids") if isinstance(body.get("card_ids"), list) else [],
+                filter_params=filt,
+            )
         if action == "sync":
             return directory.scan(path)
         if action in ("inspect", "preview", "import"):
@@ -4561,6 +4767,10 @@ async def private_directory(action: str, request: Request):
         return await asyncio.to_thread(run)
     except UnicodeError:
         return _refuse("Encodage incorrect. Utilisez un CSV UTF-8.", 400)
+    except directory.DirectoryConflictError as exc:
+        return _refuse(str(exc), 409)
+    except directory.DirectoryNotFoundError as exc:
+        return _refuse(str(exc), 404)
     except ValueError as exc:
         return _refuse(str(exc), 400)
     except (OSError, sqlite3.Error):
