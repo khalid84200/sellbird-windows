@@ -8609,8 +8609,19 @@
 
         const resp = await req('/api/shared-catalog/contributions', postJson(payload));
         if (mySerial !== manualSerial) return;
-        if (!resp || typeof resp !== 'object' || resp.success === false) {
-          const badErr = new Error(T('Réponse serveur incomplète : issue incertaine.', 'Incomplete server response: uncertain outcome.'));
+        const respOutcome = (resp && typeof resp === 'object' && typeof resp.outcome === 'string') ? resp.outcome.trim() : '';
+        const respKey = (resp && typeof resp === 'object' && typeof resp.idempotency_key === 'string') ? resp.idempotency_key.trim() : '';
+        const respTeam = (resp && typeof resp === 'object' && typeof resp.expected_team_id === 'string') ? resp.expected_team_id.trim() : '';
+        if (
+          !resp || typeof resp !== 'object' || resp.success === false
+          || respOutcome !== 'confirmed'
+          || respKey !== payload.idempotency_key
+          || respTeam !== payload.expected_team_id
+        ) {
+          const badErr = new Error(T(
+            'Réponse serveur vide, illisible, incomplète ou incohérente : la création peut déjà être enregistrée. Réessayez avec la même clé.',
+            'Empty, unreadable, incomplete, or mismatched server response: the entry may already be saved. Retry with the same key.'
+          ));
           badErr.status = 502;
           throw badErr;
         }

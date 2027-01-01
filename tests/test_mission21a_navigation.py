@@ -93,6 +93,21 @@ def _member_replies(*, role: str = "member", team_id: str = "team-alpha", user_i
     replies["/api/leads"] = {"leads": [], "inbox_configured": False, "needs_you": 0}
     replies["/api/signals"] = {"groups": [], "summary": {"confirmed": 0, "proposed": 0, "rejected": 0}}
     replies["/api/texting"] = {"enabled": False, "connected": False, "pending": [], "texts": [], "consents": [], "blocked": []}
+    replies["/api/numbers"] = {
+        "days": [],
+        "range": {"days": 14},
+        "has_previous": False,
+        "campaigns": [],
+        "funnel": [],
+        "by_campaign": [],
+        "by_inbox": [],
+        "series": {
+            "found": {"total": 0, "previous": 0, "values": []},
+            "sent": {"total": 0, "previous": 0, "values": []},
+            "replies": {"total": 0, "previous": 0, "values": []},
+            "meetings": {"total": 0, "previous": 0, "values": []},
+        },
+    }
     return replies
 
 
@@ -328,8 +343,14 @@ def test_21a_manual_entry_prepare_refused_incomplete_and_session_change(browser)
             route.fulfill(json={"idempotency_key": "op-ok-1", "expected_team_id": "team-alpha"})
 
     def contribute(route):
-        submitted.append(route.request.post_data_json)
-        route.fulfill(json={"outcome": "confirmed"})
+        body = route.request.post_data_json or {}
+        submitted.append(body)
+        route.fulfill(json={
+            "outcome": "confirmed",
+            "idempotency_key": body.get("idempotency_key"),
+            "expected_team_id": body.get("expected_team_id"),
+            "result": {},
+        })
 
     errors, external = _setup_routes(page, replies)
     page.route("**/api/shared-catalog/contributions/prepare", prepare)
@@ -490,6 +511,7 @@ def test_21a_navigation_order_hidden_tabs_legacy_links_and_setup_groups(browser)
     assert "Social" not in camp_pills
 
     page.locator('.navitem[data-place="numbers"]').click()
+    expect(page.locator("#numbers.active")).to_be_visible()
     num_pills = page.locator("#screen-nav .pill").all_inner_texts()
     assert "Model usage" not in num_pills and "Utilisation du modèle" not in num_pills
 
@@ -628,5 +650,161 @@ def test_21a_visitor_offline_does_not_invent_balance(browser):
     expect(page.locator("#sc-user-meta")).not_to_contain_text("Il vous reste")
     expect(page.locator("#sc-user-meta")).to_contain_text("20")
     expect(page.locator("#btn-pause-sending")).to_be_hidden()
+    assert not errors and not external
+    page.close()
+
+
+@pytest.mark.parametrize("bad_case", [
+    "empty_object",
+    "unreadable_text",
+    "missing_ids",
+    "wrong_outcome",
+    "mismatched_key",
+    "mismatched_team",
+])
+def test_21a_manual_entry_rejects_empty_unreadable_incomplete_or_mismatched_200(browser, bad_case):
+    page = browser.new_page(viewport={"width": 1366, "height": 768})
+    replies = _member_replies()
+    prepared: list[dict] = []
+    submitted: list[dict] = []
+    mode = {"invalid": True}
+
+    def prepare(route):
+        body = route.request.post_data_json or {}
+        prepared.append(body)
+        route.fulfill(json={"idempotency_key": "op-strict-0001", "expected_team_id": body.get("expected_team_id")})
+
+    def contribute(route):
+        body = route.request.post_data_json or {}
+        submitted.append(body)
+        if mode["invalid"]:
+            mode["invalid"] = False
+            if bad_case == "empty_object":
+                route.fulfill(status=200, json={})
+                return
+            if bad_case == "unreadable_text":
+                route.fulfill(status=200, content_type="text/plain; charset=utf-8", body="<html>ok</html>")
+                return
+            if bad_case == "missing_ids":
+                route.fulfill(status=200, json={"outcome": "confirmed"})
+                return
+            if bad_case == "wrong_outcome":
+                route.fulfill(status=200, json={
+                    "outcome": "pending",
+                    "idempotency_key": body.get("idempotency_key"),
+                    "expected_team_id": body.get("expected_team_id"),
+                })
+                return
+            if bad_case == "mismatched_key":
+                route.fulfill(status=200, json={
+                    "outcome": "confirmed",
+                    "idempotency_key": "op-other-key",
+                    "expected_team_id": body.get("expected_team_id"),
+                })
+                return
+            if bad_case == "mismatched_team":
+                route.fulfill(status=200, json={
+                    "outcome": "confirmed",
+                    "idempotency_key": body.get("idempotency_key"),
+                    "expected_team_id": "team-beta",
+                })
+                return
+        route.fulfill(status=200, json={
+            "outcome": "confirmed",
+            "idempotency_key": body.get("idempotency_key"),
+            "expected_team_id": body.get("expected_team_id"),
+            "result": {"person_id": "p-strict"},
+        })
+
+    errors, external = _setup_routes(page, replies)
+    page.route("**/api/shared-catalog/contributions/prepare", prepare)
+    page.route("**/api/shared-catalog/contributions", contribute)
+
+    page.goto(ORIGIN + "/#directory")
+    page.evaluate("window.sellbirdI18n.setLang('fr')")
+    page.click("#scope-shared")
+    _open_manual(page)
+    _fill_base_manual(page, company="Strict Co", hq="FR", work_country="MA", work_city="Tanger")
+
+    page.click('#sc-manual-form button[type="submit"]')
+    # Must NOT treat invalid HTTP 200 as confirmed
+    expect(page.locator("#sc-manual-dialog")).to_be_visible()
+    expect(page.locator("#sc-manual-recovery")).to_be_visible()
+    expect(page.locator("#sc-man-company")).to_have_value("Strict Co")
+    assert len(prepared) == 1
+    assert len(submitted) == 1
+
+    # Explicit retry must reuse exact same key, observed_at, and payload without calling /prepare again
+    page.click("#sc-manual-retry-btn")
+    expect(page.locator("#sc-manual-dialog")).to_be_hidden()
+    assert len(prepared) == 1
+    assert len(submitted) == 2
+    assert submitted[1] == submitted[0]
+    assert submitted[1]["idempotency_key"] == "op-strict-0001"
+    expect(page.locator("#sc-banner")).to_contain_text("enregistr")
+
+    assert not errors and not external
+    page.close()
+
+
+def test_21a_free_only_no_paid_offer_including_exhausted_quota(browser):
+    forbidden_terms = (
+        "abonnement",
+        "payer",
+        "paiement",
+        "passer pro",
+        "upgrade",
+        "subscribe",
+        "billing",
+        "facturation",
+        "€/mois",
+        "$/mo",
+        "offre payante",
+        "paid plan",
+        "tarif",
+    )
+    page = browser.new_page(viewport={"width": 1366, "height": 768})
+    replies = _visitor_replies(remaining=0)
+    errors, external = _setup_routes(page, replies)
+    web_index = (Path(__file__).resolve().parents[1] / "sellbird" / "web" / "index.html").read_text(encoding="utf-8")
+    ai_off_html = web_index.replace('<html lang="en">', '<html lang="en" data-ai="off">', 1)
+    page.route(ORIGIN + "/", lambda route: route.fulfill(content_type="text/html; charset=utf-8", body=ai_off_html))
+
+    def trial_search(route):
+        route.fulfill(json={"items": [], "remaining": 0, "account_required": True})
+
+    page.route("**/api/shared-catalog/trial/search", trial_search)
+
+    page.goto(ORIGIN + "/")
+    for lang, expected_discoveries, expected_account in [
+        ("fr", "Voir mes découvertes", "Mon compte Lodége"),
+        ("en", "View my discoveries", "Your Lodége account"),
+    ]:
+        page.evaluate(f"window.sellbirdI18n.setLang('{lang}')")
+        page.locator('.navitem[data-place="prospection"]').click()
+        expect(page.locator("#directory.active")).to_be_visible()
+        # Normal Prospection view
+        text_normal = page.locator("body").inner_text().lower()
+        for term in forbidden_terms:
+            assert term not in text_normal, f"Unexpected paid term '{term}' in {lang} Prospection view"
+
+        # Exhausted 20/20 quota view
+        page.fill("#sc-f-role", "RH")
+        page.select_option("#sc-f-country", "MA")
+        page.click("#sc-search-bottom")
+        expect(page.locator(".sc-trial-banner.is-exhausted")).to_be_visible()
+        expect(page.locator("#sc-show-history")).to_contain_text(expected_discoveries)
+        expect(page.locator("#sc-trial-account-cta")).to_contain_text(expected_account)
+        text_exhausted = page.locator("body").inner_text().lower()
+        for term in forbidden_terms:
+            assert term not in text_exhausted, f"Unexpected paid term '{term}' in {lang} exhausted quota view"
+
+        # Accueil view
+        page.locator('.navitem[data-place="today"]').click()
+        expect(page.locator("#today.active")).to_be_visible()
+        text_today = page.locator("body").inner_text().lower()
+        for term in forbidden_terms:
+            assert term not in text_today, f"Unexpected paid term '{term}' in {lang} Accueil view"
+
     assert not errors and not external
     page.close()

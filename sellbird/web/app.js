@@ -5110,6 +5110,10 @@ async function loadNumbers() {
   if (currentTab !== 'numbers') return;
   if (!d) { el.innerHTML = offlineState(); return; }
   if (d.error) { el.innerHTML = emptyState(icon('alert'), 'Couldn\'t read the numbers', escHtml(d.error)); return; }
+  if (!d.series || !NUM_SERIES.every(([k]) => d.series[k] && typeof d.series[k] === 'object')) {
+    el.innerHTML = emptyState(icon('alert'), mailText('Impossible de lire les chiffres', "Couldn't read the numbers"), '');
+    return;
+  }
   if (_numCampaign && !(d.campaigns || []).some(c => c.id === _numCampaign)) { setNumCampaign(''); return; }
   _numbers = d;
   const sent = d.series.sent.total, replies = d.series.replies.total;
