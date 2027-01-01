@@ -32,7 +32,7 @@
   border-color: var(--wait);
   background: var(--wait-bg);
 }
-.sc-trial-banner-copy { display: grid; gap: 2px; min-width: 0; }
+.sc-trial-banner-copy { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 .sc-trial-banner-copy strong { font-size: var(--fs-ui); color: var(--fg); }
 .sc-trial-banner-copy span { font-size: var(--fs-caption); color: var(--fg2); }
 .sc-trial-list { display: grid; gap: 10px; }
@@ -63,6 +63,8 @@
   margin-bottom: var(--sp-4);
   padding-bottom: 64px;
   color: var(--fg);
+  container-type: inline-size;
+  container-name: sc-workspace;
 }
 
 /* Connection & Team Bar */
@@ -219,6 +221,8 @@
 }
 .sc-tabs {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   gap: 6px;
   padding: 4px;
   background: var(--subtle);
@@ -229,10 +233,15 @@
   border: 0;
   background: transparent;
   color: var(--fg2);
-  font: 600 var(--fs-ui)/1 var(--sans);
+  font: 600 var(--fs-ui)/1.25 var(--sans);
   padding: 9px 16px;
   border-radius: var(--r-sm);
   cursor: pointer;
+  max-width: 100%;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
 }
 .sc-tab:hover {
   color: var(--fg);
@@ -264,6 +273,7 @@
 }
 .sc-aside-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -302,13 +312,17 @@
 }
 .sc-results-title-wrap {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
+  min-width: 0;
 }
 .sc-results-head h2 {
   font-size: var(--fs-h2);
   margin: 0;
   color: var(--fg);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .sc-filters-toggle {
   display: inline-flex;
@@ -432,6 +446,14 @@
     margin-bottom: 4px;
   }
 }
+@container sc-workspace (max-width: 44rem) {
+  .sc-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sc-filters-aside {
+    margin-bottom: 4px;
+  }
+}
 .sc-field {
   display: grid;
   gap: 5px;
@@ -463,8 +485,11 @@
 }
 .sc-chip {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 4px 10px;
   border-radius: 99px;
   background: var(--soft);
@@ -875,7 +900,7 @@ dialog.sc-modal[open] {
 
 /* Role autocomplete popover for shared catalog */
 .sc-multi { display: flex; align-items: stretch; gap: 5px; min-width: 0; }
-.sc-multi .form-input { flex: 1 1 0; min-width: 0; }
+.sc-multi .form-input { width: 0; flex: 1 1 0; min-width: 0; }
 .sc-multi button { flex: none; min-width: 34px; padding-inline: 8px; }
 #sc-active-chips .sc-chip { max-width: 100%; overflow-wrap: anywhere; }
 #sc-active-chips .sc-chip button { font-size: inherit; min-width: 24px; min-height: 24px; flex: none; }

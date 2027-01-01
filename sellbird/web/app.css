@@ -2227,3 +2227,16 @@ th.num .sortbtn { flex-direction: row-reverse; }
   .w .row.contact-result { grid-template-columns: auto minmax(0, 1fr); }
   .contact-details, .contact-status { grid-column: 2; }
 }
+.sc-manual-recovery {
+  margin: var(--sp-3) 0;
+  padding: var(--sp-3);
+  border: 1px solid var(--wait);
+  border-radius: var(--r-sm);
+  background: var(--wait-bg);
+  color: var(--fg);
+}
+.sc-manual-recovery p {
+  margin: 0 0 var(--sp-2);
+  font-size: var(--fs-ui);
+  line-height: 1.45;
+}

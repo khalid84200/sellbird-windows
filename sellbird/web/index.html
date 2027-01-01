@@ -123,8 +123,8 @@
       <span id="ib-global-sync-badge" class="ib-sync-pill" hidden role="status" aria-live="polite"></span>
       <button type="button" class="btn btn-secondary btn-sm" id="sc-open-lists-btn" disabled data-en="Team lists">Listes de mon équipe</button>
       <button type="button" class="btn btn-secondary btn-sm" id="sc-open-activity-btn" disabled data-en="Team activity">Activité de mon équipe</button>
-      <button type="button" class="btn btn-secondary btn-sm" id="sc-manual-btn" data-en="+ Manual entry">+ Saisie manuelle</button>
-      <button type="button" class="btn btn-secondary btn-sm" id="sc-open-import-btn" data-open-import-wizard data-en="Import files · Excel, CSV">Importer un fichier · Excel, CSV</button>
+      <button type="button" class="btn btn-secondary btn-sm" id="sc-manual-btn" data-en="+ New card" title="Ajouter une fiche (catalogue partagé et espace équipe)" data-en-title="Add a card (shared catalog and team space)">+ Nouvelle fiche</button>
+      <button type="button" class="btn btn-secondary btn-sm" id="sc-open-import-btn" data-open-import-wizard data-en="Import file(s)" title="Importer des fichiers Excel ou CSV" data-en-title="Import Excel or CSV files">Importer un fichier</button>
       <button type="button" id="sc-import-options" class="btn btn-secondary btn-sm" data-import-options aria-haspopup="dialog" aria-controls="import-choice" aria-label="Options d’import et partage en équipe" data-en-aria-label="Import options and team sharing" title="Options d’import et partage en équipe" data-en-title="Import options and team sharing"><svg class="icon" aria-hidden="true" style="transform:rotate(90deg)"><use href="#i-chevron"/></svg></button>
     </span>
     <span id="private-actions" class="page-actions" hidden>
@@ -147,8 +147,9 @@
       <p id="today-lede">What is waiting on you, and how the pipeline is moving.</p>
     </div>
     <div class="page-actions today-quick-actions">
-      <a class="btn btn-primary" id="dir-home" href="#directory" onclick="goTab('directory');return false">Ma base de prospection</a>
-      <button type="button" class="btn btn-secondary" id="dir-home-import" onclick="openPrivateImportFromToday()" data-en="Import Excel or CSV">Importer Excel ou CSV</button>
+      <a class="btn btn-primary" id="dir-home" href="#directory" onclick="goTab('directory');return false" data-en="Search">Rechercher</a>
+      <button type="button" class="btn btn-secondary" id="dir-home-import" onclick="openPrivateImportFromToday()" data-en="Import" title="Importer un fichier Excel ou CSV" data-en-title="Import an Excel or CSV file">Importer</button>
+      <button type="button" class="btn btn-secondary" id="today-outbox-link" onclick="goTab('outbox')" data-en="Drafts to review">Brouillons à valider</button>
     </div>
   </div>
 
@@ -1653,7 +1654,7 @@
     <div class="sc-filters-grid">
       <div class="sc-field"><label for="sc-man-company" data-en="Company *">Entreprise *</label><input class="form-input" id="sc-man-company" name="company_name" required></div>
       <div class="sc-field"><label for="sc-man-domain" data-en="Domain">Domaine</label><input class="form-input" id="sc-man-domain" name="domain" placeholder="exemple.test"></div>
-      <div class="sc-field"><label for="sc-man-industry" data-en="Industry">Secteur</label><input class="form-input" id="sc-man-industry" name="industry"></div>
+      <div class="sc-field"><label for="sc-man-industry" data-en="Company industry">Secteur de l’entreprise</label><input class="form-input" id="sc-man-industry" name="industry"></div>
       <div class="sc-field"><label for="sc-man-hq-country" data-en="HQ country (ISO2)">Pays siège (ISO2)</label><input class="form-input" id="sc-man-hq-country" name="hq_country" maxlength="2" placeholder="MA"></div>
       <div class="sc-field"><label for="sc-man-reg-scheme" data-en="Legal ID type">Type ID légal</label><input class="form-input" id="sc-man-reg-scheme" name="registry_scheme" placeholder="ICE / BCE / SIREN / IDE"></div>
       <div class="sc-field"><label for="sc-man-reg-id" data-en="Legal ID">Identifiant légal</label><input class="form-input" id="sc-man-reg-id" name="registry_id" placeholder="001234567890"></div>
@@ -1666,9 +1667,16 @@
       <div class="sc-field"><label for="sc-man-phone" data-en="Direct phone (team private)">Téléphone direct (privé équipe)</label><input class="form-input" id="sc-man-phone" name="phone" placeholder="+212600000000"></div>
       <div class="sc-field"><label for="sc-man-notes" data-en="Private notes (team only)">Notes privées (équipe uniquement)</label><input class="form-input" id="sc-man-notes" name="notes"></div>
     </div>
+    <div class="sc-manual-recovery" id="sc-manual-recovery" role="alert" aria-live="polite" hidden>
+      <p id="sc-manual-recovery-msg"></p>
+      <div class="sc-actions-group">
+        <button type="button" class="btn btn-primary btn-sm" id="sc-manual-retry-btn" data-en="Retry same operation (no duplicate)">Réessayer la même opération (sans doublon)</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="sc-manual-discard-btn" data-en="Start a new entry">Recommencer une nouvelle fiche</button>
+      </div>
+    </div>
     <p class="dir-error" id="sc-manual-error" role="alert" aria-live="polite"></p>
     <div class="sc-actions-group">
-      <button type="submit" class="btn btn-primary" data-en="Save">Enregistrer</button>
+      <button type="submit" class="btn btn-primary" id="sc-manual-submit" data-en="Save">Enregistrer</button>
       <button type="button" class="btn btn-ghost" data-sc-close data-en="Cancel">Annuler</button>
     </div>
   </form>
@@ -1954,11 +1962,11 @@
     <span class="logo" data-no-i18n><img src="/static/lodege_prospection_logo.png" width="36" height="36" alt=""><span>Lodége <small>Prospection</small></span></span>
     <button type="button" class="tool-btn nav-drawer-close" id="nav-drawer-close" onclick="closeNavDrawer(true)" aria-label="Close navigation menu"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
   </div>
+  <button type="button" class="navitem on" data-place="today" onclick="goTab('today')" aria-label="Today" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6h-6v6H5a1 1 0 0 1-1-1z"/></svg><span class="lbl" aria-hidden="true">Today</span><span class="nav-count" id="nav-today"></span></button>
   <button type="button" class="navitem" data-place="prospection" onclick="goTab('prospection')" aria-label="Prospection"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span class="lbl" aria-hidden="true">Prospection</span><span class="nav-count" id="nav-prospection"></span></button>
   <button type="button" class="navitem" data-place="contacts" onclick="goTab('contacts-local')" aria-label="People"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 11.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c.6-3.6 3.2-5.5 6.5-5.5s5.9 1.9 6.5 5.5M16 4.8a3.5 3.5 0 0 1 0 6.4M18.5 14.8c1.7.8 2.7 2.6 3 5.2"/></svg><span class="lbl" aria-hidden="true">People</span></button>
-  <button type="button" class="navitem" data-place="messages" onclick="goTab('messages')" aria-label="Messages"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 13l2.5-7h11L20 13v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zM4 13h4.5l1 2h5l1-2H20"/></svg><span class="lbl" aria-hidden="true">Messages</span><span class="nav-count" id="nav-messages"></span></button>
   <button type="button" class="navitem" data-place="campaigns" onclick="goTab('campaigns')" aria-label="Campaigns"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 3L10.5 13.5M21 3l-6.5 18-4-7.5L3 9.5z"/></svg><span class="lbl" aria-hidden="true">Campaigns</span><span class="nav-count" id="nav-campaigns"></span></button>
-  <button type="button" class="navitem on" data-place="today" onclick="goTab('today')" aria-label="Today" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6h-6v6H5a1 1 0 0 1-1-1z"/></svg><span class="lbl" aria-hidden="true">Today</span><span class="nav-count" id="nav-today"></span></button>
+  <button type="button" class="navitem" data-place="messages" onclick="goTab('messages')" aria-label="Messages"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 13l2.5-7h11L20 13v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zM4 13h4.5l1 2h5l1-2H20"/></svg><span class="lbl" aria-hidden="true">Messages</span><span class="nav-count" id="nav-messages"></span></button>
   <button type="button" class="navitem" data-place="calendar" onclick="goTab('calendar')" aria-label="Calendar"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 6h14a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1zM4 10h16M8 3.5v4M16 3.5v4"/></svg><span class="lbl" aria-hidden="true">Calendar</span></button>
   <button type="button" class="navitem" data-place="numbers" onclick="goTab('numbers')" aria-label="Numbers"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 20V11M12 20V4M19 20v-6"/></svg><span class="lbl" aria-hidden="true">Numbers</span></button>
   <span class="nav-compass" aria-hidden="true"></span>

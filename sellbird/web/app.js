@@ -624,15 +624,15 @@ const SCREENS = {
   person:        {place: 'contacts', parent: 'prospects'},
   outbox:        {place: 'messages', pill: 'Waiting for you', count: 'nav-outbox'},
   conversations: {place: 'messages', pill: 'Replies', count: 'nav-conversations'},
-  leads:         {place: 'messages', pill: 'Leads', count: 'nav-leads'},
-  texts:         {place: 'messages', pill: 'Texts', count: 'nav-texts'},
-  mentions:      {place: 'messages', pill: 'Mentions', count: 'nav-mentions'},
+  leads:         {place: 'messages', pill: 'Leads', count: 'nav-leads', hiddenTab: true},
+  texts:         {place: 'messages', pill: 'Texts', count: 'nav-texts', hiddenTab: true},
+  mentions:      {place: 'messages', pill: 'Mentions', count: 'nav-mentions', hiddenTab: true},
   mentionsetup:  {place: 'messages', parent: 'mentions'},
   campaigns:     {place: 'campaigns', pill: 'Campaigns'},
-  social:        {place: 'campaigns', pill: 'Social', count: 'nav-social'},
+  social:        {place: 'campaigns', pill: 'Social', count: 'nav-social', hiddenTab: true},
   calendar:      {place: 'calendar'},
   numbers:       {place: 'numbers', pill: 'Overview'},
-  usage:         {place: 'numbers', pill: 'Model usage'},
+  usage:         {place: 'numbers', pill: 'Model usage', hiddenTab: true},
   setup:         {place: 'setup'},
   suite:         {place: 'setup', parent: 'setup'},
   company:       {place: 'setup', parent: 'setup'},
@@ -725,7 +725,8 @@ function updateHeaderSendingButton(paused) {
   _headerSendingPaused = !!paused;
   const btn = document.getElementById('btn-pause-sending');
   if (!btn) return;
-  btn.hidden = currentTab === 'outbox';
+  const hasQueued = ((_todayStats?.outbox_pending || 0) + (_todayStats?.outbox_approved || 0)) > 0;
+  btn.hidden = currentTab === 'outbox' || (!_headerSendingPaused && !hasQueued);
   btn.textContent = uiText(_headerSendingPaused ? 'Sending paused · View' : 'Pause all sending');
   if (_headerSendingPaused && quietManualPause) btn.textContent = mailText('Envois en pause', 'Sending paused');
   btn.classList.toggle('btn-primary', _headerSendingPaused && !quietManualPause);
@@ -779,7 +780,9 @@ function renderScreenNav(id) {
       '<svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><path d="M10 3 5 8l5 5"/></svg>' +
       escHtml(own(PARENT_NAMES, s.parent) || 'Back') + '</button>';
   }
-  const views = Object.keys(SCREENS).filter(k => SCREENS[k].place === s.place && SCREENS[k].pill);
+  const views = Object.keys(SCREENS).filter(k =>
+    SCREENS[k].place === s.place && SCREENS[k].pill && (!SCREENS[k].hiddenTab || k === id)
+  );
   if (isProspectionView(id)) {
     // Unified Prospection facade displays Sur ce PC / Catalogue partagé / Sources externes + Signaux.
     el.innerHTML = '';
@@ -991,6 +994,7 @@ async function loadToday() {
 
   applyCounts(data);
   _todayStats = data.stats || {};
+  updateHeaderSendingButton(_headerSendingPaused);
   renderFigures(_todayStats);
 
   const items = needsItems(data);
@@ -1053,6 +1057,7 @@ function needsItems(data) {
 function applyCounts(data) {
   quietManualPause = emptyManualPause(data);
   const st = (data && data.stats) || {};
+  _todayStats = st;
   navCount('nav-today', needsItems(data).filter(i => i.tone !== 'good').length);
   navCount('nav-outbox', st.outbox_pending || 0);
   navCount('nav-conversations', st.needs_human || 0);
@@ -1138,9 +1143,9 @@ function renderFigures(stats) {
            'last 14 days · <b>' + (stats.outbox_approved || 0) + '</b> scheduled');
   const waiting = (stats.outbox_pending || 0) + (stats.needs_human || 0);
   const waitNote = [
-    stats.outbox_pending ? stats.outbox_pending + ' to approve' : '',
-    stats.needs_human ? stats.needs_human + ' handed to you' : '',
-  ].filter(Boolean).join(' · ') || 'nothing to approve';
+    stats.outbox_pending ? stats.outbox_pending + ' ' + mailText('à valider', 'to approve') : '',
+    stats.needs_human ? stats.needs_human + ' ' + mailText('transmis à vous', 'handed to you') : '',
+  ].filter(Boolean).join(' · ') || mailText('rien à valider', 'nothing to approve');
   const facts = document.getElementById('today-facts');
   if (facts) facts.innerHTML =
     '<span><b>' + (stats.companies || 0) + '</b> companies</span>' +
@@ -1205,7 +1210,7 @@ async function todayAnswer(data, needs) {
   const day = (r && r.day) || {};
   let first = 'Nothing new since yesterday.';
   if (isAiOff()) {
-    first = 'AI is disabled. Private prospecting is ready on this PC.';
+    first = mailText('La prospection, l’import et les brouillons manuels sont prêts sur ce PC.', 'Prospecting, import and manual drafts are ready on this PC.');
   } else {
     const did = [];
     if (day.found) did.push('found ' + plural(day.found, 'person', 'people'));
@@ -1218,9 +1223,18 @@ async function todayAnswer(data, needs) {
   }
   const waiting = st.outbox_pending || 0;
   const then = waiting
-    ? ' ' + plural(waiting, 'email is', 'emails are') + ' waiting for your OK.'
-    : needs ? ' ' + plural(needs, 'thing needs', 'things need') + ' you.' : ' Nothing needs you.';
-  setAnswer('today', needs ? toneBadge('warn', needs + ' need you') : toneBadge('good', 'All clear'), first + then, todayDateLabel());
+    ? mailText(
+        ' ' + waiting + (waiting > 1 ? ' e-mails attendent votre validation.' : ' e-mail attend votre validation.'),
+        ' ' + plural(waiting, 'email is', 'emails are') + ' waiting for your OK.')
+    : needs
+      ? mailText(
+          ' ' + needs + (needs > 1 ? ' éléments demandent votre attention.' : ' élément demande votre attention.'),
+          ' ' + plural(needs, 'thing needs', 'things need') + ' you.')
+      : mailText(' Rien ne demande votre attention.', ' Nothing needs you.');
+  const badgeText = needs
+    ? mailText(needs + ' à traiter', needs + ' need you')
+    : mailText('Tout est en ordre', 'All clear');
+  setAnswer('today', needs ? toneBadge('warn', badgeText) : toneBadge('good', badgeText), first + then, todayDateLabel());
 }
 
 // What the agent did, mixed with what you did: every line from a record.
@@ -5277,11 +5291,15 @@ async function loadSetup() {
   setAnswer('setup', badge, sentence, 'Set up');
 }
 
-// Set up, in groups: get started, AI engine, sending, finding people, inbound, your
-// agent, account, and everything Sellbird does. Wide: an index on the left.
+// Set up, grouped into 6 concise sections (21A): Account & team, Mailboxes, Sources,
+// Sending rules, AI, and Help. Existing screens (including hidden-by-default tabs) stay accessible.
 const SETUP_GROUPS = [
-  ['su-start', 'Get started'], ['su-ai', 'AI engine'], ['su-sending', 'Sending'], ['su-finding', 'Finding people'], ['su-inbound', 'Inbound'],
-  ['su-agent', 'Your agent'], ['su-account', 'Account'], ['su-suite', 'Everything Lodége Prospection does'],
+  ['su-account', 'Compte et équipe'],
+  ['su-mailboxes', 'Boîtes mail'],
+  ['su-sources', 'Sources'],
+  ['su-rules', 'Règles d’envoi'],
+  ['su-ai', 'IA'],
+  ['su-help', 'Aide'],
 ];
 function setupJump(id) {
   const el = document.getElementById(id);
@@ -5321,56 +5339,63 @@ function setupHtml(st, engine, mode, setup) {
   const sec = (id, title, inner, hint) => '<section class="sec" id="' + id + '"><h2>' + title + (hint ? ' <span class="h-right">' + hint + '</span>' : '') + '</h2>' + inner + '</section>';
   const rail = setupRailHtml(setup, true);
   const doneSteps = steps.filter(c => c.done).length;
+  const groupLabel = (id, fr) => mailText(fr, ({
+    'su-account': 'Account & team', 'su-mailboxes': 'Mailboxes', 'su-sources': 'Sources',
+    'su-rules': 'Sending rules', 'su-ai': 'AI', 'su-help': 'Help',
+  })[id] || fr);
   const index = '<nav class="su-index" aria-label="Set up sections"><ol>' + SETUP_GROUPS.map(([id, name]) =>
-    '<li><a href="#setup" data-for="' + id + '" onclick="setupJump(\'' + id + '\');return false">' + escHtml(name) + '</a></li>').join('') + '</ol></nav>';
+    '<li><a href="#setup" data-for="' + id + '" onclick="setupJump(\'' + id + '\');return false">' + escHtml(groupLabel(id, name)) + '</a></li>').join('') + '</ol></nav>';
   return '<div class="su">' + index + '<div class="secs one su-main">' +
-    sec('su-start', 'Get started', rail || '<p class="cal-hint">Couldn\'t read the setup steps.</p>', steps.length ? doneSteps + ' of ' + steps.length + ' done' : '') +
-    sec('su-ai', 'AI engine', '<div class="su-ai-settings"><span>Optional for prospecting and manual drafts.</span>' +
-      '<button type="button" class="btn btn-secondary btn-sm" onclick="openSettingsAt(&quot;brain-heading&quot;)">Manage AI</button></div>') +
-    sec('su-sending', 'Sending', '<div class="w">' +
-      row('inboxes', 'Inboxes', 'The addresses Lodége Prospection sends from, and how much each has sent today', '', '') +
-      row('records', 'Domains and email records', 'SPF, DKIM, DMARC and MX on each domain you send from, and what to fix', '', '') +
-      row('settings', 'Sending mode and keys', 'Approval or autopilot, your email provider, and the keys for checking addresses',
-          left ? left + ' to finish' : mode ? (auto ? 'Autopilot' : 'Approval') : '', left || auto ? 'wait' : 'good') +
-      row('limits', 'Limits and rules', 'The stop button, daily limits, quiet hours, and anything that sends without you', '', '') +
-      row('neveremail', 'Opt-outs and bounces', 'Everyone Lodége Prospection will never email again, and why', '', '') + '</div>') +
-    sec('su-finding', 'Finding people', '<div class="w">' +
+    sec('su-account', groupLabel('su-account', 'Compte et équipe'),
+      (rail ? '<div style="margin-bottom:12px">' + rail + '</div>' : '') +
+      '<div class="w">' +
       row('company', 'Your company', 'What you sell, who you sell to, the offer every first email ends with, your address', '', '') +
-      row('signals', 'Signals', 'Your agent suggests what marks a good prospect; you confirm which ones count',
-          sig ? (sig.confirmed ? sig.confirmed + ' on' : sig.proposed ? sig.proposed + ' to confirm' : 'None yet') : '',
-          sig && sig.confirmed ? 'good' : sig && sig.proposed ? 'wait' : '') +
-      row('discover', 'Find prospects', 'Where Lodége Prospection looks for companies, what each source costs, and a search you run', '', '') + '</div>') +
-    sec('su-inbound', 'Inbound', '<div class="w">' +
-      row('leads', 'Leads from your forms', 'Send your form\'s emails to an inbox Lodége Prospection reads; each one becomes a lead', '', '') +
-      row('mentionsetup', 'Brand mentions', 'What Lodége Prospection watches for, and where it looks', '', '') +
-      row('texting', 'Texting and consent', 'Your own Twilio number, who said yes to texts and calls, and who must never be contacted', '', '') + '</div>') +
-    sec('su-agent', 'Your agent', '<div class="w">' +
-      (isAiOff()
-        ? row('agent', 'Connect and permissions', 'AI is disabled. No external agent is active.', 'AI disabled', '')
-        : row('agent', 'Connect and permissions', 'Connect ' + escHtml(agentName()) + ', what it may do, everything it did, and the switch that cuts it off', '', '')) + '</div>' +
-      '<div class="cant"><p class="cant-h">' + (isAiOff() ? 'What stays under your control' : 'What ' + escHtml(agentName()) + ' can\'t do') + '</p>' +
-      ['Approve or send an email, a reply or a text', 'Buy anything or start a paid search', 'Turn sending back on, or turn on autopilot',
-       'Let itself back in after you cut it off'].map(x => '<div>' + LOCK_SVG + '<span>' + x + '</span></div>').join('') +
-      '<p>Those stay your clicks, here.</p></div>') +
-    sec('su-account', 'Account', '<div class="w">' +
       row('controls', 'Engine', 'Start and stop the loop that finds, writes and sends, and read its log',
           engine ? (running ? 'Running' : 'Stopped') : '', running ? 'good' : '') +
       row('events', 'Events and webhooks', 'Send every reply, new lead, booking and stage change to the tools you already use', '', '') +
       row('activity', 'Activity', 'Every action Lodége Prospection took, newest first', '', '') +
-      row('help', 'Help', 'How it works, where files live, and fixes for the usual problems', '', '') +
       '<div class="row appearance-row"><div class="grow"><p class="t">Appearance</p><p class="s">Choose a theme or follow your computer.</p></div>' +
       '<div class="theme-switch" role="group" aria-label="Appearance">' +
         [['auto', 'Match your computer', 'monitor', 'Auto'], ['light', 'Standard (light)', 'sun', 'Standard'], ['dark', 'Premium (dark)', 'moon', 'Premium']].map(t =>
           '<button type="button" data-theme-opt="' + t[0] + '" onclick="setTheme(\'' + t[0] + '\')" title="' + t[1] +
           '" aria-label="' + t[1] + '">' + icon(t[2]) + '<span>' + t[3] + '</span></button>').join('') + '</div></div>' +
-      '<div class="row"><div class="grow"><a class="follow-link" href="https://x.com/sellbirdagent" target="_blank" rel="noopener" ' +
-        'title="News and updates on X">' + icon('x') + '<span>Follow @sellbirdagent for releases and the roadmap</span></a></div></div></div>') +
-    sec('su-suite', 'Everything Lodége Prospection does', '<div class="w">' +
+      '</div>', steps.length ? doneSteps + ' / ' + steps.length : '') +
+    sec('su-mailboxes', groupLabel('su-mailboxes', 'Boîtes mail'), '<div class="w">' +
+      row('inboxes', 'Inboxes', 'The addresses Lodége Prospection sends from, and how much each has sent today', '', '') +
+      row('records', 'Domains and email records', 'SPF, DKIM, DMARC and MX on each domain you send from, and what to fix', '', '') +
+      '</div>') +
+    sec('su-sources', groupLabel('su-sources', 'Sources'), '<div class="w">' +
+      row('discover', 'Find prospects', 'Where Lodége Prospection looks for companies, what each source costs, and a search you run', '', '') +
+      row('signals', 'Signals', 'Your agent suggests what marks a good prospect; you confirm which ones count',
+          sig ? (sig.confirmed ? sig.confirmed + ' on' : sig.proposed ? sig.proposed + ' to confirm' : 'None yet') : '',
+          sig && sig.confirmed ? 'good' : sig && sig.proposed ? 'wait' : '') +
+      row('leads', 'Leads from your forms', 'Send your form\'s emails to an inbox Lodége Prospection reads; each one becomes a lead', '', '') +
+      row('mentionsetup', 'Brand mentions', 'What Lodége Prospection watches for, and where it looks', '', '') +
+      row('social', 'Social', 'Playbooks and drafted social posts (manual review only)', '', '') +
+      '</div>') +
+    sec('su-rules', groupLabel('su-rules', 'Règles d’envoi'), '<div class="w">' +
+      row('settings', 'Sending mode and keys', 'Approval or autopilot, your email provider, and the keys for checking addresses',
+          left ? left + ' to finish' : mode ? (auto ? 'Autopilot' : 'Approval') : '', left || auto ? 'wait' : 'good') +
+      row('limits', 'Limits and rules', 'The stop button, daily limits, quiet hours, and anything that sends without you', '', '') +
+      row('neveremail', 'Opt-outs and bounces', 'Everyone Lodége Prospection will never email again, and why', '', '') +
+      row('texting', 'Texting and consent', 'Your own Twilio number, who said yes to texts and calls, and who must never be contacted', '', '') +
+      '</div>') +
+    sec('su-ai', groupLabel('su-ai', 'IA'), '<div class="su-ai-settings" style="margin-bottom:10px"><span>' +
+      mailText('Optionnel : recherche, import et brouillons fonctionnent sans IA.', 'Optional: search, import and drafts work without AI.') + '</span>' +
+      '<button type="button" class="btn btn-secondary btn-sm" onclick="openSettingsAt(&quot;brain-heading&quot;)">Manage AI</button></div>' +
+      '<div class="w">' +
+      (isAiOff()
+        ? row('agent', 'Connect and permissions', 'AI is disabled. No external agent is active.', 'AI disabled', '')
+        : row('agent', 'Connect and permissions', 'Connect ' + escHtml(agentName()) + ', what it may do, everything it did, and the switch that cuts it off', '', '')) +
+      row('usage', 'Model usage', 'Optional token usage and quotas when AI is enabled', '', '') +
+      '</div>') +
+    sec('su-help', groupLabel('su-help', 'Aide'), '<div class="w">' +
+      row('help', 'Help', 'How it works, where files live, and fixes for the usual problems', '', '') +
       row('suite', suite ? suite.on + ' of ' + suite.total + ' parts of the suite on' : 'Every part of the suite',
           'See every feature, what it does and what is left to switch on',
-          suite && suite.total > suite.on ? (suite.total - suite.on) + ' to go' : '', 'wait') + '</div>') +
-    '</div></div>' +
-    '<p class="ask">Your coding agent can do most of this for you. Ask it: <b>"Check my Lodége Prospection setup and tell me what is left."</b></p>';
+          suite && suite.total > suite.on ? (suite.total - suite.on) + ' to go' : '', 'wait') +
+      '</div>') +
+    '</div></div>';
 }
 
 const SETUP_ICONS = {company: 'company', campaigns: 'campaigns', signals: 'signals', discover: 'discover', leads: 'inboxes', mentionsetup: 'message',

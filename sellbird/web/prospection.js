@@ -8257,6 +8257,7 @@
         try {
           resetSearchView(false);
           invalidateWizardPreview();
+          invalidateManualEntry();
           clearQualityDialogs(qualityContextChangedMsg());
           const r = await req('/api/shared-catalog/team', postJson({team_id: teamId}));
           if (r.context_epoch) state.contextEpoch = r.context_epoch;
@@ -8355,7 +8356,69 @@
       };
     }
 
-    // Manual Entry Dialog
+    // Manual Entry Dialog (21A: prepare-first idempotence, retry without duplicate,
+    // strict HQ vs work/establishment separation, is_human_override: false, company-only industry)
+    let manualBusy = false;
+    let manualSerial = 0;
+    let manualPending = null; // In-memory only: never persisted to localStorage/sessionStorage
+    function invalidateManualEntry() {
+      ++manualSerial;
+      manualPending = null;
+      if (manualBusy) {
+        manualBusy = false;
+        const sb = $('sc-manual-submit') || $('sc-manual-form')?.querySelector('button[type="submit"]');
+        if (sb) sb.disabled = false;
+        if ($('sc-manual-retry-btn')) $('sc-manual-retry-btn').disabled = false;
+        if ($('sc-manual-discard-btn')) $('sc-manual-discard-btn').disabled = false;
+      }
+      const box = $('sc-manual-recovery');
+      if (box) box.hidden = true;
+      if ($('sc-manual-dialog')?.open && $('sc-manual-error')) {
+        $('sc-manual-error').textContent = T(
+          'L’équipe active a changé. Aucun envoi n’a été effectué.',
+          'The active team changed. Nothing was sent.'
+        );
+      }
+    }
+
+    const captureManualOwner = () => {
+      const sess = activeSession();
+      const userId = String(sess.user_id || sess.email || '');
+      const teamId = String(sess.active_team_id || '');
+      const sel = $('sc-team-select');
+      const selectedTeamId = (sel && !sel.hidden && sel.value) ? String(sel.value) : teamId;
+      const serviceUrl = String(state.status?.service_url || '');
+      return {userId, teamId, selectedTeamId, serviceUrl, authenticated: getConnectionStateKind(state.status) === 'authenticated'};
+    };
+    const sameManualOwner = (a, b) => Boolean(
+      a && b && a.authenticated && b.authenticated
+      && a.teamId && b.teamId && a.teamId === b.teamId
+      && a.selectedTeamId === b.selectedTeamId
+      && a.userId === b.userId && a.serviceUrl === b.serviceUrl
+    );
+    const setManualBusy = (busy) => {
+      manualBusy = busy;
+      const submitBtn = $('sc-manual-submit') || $('sc-manual-form')?.querySelector('button[type="submit"]');
+      if (submitBtn) submitBtn.disabled = busy;
+      if ($('sc-manual-retry-btn')) $('sc-manual-retry-btn').disabled = busy;
+      if ($('sc-manual-discard-btn')) $('sc-manual-discard-btn').disabled = busy;
+    };
+    const renderManualRecovery = () => {
+      const box = $('sc-manual-recovery');
+      const msg = $('sc-manual-recovery-msg');
+      if (!box || !msg) return;
+      const owner = captureManualOwner();
+      if (manualPending && manualPending.state === 'uncertain' && sameManualOwner(manualPending.owner, owner)) {
+        msg.textContent = T(
+          'La réponse du serveur a été interrompue : la création peut déjà être enregistrée. Réessayez la même opération (même clé, aucun doublon) ou recommencez une nouvelle fiche.',
+          'The server response was interrupted: the entry may already be saved. Retry the same operation (same key, no duplicate) or start a new entry.'
+        );
+        box.hidden = false;
+      } else {
+        box.hidden = true;
+        msg.textContent = '';
+      }
+    };
     const clearManualInvalid = () => {
       $('sc-manual-form')?.querySelectorAll('.sc-field.is-invalid').forEach(f => f.classList.remove('is-invalid'));
       $('sc-manual-form')?.querySelectorAll('[aria-invalid="true"]').forEach(el => el.removeAttribute('aria-invalid'));
@@ -8376,13 +8439,253 @@
         input.focus({preventScroll: true});
       }
     };
+    const buildManualPayloadCore = (form) => {
+      const fd = Object.fromEntries(new FormData(form));
+      const companyName = (fd.company_name || '').trim();
+      if (!companyName) {
+        flagManualInvalid(
+          form.elements.namedItem('company_name'),
+          T('Le nom de l’entreprise est obligatoire.', 'Company name is required.')
+        );
+        return null;
+      }
+      const hqRaw = (fd.hq_country || '').trim().toUpperCase();
+      if (hqRaw && !/^[A-Z]{2}$/.test(hqRaw)) {
+        flagManualInvalid(
+          form.elements.namedItem('hq_country'),
+          T('Le pays du siège doit être un code ISO2 à 2 lettres (ex. FR, MA).', 'HQ country must be a 2-letter ISO2 code (e.g. FR, MA).')
+        );
+        return null;
+      }
+      const workRaw = (fd.work_country || '').trim().toUpperCase();
+      if (workRaw && !/^[A-Z]{2}$/.test(workRaw)) {
+        flagManualInvalid(
+          form.elements.namedItem('work_country'),
+          T('Le pays de travail doit être un code ISO2 à 2 lettres (ex. MA, FR).', 'Work country must be a 2-letter ISO2 code (e.g. MA, FR).')
+        );
+        return null;
+      }
+      const workCity = (fd.work_city || '').trim() || null;
+      if (workCity && !workRaw) {
+        flagManualInvalid(
+          form.elements.namedItem('work_country'),
+          T('Indiquez le pays de travail (ISO2) pour la ville saisie.', 'Enter the work country (ISO2) for the provided city.')
+        );
+        return null;
+      }
+      const emailVal = (fd.email || '').trim();
+      if (emailVal && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailVal)) {
+        flagManualInvalid(
+          form.elements.namedItem('email'),
+          T('L’adresse e-mail professionnelle semble invalide.', 'Work email address looks invalid.')
+        );
+        return null;
+      }
+      const hqCountry = hqRaw || null;
+      const workCountry = workRaw || null;
+      const companyIndustry = (fd.industry || '').trim() || null;
+      const cps = [];
+      if (emailVal) cps.push({kind: 'email', value: emailVal, private_only: false});
+      if ((fd.phone || '').trim()) cps.push({kind: 'phone', value: fd.phone.trim(), private_only: true});
+      if ((fd.linkedin || '').trim()) cps.push({kind: 'linkedin', value: fd.linkedin.trim(), private_only: false});
+      const fullName = (fd.full_name || '').trim();
+      return {
+        source_code: 'manual_entry',
+        mode: 'manual',
+        is_human_override: false,
+        company: {
+          name: companyName,
+          domain: (fd.domain || '').trim() || null,
+          hq_country: hqCountry,
+          registry_scheme: (fd.registry_id || '').trim() ? ((fd.registry_scheme || 'ICE').trim()) : null,
+          registry_id: (fd.registry_id || '').trim() || null,
+          industry: companyIndustry,
+        },
+        establishment: (workCountry || workCity) ? {
+          country: workCountry,
+          city: workCity,
+        } : null,
+        person: fullName ? {
+          full_name: fullName,
+          title: (fd.title || '').trim() || 'Contact',
+          work_country: workCountry,
+          work_city: workCity,
+          contact_points: cps,
+        } : null,
+        private: (fd.notes || '').trim() ? {notes: fd.notes.trim()} : null,
+      };
+    };
+    const submitManualEntry = async (isRetry = false) => {
+      const form = $('sc-manual-form');
+      if (!form || manualBusy) return;
+      clearManualInvalid();
+      if ($('sc-manual-error')) $('sc-manual-error').textContent = '';
+
+      const owner = captureManualOwner();
+      if (!owner.authenticated || !owner.teamId) {
+        if ($('sc-manual-error')) {
+          $('sc-manual-error').textContent = T(
+            'Connectez-vous et sélectionnez une équipe active avant d’enregistrer.',
+            'Sign in and select an active team before saving.'
+          );
+        }
+        return;
+      }
+      if (manualPending && !sameManualOwner(manualPending.owner, owner)) {
+        manualPending = null;
+        renderManualRecovery();
+      }
+
+      const core = buildManualPayloadCore(form);
+      if (!core) return;
+      const fingerprint = JSON.stringify({owner, core});
+
+      // Lock immediately BEFORE any async operation (blocks double-click & Enter)
+      setManualBusy(true);
+      const mySerial = ++manualSerial;
+      let payload;
+      try {
+        if (manualPending && manualPending.state === 'uncertain') {
+          if (manualPending.fingerprint !== fingerprint) {
+            setManualBusy(false);
+            if ($('sc-manual-error')) {
+              $('sc-manual-error').textContent = T(
+                'Une opération précédente attend une confirmation. Réessayez-la sans modifier les champs ou cliquez sur « Recommencer une nouvelle fiche ».',
+                'A previous operation is awaiting confirmation. Retry it unchanged or click "Start a new entry".'
+              );
+            }
+            renderManualRecovery();
+            return;
+          }
+          // Explicit or matching retry: reuse exact same idempotency_key, observed_at, and payload
+          payload = manualPending.payload;
+          manualPending.state = 'sending';
+        } else if (isRetry) {
+          setManualBusy(false);
+          return;
+        } else {
+          const prep = await req('/api/shared-catalog/contributions/prepare', postJson({
+            expected_team_id: owner.teamId,
+          }));
+          if (mySerial !== manualSerial) return;
+          const afterPrepOwner = captureManualOwner();
+          if (!sameManualOwner(owner, afterPrepOwner)) {
+            setManualBusy(false);
+            if ($('sc-manual-error')) {
+              $('sc-manual-error').textContent = T(
+                'Le compte ou l’équipe a changé pendant la préparation. Aucun envoi n’a été effectué.',
+                'Account or team changed during preparation. Nothing was sent.'
+              );
+            }
+            return;
+          }
+          const key = (prep && typeof prep.idempotency_key === 'string') ? prep.idempotency_key.trim() : '';
+          const prepTeam = (prep && typeof prep.expected_team_id === 'string') ? prep.expected_team_id.trim() : '';
+          if (!key || prepTeam !== owner.teamId) {
+            setManualBusy(false);
+            if ($('sc-manual-error')) {
+              $('sc-manual-error').textContent = T(
+                'Préparation de la clé d’opération incomplète ou incohérente. Aucun envoi n’a été effectué.',
+                'Incomplete or mismatched operation preparation. Nothing was sent.'
+              );
+            }
+            return;
+          }
+          payload = {
+            ...core,
+            idempotency_key: key,
+            observed_at: new Date().toISOString(),
+            expected_team_id: owner.teamId,
+          };
+          manualPending = {
+            owner,
+            fingerprint,
+            idempotencyKey: key,
+            observedAt: payload.observed_at,
+            payload,
+            state: 'sending',
+          };
+        }
+
+        const resp = await req('/api/shared-catalog/contributions', postJson(payload));
+        if (mySerial !== manualSerial) return;
+        if (!resp || typeof resp !== 'object' || resp.success === false) {
+          const badErr = new Error(T('Réponse serveur incomplète : issue incertaine.', 'Incomplete server response: uncertain outcome.'));
+          badErr.status = 502;
+          throw badErr;
+        }
+        // Confirmed success — clear pending state BEFORE refreshing UI so refresh failure never re-sends!
+        manualPending = null;
+        renderManualRecovery();
+        setManualBusy(false);
+        $('sc-manual-dialog').close();
+        setBanner(T(
+          'Fiche enregistrée au catalogue (notes et téléphone direct conservés en privé équipe).',
+          'Entry saved to catalog (notes and direct phone kept team-private).'
+        ), 'good');
+        try {
+          await refreshStatusAndOverview();
+        } catch {
+          setBanner(T(
+            'Fiche enregistrée, mais la mise à jour de la vue a échoué. Inutile de renvoyer la saisie.',
+            'Entry saved, but refreshing the view failed. Do not resubmit.'
+          ), 'warn');
+        }
+      } catch (e) {
+        if (mySerial !== manualSerial) return;
+        setManualBusy(false);
+        const status = Number(e?.status || 0);
+        // Confirmed client/business refusal (4xx excluding 408 timeout): safe to clear pending key for correction
+        if (status >= 400 && status < 500 && status !== 408) {
+          manualPending = null;
+          renderManualRecovery();
+          if ($('sc-manual-error')) $('sc-manual-error').textContent = e.message || T('Saisie refusée.', 'Entry refused.');
+          return;
+        }
+        // Network error / lost response / 5xx / 408: preserve exact payload & key for safe retry
+        if (manualPending) {
+          manualPending.state = 'uncertain';
+          renderManualRecovery();
+        }
+        if ($('sc-manual-error')) {
+          $('sc-manual-error').textContent = e?.message || T('Réponse perdue : statut incertain.', 'Lost response: uncertain status.');
+        }
+      }
+    };
+    if ($('sc-manual-dialog')) {
+      $('sc-manual-dialog').oncancel = ev => { if (manualBusy) ev.preventDefault(); };
+    }
     if ($('sc-manual-btn')) {
       $('sc-manual-btn').onclick = () => {
         if ($('sc-manual-btn').disabled) return;
+        const owner = captureManualOwner();
+        if (manualPending && manualPending.state === 'uncertain' && sameManualOwner(manualPending.owner, owner)) {
+          // Reopening preserves the uncertain operation & form values (prevents silent second creation)
+          clearManualInvalid();
+          if ($('sc-manual-error')) $('sc-manual-error').textContent = '';
+          renderManualRecovery();
+          $('sc-manual-dialog')?.showModal();
+          return;
+        }
+        manualPending = null;
         $('sc-manual-form')?.reset();
         clearManualInvalid();
         if ($('sc-manual-error')) $('sc-manual-error').textContent = '';
+        renderManualRecovery();
         $('sc-manual-dialog')?.showModal();
+      };
+    }
+    if ($('sc-manual-retry-btn')) {
+      $('sc-manual-retry-btn').onclick = () => submitManualEntry(true);
+    }
+    if ($('sc-manual-discard-btn')) {
+      $('sc-manual-discard-btn').onclick = () => {
+        if (manualBusy) return;
+        manualPending = null;
+        $('sc-manual-form')?.reset();
+        clearManualInvalid();
+        if ($('sc-manual-error')) $('sc-manual-error').textContent = '';
+        renderManualRecovery();
       };
     }
     if ($('sc-manual-form')) {
@@ -8393,69 +8696,9 @@
           ev.target.removeAttribute('aria-invalid');
         }
       });
-      $('sc-manual-form').onsubmit = async ev => {
+      $('sc-manual-form').onsubmit = ev => {
         ev.preventDefault();
-        clearManualInvalid();
-        if ($('sc-manual-error')) $('sc-manual-error').textContent = '';
-        const form = ev.target;
-        const fd = Object.fromEntries(new FormData(form));
-        const companyName = (fd.company_name || '').trim();
-        if (!companyName) {
-          flagManualInvalid(
-            form.elements.namedItem('company_name'),
-            T('Le nom de l’entreprise est obligatoire.', 'Company name is required.')
-          );
-          return;
-        }
-        const emailVal = (fd.email || '').trim();
-        if (emailVal && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailVal)) {
-          flagManualInvalid(
-            form.elements.namedItem('email'),
-            T('L’adresse e-mail professionnelle semble invalide.', 'Work email address looks invalid.')
-          );
-          return;
-        }
-        const cps = [];
-        if ((fd.email || '').trim()) cps.push({kind: 'email', value: fd.email.trim(), private_only: false});
-        if ((fd.phone || '').trim()) cps.push({kind: 'phone', value: fd.phone.trim(), private_only: true});
-        if ((fd.linkedin || '').trim()) cps.push({kind: 'linkedin', value: fd.linkedin.trim(), private_only: false});
-        const payload = {
-          idempotency_key: 'man-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10),
-          source_code: 'manual_entry',
-          mode: 'manual',
-          observed_at: new Date().toISOString(),
-          is_human_override: true,
-          company: {
-            name: companyName,
-            domain: (fd.domain || '').trim() || null,
-            hq_country: (fd.hq_country || fd.work_country || '').trim() || null,
-            registry_scheme: (fd.registry_id || '').trim() ? ((fd.registry_scheme || 'ICE').trim()) : null,
-            registry_id: (fd.registry_id || '').trim() || null,
-            industry: (fd.industry || '').trim() || null,
-          },
-          establishment: (fd.work_city || fd.work_country) ? {
-            country: (fd.work_country || fd.hq_country || '').trim() || null,
-            city: (fd.work_city || '').trim() || null,
-            industry: (fd.industry || '').trim() || null,
-          } : null,
-          person: (fd.full_name || '').trim() ? {
-            full_name: fd.full_name.trim(),
-            title: (fd.title || '').trim() || 'Contact',
-            work_country: (fd.work_country || fd.hq_country || '').trim() || null,
-            work_city: (fd.work_city || '').trim() || null,
-            contact_points: cps,
-          } : null,
-          private: (fd.notes || '').trim() ? {notes: fd.notes.trim()} : null,
-          expected_team_id: activeSession().active_team_id,
-        };
-        try {
-          await req('/api/shared-catalog/contributions', postJson(payload));
-          $('sc-manual-dialog').close();
-          setBanner('Saisie manuelle enregistrée au catalogue (notes et téléphone direct conservés en privé équipe).', 'good');
-          await refreshStatusAndOverview();
-        } catch (e) {
-          $('sc-manual-error').textContent = e.message;
-        }
+        submitManualEntry(false);
       };
     }
 
