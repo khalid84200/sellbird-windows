@@ -52,14 +52,157 @@ from sellbird.state import (
 
 
 CAMPAIGN_META_PREFIX = "campaign_meta:"
+CAMPAIGN_TEMPLATES_KEY = "campaign_templates_v1"
 WORKBENCH_CAMPAIGN_ID_PREFIX = "camp-wb-"
 PROVENANCE_PREFIX = "catalog_provenance:"
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
 STOP_STATUSES = frozenset({"replied", "opted_out", "lost", "meeting", "closed"})
+REPLY_STATS_STATUSES = frozenset({"replied", "interested", "accepted_offer", "meeting", "not_interested"})
 SENDABLE_STATUSES = frozenset({"new", "queued"})
 VALID_EMAIL_STATUSES = frozenset({"verified", "risky", "guess", "invalid"})
 MAX_FOLLOW_UPS = 3
 MAX_DRAFT_RECIPIENTS = 1000
+AB_MIN_SAMPLE_RECOMMENDED = 20
+
+_BUILTIN_TEMPLATES: tuple[dict[str, Any], ...] = (
+    {
+        "id": "tpl-commercial-intro",
+        "objective": "commercial",
+        "name_fr": "Prise de contact courte",
+        "name_en": "Short commercial intro",
+        "subject_fr": "Échange au sujet de {{company}}",
+        "body_fr": (
+            "Bonjour {{first_name}},\n\n"
+            "Je vous contacte en tant que {{title}} chez {{company}} afin de vous proposer "
+            "un échange bref autour de vos enjeux prioritaires.\n\n"
+            "Bien cordialement,\n"
+            "[Votre nom]"
+        ),
+        "subject_en": "Exchange about {{company}}",
+        "body_en": (
+            "Hello {{first_name}},\n\n"
+            "Writing to you as {{title}} at {{company}} regarding a concise "
+            "proposal focused on your priorities.\n\n"
+            "Best regards,\n"
+            "[Your name]"
+        ),
+    },
+    {
+        "id": "tpl-commercial-value",
+        "objective": "commercial",
+        "name_fr": "Proposition d’échange ciblé",
+        "name_en": "Targeted value exchange",
+        "subject_fr": "Une piste concrète pour {{company}}",
+        "body_fr": (
+            "Bonjour {{first_name}},\n\n"
+            "En accompagnant des équipes proches de celle de {{company}}, nous constatons "
+            "souvent des gains rapides sur les tâches répétitives.\n\n"
+            "Seriez-vous disponible 15 minutes cette semaine pour en parler ?\n\n"
+            "Bien cordialement,\n"
+            "[Votre nom]"
+        ),
+        "subject_en": "A practical idea for {{company}}",
+        "body_en": (
+            "Hello {{first_name}},\n\n"
+            "Working with teams similar to {{company}}, we often see practical gains "
+            "on recurring operational workflows.\n\n"
+            "Would you be open to a 15-minute chat this week?\n\n"
+            "Best regards,\n"
+            "[Your name]"
+        ),
+    },
+    {
+        "id": "tpl-commercial-followup",
+        "objective": "commercial",
+        "name_fr": "Relance commerciale courte",
+        "name_en": "Short commercial follow-up",
+        "subject_fr": "Suite à mon message pour {{company}}",
+        "body_fr": (
+            "Bonjour {{first_name}},\n\n"
+            "Je me permets une courte relance suite à mon précédent message destiné à {{company}}. "
+            "Si le sujet n’est pas prioritaire aujourd’hui, dites-le-moi simplement.\n\n"
+            "Bien cordialement,\n"
+            "[Votre nom]"
+        ),
+        "subject_en": "Following up for {{company}}",
+        "body_en": (
+            "Hello {{first_name}},\n\n"
+            "A brief follow-up on my previous note for {{company}}. "
+            "If this is not a priority right now, please feel free to let me know.\n\n"
+            "Best regards,\n"
+            "[Your name]"
+        ),
+    },
+    {
+        "id": "tpl-application-intro",
+        "objective": "application",
+        "name_fr": "Candidature spontanée directe",
+        "name_en": "Direct spontaneous application",
+        "subject_fr": "Candidature spontanée : {{company}}",
+        "body_fr": (
+            "Bonjour {{first_name}},\n\n"
+            "En tant que {{title}} chez {{company}}, je vous adresse "
+            "ma candidature spontanée pour échanger sur vos besoins actuels.\n\n"
+            "Bien cordialement,\n"
+            "[Votre nom]"
+        ),
+        "subject_en": "Spontaneous application: {{company}}",
+        "body_en": (
+            "Hello {{first_name}},\n\n"
+            "As {{title}} at {{company}}, I wanted to share my spontaneous application "
+            "and check whether my background could support your team.\n\n"
+            "Best regards,\n"
+            "[Your name]"
+        ),
+    },
+    {
+        "id": "tpl-application-hr",
+        "objective": "application",
+        "name_fr": "Prise de contact RH / recrutement",
+        "name_en": "HR / recruiting outreach",
+        "subject_fr": "Profil disponible pour les équipes de {{company}}",
+        "body_fr": (
+            "Bonjour {{first_name}},\n\n"
+            "Je suis vivement intéressé par l’activité de {{company}} et je souhaiterais "
+            "vous présenter brièvement mon parcours en vue d’un éventuel besoin à venir.\n\n"
+            "Je reste à votre disposition pour un premier échange.\n\n"
+            "Bien cordialement,\n"
+            "[Votre nom]"
+        ),
+        "subject_en": "Candidate available for {{company}}",
+        "body_en": (
+            "Hello {{first_name}},\n\n"
+            "I follow {{company}} closely and would appreciate the opportunity to share "
+            "a short summary of my experience for any upcoming needs.\n\n"
+            "Happy to connect for a brief introductory call.\n\n"
+            "Best regards,\n"
+            "[Your name]"
+        ),
+    },
+    {
+        "id": "tpl-application-followup",
+        "objective": "application",
+        "name_fr": "Relance candidature spontanée",
+        "name_en": "Application follow-up",
+        "subject_fr": "Relance — candidature spontanée chez {{company}}",
+        "body_fr": (
+            "Bonjour {{first_name}},\n\n"
+            "Je reviens brièvement vers vous suite à ma candidature spontanée adressée à {{company}}. "
+            "Je reste pleinement disponible si vous souhaitez échanger ou recevoir mon CV.\n\n"
+            "Bien cordialement,\n"
+            "[Votre nom]"
+        ),
+        "subject_en": "Follow-up — spontaneous application at {{company}}",
+        "body_en": (
+            "Hello {{first_name}},\n\n"
+            "Following up briefly on my spontaneous application to {{company}}. "
+            "Please let me know if you would like to speak or review my CV.\n\n"
+            "Best regards,\n"
+            "[Your name]"
+        ),
+    },
+)
+_BUILTIN_TEMPLATE_BY_ID = {t["id"]: t for t in _BUILTIN_TEMPLATES}
 
 _VAR_PATTERNS = (
     ("first_name", re.compile(r"\{\{\s*(?:first_name|prenom|prénom)\s*\}\}", re.IGNORECASE)),
@@ -601,7 +744,11 @@ async def _compute_campaign_outbox_state_on_db(
         elif st in counts:
             counts[st] += 1
 
-    if campaign_status == "draft":
+    if campaign_status == "cancelled":
+        display_state = "cancelled"
+    elif campaign_status == "paused":
+        display_state = "paused"
+    elif campaign_status == "draft":
         display_state = "draft"
     elif counts["total"] == 0:
         display_state = "failed" if campaign_status == "failed" else campaign_status
@@ -824,6 +971,375 @@ async def get_sending_capabilities(state: StateManager, config, env) -> dict[str
     }
 
 
+def assign_ab_variants(campaign_id: str, emails: list[str]) -> dict[str, str]:
+    """Deterministic, balanced 50/50 A/B variant assignment keyed on (campaign_id, email)."""
+    unique = sorted({_norm_email(e) for e in emails if _norm_email(e)})
+    ranked = sorted(
+        unique,
+        key=lambda em: hashlib.sha256(f"{campaign_id}:{em}".encode("utf-8")).hexdigest(),
+    )
+    return {em: ("A" if idx % 2 == 0 else "B") for idx, em in enumerate(ranked)}
+
+
+def _format_builtin_template(tpl: dict[str, Any], *, lang: str = "fr") -> dict[str, Any]:
+    is_en = lang == "en"
+    return {
+        "id": tpl["id"],
+        "name": tpl["name_en"] if is_en else tpl["name_fr"],
+        "objective": tpl["objective"],
+        "subject": tpl["subject_en"] if is_en else tpl["subject_fr"],
+        "body": tpl["body_en"] if is_en else tpl["body_fr"],
+        "builtin": True,
+        "modified": False,
+        "updated_at": "",
+    }
+
+
+async def _load_template_store(state: StateManager) -> dict[str, dict[str, Any]]:
+    async with storage.connect(state.db_path) as db:
+        raw = await _get_setting_on_db(db, CAMPAIGN_TEMPLATES_KEY)
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            return {str(k): v for k, v in parsed.items() if isinstance(v, dict)}
+    except (ValueError, TypeError):
+        pass
+    return {}
+
+
+async def _save_template_store(state: StateManager, store: dict[str, dict[str, Any]]) -> None:
+    async with storage.connect(state.db_path) as db:
+        await _upsert_setting_on_db(db, CAMPAIGN_TEMPLATES_KEY, json.dumps(store, ensure_ascii=False))
+        await db.commit()
+
+
+async def list_campaign_templates(
+    state: StateManager, *, objective: str = "", lang: str = "fr"
+) -> list[dict[str, Any]]:
+    """List built-in + custom/overridden editable templates without SQLite migrations."""
+    await state.init_db()
+    store = await _load_template_store(state)
+    obj_filter = str(objective or "").strip().lower()
+    if obj_filter not in ("commercial", "application"):
+        obj_filter = ""
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for base in _BUILTIN_TEMPLATES:
+        tid = base["id"]
+        seen.add(tid)
+        override = store.get(tid)
+        if override:
+            entry = {
+                "id": tid,
+                "name": str(override.get("name") or _format_builtin_template(base, lang=lang)["name"]),
+                "objective": "application" if override.get("objective") == "application" else "commercial",
+                "subject": str(override.get("subject") or ""),
+                "body": str(override.get("body") or ""),
+                "builtin": True,
+                "modified": True,
+                "updated_at": str(override.get("updated_at") or ""),
+            }
+        else:
+            entry = _format_builtin_template(base, lang=lang)
+        if not obj_filter or entry["objective"] == obj_filter:
+            items.append(entry)
+    for tid, custom in sorted(store.items()):
+        if tid in seen:
+            continue
+        entry = {
+            "id": tid,
+            "name": str(custom.get("name") or tid),
+            "objective": "application" if custom.get("objective") == "application" else "commercial",
+            "subject": str(custom.get("subject") or ""),
+            "body": str(custom.get("body") or ""),
+            "builtin": False,
+            "modified": False,
+            "updated_at": str(custom.get("updated_at") or ""),
+        }
+        if not obj_filter or entry["objective"] == obj_filter:
+            items.append(entry)
+    return items
+
+
+async def save_campaign_template(
+    state: StateManager, payload: dict[str, Any], *, lang: str = "fr"
+) -> dict[str, Any]:
+    """Create a custom template or save an override for a built-in template."""
+    await state.init_db()
+    if not isinstance(payload, dict):
+        raise CampaignWorkbenchError("Données de modèle invalides.", status_code=400, code="invalid_template")
+    name = str(payload.get("name") or "").strip()[:120]
+    subject = str(payload.get("subject") or "").strip()[:200]
+    body = str(payload.get("body") or "")[:8000].strip()
+    objective = "application" if str(payload.get("objective") or "").strip().lower() == "application" else "commercial"
+    if not name:
+        raise CampaignWorkbenchError("Le nom du modèle est requis.", status_code=400, code="template_name_required")
+    if not subject:
+        raise CampaignWorkbenchError("L’objet du modèle est requis.", status_code=400, code="template_subject_required")
+    if not body:
+        raise CampaignWorkbenchError("Le texte du modèle est requis.", status_code=400, code="template_body_required")
+    tid = str(payload.get("id") or "").strip()[:80]
+    if not tid:
+        tid = f"tpl-custom-{secrets.token_hex(6)}"
+    is_builtin = tid in _BUILTIN_TEMPLATE_BY_ID
+    now_iso = datetime.now(timezone.utc).isoformat()
+    store = await _load_template_store(state)
+    store[tid] = {
+        "name": name,
+        "objective": objective,
+        "subject": subject,
+        "body": body,
+        "updated_at": now_iso,
+    }
+    await _save_template_store(state, store)
+    return {
+        "id": tid,
+        "name": name,
+        "objective": objective,
+        "subject": subject,
+        "body": body,
+        "builtin": is_builtin,
+        "modified": is_builtin,
+        "updated_at": now_iso,
+    }
+
+
+async def delete_campaign_template(
+    state: StateManager, template_id: str, *, lang: str = "fr"
+) -> dict[str, Any]:
+    """Delete a custom template, or reset a modified built-in template back to default."""
+    await state.init_db()
+    tid = str(template_id or "").strip()
+    store = await _load_template_store(state)
+    if tid in _BUILTIN_TEMPLATE_BY_ID:
+        if tid in store:
+            store.pop(tid, None)
+            await _save_template_store(state, store)
+        return {
+            "success": True,
+            "reset": True,
+            "template": _format_builtin_template(_BUILTIN_TEMPLATE_BY_ID[tid], lang=lang),
+        }
+    if tid not in store:
+        raise CampaignWorkbenchError("Modèle introuvable.", status_code=404, code="template_not_found")
+    store.pop(tid, None)
+    await _save_template_store(state, store)
+    return {"success": True, "deleted": True, "id": tid}
+
+
+async def compute_campaign_step_stats_on_db(
+    db,
+    campaign_id: str,
+    sequence: list[dict[str, Any]],
+    meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compute honest per-step stats (zero open-tracking pixels, zero double counting)."""
+    db.row_factory = aiosqlite.Row
+    async with db.execute(
+        "SELECT o.step, o.prospect_id, o.to_email, o.status AS ob_status, o.send_at, "
+        "p.status AS p_status, p.email_status AS p_email_status "
+        "FROM outbox o LEFT JOIN prospects p ON p.id = o.prospect_id "
+        "WHERE o.campaign_id = ? AND o.kind = 'sequence' "
+        "ORDER BY o.step ASC, o.created_at ASC",
+        (campaign_id,),
+    ) as cur:
+        rows = [dict(r) for r in await cur.fetchall()]
+
+    now = _utcnow()
+    now_iso = now.isoformat()
+    ab_enabled = bool((meta or {}).get("ab_test_enabled"))
+    ab_map: dict[str, str] = dict((meta or {}).get("ab_assignments") or {})
+    subject_a = str(sequence[0].get("subject") or "") if sequence else ""
+    subject_b = str((meta or {}).get("subject_b") or "")
+
+    step_buckets: dict[int, dict[str, Any]] = {}
+    for idx, s in enumerate(sequence):
+        snum = int(s.get("step") or (idx + 1))
+        step_buckets[snum] = {
+            "step": snum,
+            "delay_days": int(s.get("delay_days") or 0),
+            "subject": str(s.get("subject") or ""),
+            "total": 0,
+            "pending_review": 0,
+            "scheduled": 0,
+            "queued": 0,
+            "sending": 0,
+            "sent": 0,
+            "failed": 0,
+            "cancelled": 0,
+            "rejected": 0,
+            "unique_recipients_sent": 0,
+            "replied": 0,
+            "opted_out": 0,
+            "bounced": 0,
+            "reply_rate_pct": None,
+            "_sent_pids": set(),
+        }
+
+    # Track highest sent step per prospect for single-attribution outcomes
+    last_sent_step: dict[str, tuple[int, str, str]] = {}
+    variant_buckets: dict[str, dict[str, Any]] = {
+        "A": {
+            "variant": "A",
+            "subject": subject_a,
+            "total": 0,
+            "pending_review": 0,
+            "scheduled": 0,
+            "queued": 0,
+            "sent": 0,
+            "failed": 0,
+            "cancelled": 0,
+            "replied": 0,
+            "opted_out": 0,
+            "bounced": 0,
+            "reply_rate_pct": None,
+            "_sent_pids": set(),
+            "_replied_pids": set(),
+            "_opted_out_pids": set(),
+            "_bounced_pids": set(),
+        },
+        "B": {
+            "variant": "B",
+            "subject": subject_b,
+            "total": 0,
+            "pending_review": 0,
+            "scheduled": 0,
+            "queued": 0,
+            "sent": 0,
+            "failed": 0,
+            "cancelled": 0,
+            "replied": 0,
+            "opted_out": 0,
+            "bounced": 0,
+            "reply_rate_pct": None,
+            "_sent_pids": set(),
+            "_replied_pids": set(),
+            "_opted_out_pids": set(),
+            "_bounced_pids": set(),
+        },
+    }
+
+    for r in rows:
+        snum = int(r["step"] or 1)
+        if snum not in step_buckets:
+            step_buckets[snum] = {
+                "step": snum,
+                "delay_days": 0,
+                "subject": "",
+                "total": 0,
+                "pending_review": 0,
+                "scheduled": 0,
+                "queued": 0,
+                "sending": 0,
+                "sent": 0,
+                "failed": 0,
+                "cancelled": 0,
+                "rejected": 0,
+                "unique_recipients_sent": 0,
+                "replied": 0,
+                "opted_out": 0,
+                "bounced": 0,
+                "reply_rate_pct": None,
+                "_sent_pids": set(),
+            }
+        b = step_buckets[snum]
+        st = str(r["ob_status"] or "")
+        pid = str(r["prospect_id"] or "")
+        em = _norm_email(r["to_email"])
+        p_status = str(r["p_status"] or "").strip().lower()
+        p_em_status = str(r["p_email_status"] or "").strip().lower()
+
+        b["total"] += 1
+        bucket_key = st
+        if st == "approved":
+            send_at = str(r["send_at"] or "")
+            bucket_key = "queued"
+            if send_at and send_at > now_iso:
+                try:
+                    if datetime.fromisoformat(send_at) > now + timedelta(minutes=2):
+                        bucket_key = "scheduled"
+                except ValueError:
+                    bucket_key = "queued"
+        if bucket_key in b:
+            b[bucket_key] += 1
+        if st == "sent" and pid:
+            b["_sent_pids"].add(pid)
+            prev = last_sent_step.get(pid)
+            if prev is None or snum >= prev[0]:
+                last_sent_step[pid] = (snum, p_status, p_em_status)
+
+        if ab_enabled and snum == 1:
+            v = ab_map.get(pid) or ab_map.get(em) or ""
+            if v in variant_buckets:
+                vb = variant_buckets[v]
+                vb["total"] += 1
+                if bucket_key in vb:
+                    vb[bucket_key] += 1
+                if st == "sent" and pid:
+                    vb["_sent_pids"].add(pid)
+                    if p_status in REPLY_STATS_STATUSES:
+                        vb["_replied_pids"].add(pid)
+                    if p_status == "opted_out":
+                        vb["_opted_out_pids"].add(pid)
+                    if p_status == "bounced" or p_em_status == "invalid":
+                        vb["_bounced_pids"].add(pid)
+
+    for _pid, (snum, p_status, p_em_status) in last_sent_step.items():
+        b = step_buckets[snum]
+        if p_status in REPLY_STATS_STATUSES:
+            b["replied"] += 1
+        if p_status == "opted_out":
+            b["opted_out"] += 1
+        if p_status == "bounced" or p_em_status == "invalid":
+            b["bounced"] += 1
+
+    steps_out: list[dict[str, Any]] = []
+    for snum in sorted(step_buckets):
+        b = step_buckets[snum]
+        sent_unique = len(b.pop("_sent_pids"))
+        b["unique_recipients_sent"] = sent_unique
+        b["reply_rate_pct"] = (
+            round(100.0 * b["replied"] / sent_unique, 1) if sent_unique > 0 else None
+        )
+        steps_out.append(b)
+
+    out: dict[str, Any] = {
+        "steps": steps_out,
+        "no_open_tracking": True,
+        "denominator_note": "Réponses / destinataires envoyés sur cette étape (aucun pixel d’ouverture)",
+    }
+    if ab_enabled:
+        total_step1 = 0
+        variants_clean: dict[str, dict[str, Any]] = {}
+        for key in ("A", "B"):
+            vb = variant_buckets[key]
+            sent_u = len(vb.pop("_sent_pids"))
+            replied_u = len(vb.pop("_replied_pids"))
+            opted_u = len(vb.pop("_opted_out_pids"))
+            bounced_u = len(vb.pop("_bounced_pids"))
+            vb["unique_recipients_sent"] = sent_u
+            vb["replied"] = replied_u
+            vb["opted_out"] = opted_u
+            vb["bounced"] = bounced_u
+            vb["reply_rate_pct"] = round(100.0 * replied_u / sent_u, 1) if sent_u > 0 else None
+            total_step1 += vb["total"]
+            variants_clean[key] = vb
+        out["ab_test"] = {
+            "enabled": True,
+            "variants": variants_clean,
+            "sample_size": total_step1,
+            "sample_warning": (
+                f"Échantillon réduit ({total_step1} destinataires < {AB_MIN_SAMPLE_RECOMMENDED}) : "
+                "écart purement indicatif."
+                if total_step1 < AB_MIN_SAMPLE_RECOMMENDED
+                else ""
+            ),
+        }
+    return out
+
+
 def compute_confirmation_hash(
     *,
     name: str,
@@ -835,6 +1351,8 @@ def compute_confirmation_hash(
     scheduled_timezone: str,
     follow_ups_enabled: bool,
     eligible_emails: list[str],
+    ab_test_enabled: bool = False,
+    subject_b: str = "",
 ) -> str:
     canonical = {
         "name": str(name or "").strip(),
@@ -855,6 +1373,9 @@ def compute_confirmation_hash(
         "follow_ups_enabled": bool(follow_ups_enabled),
         "eligible_emails": sorted(_norm_email(e) for e in eligible_emails),
     }
+    if ab_test_enabled:
+        canonical["ab_test_enabled"] = True
+        canonical["subject_b"] = str(subject_b or "")
     encoded = json.dumps(canonical, sort_keys=True, ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
@@ -954,11 +1475,18 @@ async def create_workbench_draft(
         "scheduled_local": "",
         "scheduled_timezone": caps["default_timezone"],
         "follow_ups_enabled": False,
+        "ab_test_enabled": False,
+        "subject_b": "",
+        "ab_assignments": {},
         "draft_revision": 1,
         "draft_recipients": normalized,
         "confirmed_at": None,
         "last_confirm_key": None,
         "launch_summary": None,
+        "paused_at": None,
+        "paused_reason": "",
+        "cancelled_at": None,
+        "cancelled_reason": "",
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -1196,7 +1724,10 @@ async def get_workbench_draft(
         outbox_state = await _compute_campaign_outbox_state_on_db(
             db, campaign_id, str(row.get("status") or "draft")
         )
+        step_stats = await compute_campaign_step_stats_on_db(db, campaign_id, sequence, meta)
 
+    ab_enabled = bool(meta.get("ab_test_enabled", False))
+    subject_b = str(meta.get("subject_b") or "")
     confirm_hash = compute_confirmation_hash(
         name=str(row.get("name") or ""),
         objective=str(meta.get("objective") or "commercial"),
@@ -1207,6 +1738,8 @@ async def get_workbench_draft(
         scheduled_timezone=str(meta.get("scheduled_timezone") or caps["default_timezone"]),
         follow_ups_enabled=bool(meta.get("follow_ups_enabled", False)),
         eligible_emails=[r["email"] for r in eligibility["eligible"]],
+        ab_test_enabled=ab_enabled,
+        subject_b=subject_b,
     )
     return {
         "campaign_id": campaign_id,
@@ -1214,6 +1747,7 @@ async def get_workbench_draft(
         "status": str(row.get("status") or "draft"),
         "display_state": outbox_state["display_state"],
         "outbox_counts": outbox_state["outbox_counts"],
+        "step_stats": step_stats,
         "objective": str(meta.get("objective") or "commercial"),
         "source_origin": str(meta.get("source_origin") or "shared_catalog"),
         "requires_explicit_confirmation": bool(meta.get("requires_explicit_confirmation")),
@@ -1222,10 +1756,16 @@ async def get_workbench_draft(
         "scheduled_local": str(meta.get("scheduled_local") or ""),
         "scheduled_timezone": str(meta.get("scheduled_timezone") or caps["default_timezone"]),
         "follow_ups_enabled": bool(meta.get("follow_ups_enabled", False)),
+        "ab_test_enabled": ab_enabled,
+        "subject_b": subject_b,
         "sequence": sequence,
         "draft_revision": int(meta.get("draft_revision") or 1),
         "confirmation_hash": confirm_hash,
         "confirmed_at": meta.get("confirmed_at"),
+        "paused_at": meta.get("paused_at"),
+        "paused_reason": str(meta.get("paused_reason") or ""),
+        "cancelled_at": meta.get("cancelled_at"),
+        "cancelled_reason": str(meta.get("cancelled_reason") or ""),
         "launch_summary": meta.get("launch_summary"),
         "eligibility": eligibility,
         "capabilities": caps,
@@ -1249,6 +1789,12 @@ async def update_workbench_draft(
             row = await _load_campaign_row_on_db(db, campaign_id)
             meta = await _hydrate_meta_on_db(db, config, env, row)
             _enforce_catalog_owner(meta, owner_context)
+            if str(row.get("status") or "draft") == "cancelled":
+                raise CampaignWorkbenchError(
+                    "Cette campagne a été annulée définitivement et ne peut plus être modifiée.",
+                    status_code=409,
+                    code="campaign_cancelled",
+                )
             if str(row.get("status") or "draft") != "draft" or meta.get("confirmed_at"):
                 raise CampaignWorkbenchError(
                     "Cette campagne a déjà été confirmée et ne peut plus être modifiée ici.",
@@ -1287,6 +1833,10 @@ async def update_workbench_draft(
                 meta["scheduled_timezone"] = tz_val
             if "follow_ups_enabled" in updates:
                 meta["follow_ups_enabled"] = bool(updates["follow_ups_enabled"])
+            if "ab_test_enabled" in updates:
+                meta["ab_test_enabled"] = bool(updates["ab_test_enabled"])
+            if "subject_b" in updates:
+                meta["subject_b"] = str(updates["subject_b"] or "")[:200]
 
             try:
                 current_seq = json.loads(row.get("sequence_json") or "[]")
@@ -1351,6 +1901,12 @@ async def remove_workbench_recipient(
             row = await _load_campaign_row_on_db(db, campaign_id)
             meta = await _hydrate_meta_on_db(db, config, env, row)
             _enforce_catalog_owner(meta, owner_context)
+            if str(row.get("status") or "draft") == "cancelled":
+                raise CampaignWorkbenchError(
+                    "Cette campagne a été annulée définitivement et ne peut plus être modifiée.",
+                    status_code=409,
+                    code="campaign_cancelled",
+                )
             if str(row.get("status") or "draft") != "draft" or meta.get("confirmed_at"):
                 raise CampaignWorkbenchError(
                     "Impossible de modifier les destinataires après confirmation.",
@@ -1407,10 +1963,17 @@ async def preview_workbench_recipient(
         email_status=str(target.get("email_status") or ""),
     )
     rendered_steps = []
+    ab_enabled = bool(wb.get("ab_test_enabled")) and bool(str(wb.get("subject_b") or "").strip())
+    ab_map = assign_ab_variants(campaign_id, [r["email"] for r in eligible]) if ab_enabled else {}
+    target_variant = ab_map.get(_norm_email(target["email"]), "A") if ab_enabled else ""
     for step in wb["sequence"]:
-        if int(step.get("step") or 1) > 1 and not wb["follow_ups_enabled"]:
+        step_num = int(step.get("step") or 1)
+        if step_num > 1 and not wb["follow_ups_enabled"]:
             continue
-        subj, body = _render_step_for_recipient(step, target, lang=lang)
+        effective_step = dict(step)
+        if step_num == 1 and target_variant == "B":
+            effective_step["subject"] = str(wb.get("subject_b") or "")
+        subj, body = _render_step_for_recipient(effective_step, target, lang=lang)
         full_body = f"{body.rstrip()}\n\n{footer}" if footer and not body.rstrip().endswith(footer) else body
         gate = pre_send_check(
             target["email"],
@@ -1422,20 +1985,21 @@ async def preview_workbench_recipient(
             postal_address=getattr(getattr(config, "compliance", None), "postal_address", "") or "",
             do_not_contact=live_do_not_contact(config),
         )
-        rendered_steps.append(
-            {
-                "step": int(step.get("step") or 1),
-                "delay_days": int(step.get("delay_days") or 0),
-                "subject": subj,
-                "body": body,
-                "full_body": full_body,
-                "footer": footer,
-                "email_status": str(target.get("email_status") or ""),
-                "gate_ok": bool(gate.ok),
-                "gate_warnings": list(gate.reasons),
-                "leftover_tags": _LEFTOVER_TAG_RE.findall(subj + " " + body),
-            }
-        )
+        step_entry = {
+            "step": step_num,
+            "delay_days": int(step.get("delay_days") or 0),
+            "subject": subj,
+            "body": body,
+            "full_body": full_body,
+            "footer": footer,
+            "email_status": str(target.get("email_status") or ""),
+            "gate_ok": bool(gate.ok),
+            "gate_warnings": list(gate.reasons),
+            "leftover_tags": _LEFTOVER_TAG_RE.findall(subj + " " + body),
+        }
+        if step_num == 1 and target_variant:
+            step_entry["ab_variant"] = target_variant
+        rendered_steps.append(step_entry)
     return {"recipient": target, "steps": rendered_steps}
 
 
@@ -1500,6 +2064,12 @@ async def confirm_workbench_campaign(
                 await db.execute("ROLLBACK")
                 return {**prev_summary, **outbox_state, "success": True, "replayed": True}
 
+            if str(row.get("status") or "draft") == "cancelled":
+                raise CampaignWorkbenchError(
+                    "Cette campagne a été annulée définitivement et ne peut pas être confirmée.",
+                    status_code=409,
+                    code="campaign_cancelled",
+                )
             if str(row.get("status") or "draft") != "draft" or meta.get("confirmed_at"):
                 raise CampaignWorkbenchError(
                     "Cette campagne a déjà été engagée.",
@@ -1566,6 +2136,8 @@ async def confirm_workbench_campaign(
                         code="incomplete_message",
                     )
 
+            ab_enabled = bool(meta.get("ab_test_enabled", False))
+            subject_b = str(meta.get("subject_b") or "")
             eligibility = await _evaluate_recipients_on_db(db, config, list(meta.get("draft_recipients") or []))
             live_hash = compute_confirmation_hash(
                 name=str(row.get("name") or ""),
@@ -1577,6 +2149,8 @@ async def confirm_workbench_campaign(
                 scheduled_timezone=str(meta.get("scheduled_timezone") or default_tz),
                 follow_ups_enabled=bool(meta.get("follow_ups_enabled", False)),
                 eligible_emails=[r["email"] for r in eligibility["eligible"]],
+                ab_test_enabled=ab_enabled,
+                subject_b=subject_b,
             )
             if not confirmation_hash or confirmation_hash != live_hash:
                 raise CampaignWorkbenchError(
@@ -1591,6 +2165,23 @@ async def confirm_workbench_campaign(
                     status_code=409,
                     code="no_eligible_recipients",
                     details={"eligibility": eligibility},
+                )
+            ab_email_map: dict[str, str] = {}
+            if ab_enabled:
+                if not subject_b.strip():
+                    raise CampaignWorkbenchError(
+                        "Saisissez l’objet de la variante B pour activer le test A/B.",
+                        status_code=400,
+                        code="ab_subject_b_required",
+                    )
+                if eligibility["eligible_count"] < 2:
+                    raise CampaignWorkbenchError(
+                        "Un test A/B nécessite au moins 2 destinataires éligibles.",
+                        status_code=400,
+                        code="ab_min_recipients",
+                    )
+                ab_email_map = assign_ab_variants(
+                    campaign_id, [r["email"] for r in eligibility["eligible"]]
                 )
 
             schedule_mode = str(meta.get("schedule_mode") or "immediate")
@@ -1609,6 +2200,7 @@ async def confirm_workbench_campaign(
 
             staged_messages = 0
             staged_prospect_ids: list[str] = []
+            ab_assignments: dict[str, str] = {}
             for rec in eligibility["eligible"]:
                 email = _norm_email(rec["email"])
                 ex_id = rec.get("existing_prospect_id")
@@ -1641,13 +2233,20 @@ async def confirm_workbench_campaign(
                         verified_at=str(rec.get("verified_at") or ""),
                     )
                 staged_prospect_ids.append(pid)
+                variant = ab_email_map.get(email, "")
+                if variant:
+                    ab_assignments[pid] = variant
+                    ab_assignments[email] = variant
 
                 cum_days = 0
                 for step in active_steps:
                     step_num = int(step.get("step") or 1)
                     cum_days += 0 if step_num == 1 else max(1, int(step.get("delay_days") or 3))
                     step_send_at = base_send_at + timedelta(days=cum_days)
-                    subj, body = _render_step_for_recipient(step, rec, lang=lang)
+                    effective_step = dict(step)
+                    if step_num == 1 and variant == "B":
+                        effective_step["subject"] = subject_b
+                    subj, body = _render_step_for_recipient(effective_step, rec, lang=lang)
                     outbox_id = _new_id()
                     # Plain INSERT (NEVER INSERT OR IGNORE): any conflict or trigger raises & rolls back all!
                     cur = await db.execute(
@@ -1717,6 +2316,7 @@ async def confirm_workbench_campaign(
             }
             meta["confirmed_at"] = confirmed_at
             meta["last_confirm_key"] = idem
+            meta["ab_assignments"] = ab_assignments
             meta["launch_summary"] = summary
             await _upsert_setting_on_db(db, _meta_key(campaign_id), json.dumps(meta, ensure_ascii=False))
             await db.execute(
@@ -1742,3 +2342,191 @@ async def confirm_workbench_campaign(
             raise
 
     return {**summary, "success": True, "replayed": False}
+
+
+async def pause_workbench_campaign(
+    state: StateManager,
+    config,
+    env,
+    campaign_id: str,
+    *,
+    reason: str = "",
+    owner_context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Reversibly pause an active campaign without altering queued outbox items."""
+    await state.init_db()
+    clean_reason = str(reason or "").strip()[:240]
+    async with storage.connect(state.db_path) as db:
+        await db.execute("BEGIN IMMEDIATE")
+        try:
+            row = await _load_campaign_row_on_db(db, campaign_id)
+            meta = await _hydrate_meta_on_db(db, config, env, row)
+            _enforce_catalog_owner(meta, owner_context)
+            st = str(row.get("status") or "draft").strip().lower()
+            if st == "cancelled":
+                raise CampaignWorkbenchError(
+                    "Cette campagne est annulée définitivement et ne peut pas être mise en pause.",
+                    status_code=409,
+                    code="campaign_cancelled",
+                )
+            if st != "active":
+                raise CampaignWorkbenchError(
+                    "Seule une campagne active peut être mise en pause.",
+                    status_code=409,
+                    code="campaign_not_active",
+                )
+            cur = await db.execute(
+                "UPDATE campaigns SET status = 'paused' WHERE id = ? AND status = 'active'",
+                (campaign_id,),
+            )
+            if cur.rowcount != 1:
+                raise CampaignWorkbenchError(
+                    "Impossible de mettre cette campagne en pause.",
+                    status_code=409,
+                    code="campaign_not_active",
+                )
+            meta["paused_at"] = datetime.now(timezone.utc).isoformat()
+            meta["paused_reason"] = clean_reason
+            await _upsert_setting_on_db(db, _meta_key(campaign_id), json.dumps(meta, ensure_ascii=False))
+            await db.execute(
+                "INSERT INTO actions (id, action_type, agent, details_json) VALUES (?, ?, ?, ?)",
+                (_new_id(), "pause_campaign", "user", json.dumps({"campaign_id": campaign_id, "reason": clean_reason})),
+            )
+            await db.execute("COMMIT")
+        except BaseException:
+            if db.in_transaction:
+                await db.execute("ROLLBACK")
+            raise
+    return await get_workbench_draft(state, config, env, campaign_id, owner_context=owner_context)
+
+
+async def resume_workbench_campaign(
+    state: StateManager,
+    config,
+    env,
+    campaign_id: str,
+    *,
+    owner_context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Resume a paused campaign (never allowed for a cancelled campaign)."""
+    await state.init_db()
+    async with storage.connect(state.db_path) as db:
+        await db.execute("BEGIN IMMEDIATE")
+        try:
+            row = await _load_campaign_row_on_db(db, campaign_id)
+            meta = await _hydrate_meta_on_db(db, config, env, row)
+            _enforce_catalog_owner(meta, owner_context)
+            st = str(row.get("status") or "draft").strip().lower()
+            if st == "cancelled":
+                raise CampaignWorkbenchError(
+                    "Cette campagne a été annulée définitivement et ne peut pas être reprise.",
+                    status_code=409,
+                    code="campaign_cancelled",
+                )
+            if st != "paused":
+                raise CampaignWorkbenchError(
+                    "Seule une campagne en pause peut être reprise.",
+                    status_code=409,
+                    code="campaign_not_paused",
+                )
+            cur = await db.execute(
+                "UPDATE campaigns SET status = 'active' WHERE id = ? AND status = 'paused'",
+                (campaign_id,),
+            )
+            if cur.rowcount != 1:
+                raise CampaignWorkbenchError(
+                    "Impossible de reprendre cette campagne.",
+                    status_code=409,
+                    code="campaign_not_paused",
+                )
+            meta["paused_at"] = None
+            meta["paused_reason"] = ""
+            meta["resumed_at"] = datetime.now(timezone.utc).isoformat()
+            await _upsert_setting_on_db(db, _meta_key(campaign_id), json.dumps(meta, ensure_ascii=False))
+            await db.execute(
+                "INSERT INTO actions (id, action_type, agent, details_json) VALUES (?, ?, ?, ?)",
+                (_new_id(), "resume_campaign", "user", json.dumps({"campaign_id": campaign_id})),
+            )
+            await db.execute("COMMIT")
+        except BaseException:
+            if db.in_transaction:
+                await db.execute("ROLLBACK")
+            raise
+    return await get_workbench_draft(state, config, env, campaign_id, owner_context=owner_context)
+
+
+async def cancel_workbench_campaign(
+    state: StateManager,
+    config,
+    env,
+    campaign_id: str,
+    *,
+    confirm: bool,
+    reason: str = "",
+    owner_context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Permanently cancel a campaign and cancel all unsent outbox items atomically."""
+    if confirm is not True:
+        raise CampaignWorkbenchError(
+            "Confirmez explicitement l’annulation définitive de cette campagne.",
+            status_code=400,
+            code="cancel_confirmation_required",
+        )
+    await state.init_db()
+    clean_reason = str(reason or "").strip()[:240]
+    now_iso = _utcnow().isoformat()
+    cancelled_outbox_count = 0
+    already_cancelled = False
+    async with storage.connect(state.db_path) as db:
+        await db.execute("BEGIN IMMEDIATE")
+        try:
+            row = await _load_campaign_row_on_db(db, campaign_id)
+            meta = await _hydrate_meta_on_db(db, config, env, row)
+            _enforce_catalog_owner(meta, owner_context)
+            st = str(row.get("status") or "draft").strip().lower()
+            if st == "cancelled":
+                already_cancelled = True
+                cancelled_outbox_count = int(meta.get("cancelled_outbox_count") or 0)
+                await db.execute("ROLLBACK")
+            else:
+                await db.execute(
+                    "UPDATE campaigns SET status = 'cancelled' WHERE id = ?",
+                    (campaign_id,),
+                )
+                cur_ob = await db.execute(
+                    "UPDATE outbox SET status = 'cancelled', error = 'campaign_cancelled', updated_at = ? "
+                    "WHERE campaign_id = ? AND status IN ('pending_review', 'approved', 'sending')",
+                    (now_iso, campaign_id),
+                )
+                cancelled_outbox_count = int(cur_ob.rowcount or 0)
+                meta["paused_at"] = None
+                meta["paused_reason"] = ""
+                meta["cancelled_at"] = datetime.now(timezone.utc).isoformat()
+                meta["cancelled_reason"] = clean_reason
+                meta["cancelled_outbox_count"] = cancelled_outbox_count
+                await _upsert_setting_on_db(db, _meta_key(campaign_id), json.dumps(meta, ensure_ascii=False))
+                await db.execute(
+                    "INSERT INTO actions (id, action_type, agent, details_json) VALUES (?, ?, ?, ?)",
+                    (
+                        _new_id(),
+                        "cancel_campaign",
+                        "user",
+                        json.dumps({
+                            "campaign_id": campaign_id,
+                            "cancelled_outbox_count": cancelled_outbox_count,
+                            "reason": clean_reason,
+                        }),
+                    ),
+                )
+                await db.execute("COMMIT")
+        except BaseException:
+            if db.in_transaction:
+                await db.execute("ROLLBACK")
+            raise
+    wb = await get_workbench_draft(state, config, env, campaign_id, owner_context=owner_context)
+    return {
+        **wb,
+        "success": True,
+        "already_cancelled": already_cancelled,
+        "cancelled_outbox_count": cancelled_outbox_count,
+    }

@@ -2210,7 +2210,9 @@ class StateManager:
             if item_id:
                 cursor = await db.execute(
                     "UPDATE outbox SET status = 'approved', approved_by = 'you', error = '', "
-                    "updated_at = ? WHERE id = ? AND status = 'pending_review'",
+                    "updated_at = ? WHERE id = ? AND status = 'pending_review' "
+                    "AND NOT EXISTS (SELECT 1 FROM campaigns c "
+                    "WHERE c.id = outbox.campaign_id AND c.status = 'cancelled')",
                     (_utcnow().isoformat(), item_id),
                 )
             else:
@@ -2220,7 +2222,9 @@ class StateManager:
                     "UPDATE outbox SET status = 'approved', approved_by = 'you', error = '', "
                     "updated_at = ? WHERE status = 'pending_review' "
                     "AND COALESCE(provider, '') <> 'manual_draft' "
-                    "AND COALESCE(error, '') NOT LIKE ?",
+                    "AND COALESCE(error, '') NOT LIKE ? "
+                    "AND NOT EXISTS (SELECT 1 FROM campaigns c "
+                    "WHERE c.id = outbox.campaign_id AND c.status = 'cancelled')",
                     (_utcnow().isoformat(), HELD_FOR_REVIEW + "%"),
                 )
             await db.commit()
@@ -3311,6 +3315,18 @@ class StateManager:
                     d["prospect_ids"] = json.loads(d.pop("prospect_ids_json") or "[]")
                     campaigns.append(Campaign(**d))
                 return campaigns
+
+    async def get_campaign_status(self, campaign_id: str) -> str:
+        """Return lowercase campaign status or empty string when missing."""
+        cid = str(campaign_id or "").strip()
+        if not cid:
+            return ""
+        async with self._connect() as db:
+            async with db.execute(
+                "SELECT status FROM campaigns WHERE id = ? LIMIT 1", (cid,)
+            ) as cursor:
+                row = await cursor.fetchone()
+                return str(row[0] or "").strip().lower() if row else ""
 
     async def update_campaign(self, campaign_id: str, **kwargs):
         """Update whitelisted campaign columns in a single atomic statement."""

@@ -4125,6 +4125,20 @@ async function loadCampaigns() {
     return;
   }
   const el = document.getElementById('campaigns-list');
+  const tb = document.getElementById('campaigns-toolbar');
+  const cwOpen = Boolean(window.sellbirdCampaignWorkbench?.isOpen?.());
+  if (tb) tb.hidden = cwOpen;
+  const tplBtn = document.getElementById('campaigns-templates-btn');
+  if (tplBtn && !tplBtn.dataset.cwBound) {
+    tplBtn.dataset.cwBound = '1';
+    tplBtn.addEventListener('click', () => {
+      window.sellbirdCampaignWorkbench?.openTemplatesModal?.('', tplBtn);
+    });
+  }
+  const prepBtn = document.getElementById('campaigns-prepare-btn');
+  const langTb = window.sellbirdI18n?.lang || 'fr';
+  if (tplBtn) tplBtn.textContent = langTb === 'en' ? 'Message templates' : 'Modèles de messages';
+  if (prepBtn) prepBtn.textContent = langTb === 'en' ? 'Prepare from Contacts' : 'Préparer depuis Contacts';
   const data = await api('/api/campaigns');
   if (!data) { el.innerHTML = offlineState(); return; }
   _campaigns = data;
@@ -4197,6 +4211,8 @@ async function loadCampaigns() {
       pending_review: ['warn', langNow === 'en' ? 'Awaiting review' : 'En attente de validation'],
       scheduled: ['ok', langNow === 'en' ? 'Scheduled' : 'Planifié'],
       queued: ['ok', langNow === 'en' ? 'Queued' : 'En file d’envoi'],
+      paused: ['warn', langNow === 'en' ? 'Paused' : 'En pause'],
+      cancelled: ['bad', langNow === 'en' ? 'Cancelled' : 'Annulée'],
       sent: ['ok', langNow === 'en' ? 'Sent' : 'Envoyé'],
       failed: ['bad', langNow === 'en' ? 'Failed' : 'Échec'],
     };
@@ -4204,10 +4220,17 @@ async function loadCampaigns() {
     const editBtn = c.status === 'draft'
       ? ' <button type="button" class="btn btn-primary btn-sm" onclick="window.sellbirdCampaignWorkbench && window.sellbirdCampaignWorkbench.openDraft(' + jsq(c.id) + ')">' +
         (langNow === 'en' ? 'Open / edit draft' : 'Ouvrir / modifier le brouillon') + '</button>'
-      : (c.is_workbench_draft || (c.outbox_counts && c.outbox_counts.total > 0)
+      : (c.is_workbench_draft || (c.outbox_counts && c.outbox_counts.total > 0) || c.status === 'paused' || c.status === 'cancelled'
         ? ' <button type="button" class="btn btn-secondary btn-sm" onclick="window.sellbirdCampaignWorkbench && window.sellbirdCampaignWorkbench.openDraft(' + jsq(c.id) + ')">' +
-          (langNow === 'en' ? 'View status' : 'Voir le suivi') + '</button>'
+          (langNow === 'en' ? 'Open tracking / Manage' : 'Ouvrir le suivi / Gérer') + '</button>'
         : '');
+    const stSteps = (c.step_stats && Array.isArray(c.step_stats.steps)) ? c.step_stats.steps : [];
+    const stSummary = stSteps.filter(x => x.total > 0).map(x => {
+      const rate = x.reply_rate_pct === null || x.reply_rate_pct === undefined ? '—' : x.reply_rate_pct + ' %';
+      return '<span>' + (langNow === 'en' ? 'Step ' : 'Étape ') + x.step + ': <b>' + x.sent + '</b> ' +
+        (langNow === 'en' ? 'sent' : 'env.') + ', <b>' + x.replied + '</b> ' +
+        (langNow === 'en' ? 'replies' : 'rép.') + ' (' + rate + ')</span>';
+    }).join('');
     html += '<div class="campaign-card"><div class="campaign-top">' +
       '<div class="campaign-title"><h3>' + (verbatim(c.name) || 'Untitled Campaign') + '</h3>' +
         '<div style="display:flex;gap:6px;align-items:center">' + editBtn +
@@ -4217,9 +4240,12 @@ async function loadCampaigns() {
         (_headerSendingPaused && c.status === 'active'
           ? ' ' + toneBadge('warn', langNow === 'en' ? 'Sending paused' : 'Envoi en pause')
           : '') +
+        (c.ab_test_enabled ? ' ' + toneBadge('idle', langNow === 'en' ? 'A/B subject' : 'Test A/B objet') : '') +
         '<span>' + pc + ' prospect' + (pc !== 1 ? 's' : '') + '</span>' +
         '<span>' + (c.sequence || []).length + ' emails</span><span>Created ' + relTime(c.created_at) + '</span></div>' +
-      campaignProgress(c) + '</div>' +
+      campaignProgress(c) +
+      (stSummary ? '<div class="cw-step-stats-mini">' + stSummary + '</div>' : '') +
+      '</div>' +
       '<div class="sequence">' +
       (stepsHtml || '<p class="muted" style="font-size:13px;padding-top:16px">No email steps in this campaign.</p>') + '</div></div>';
   });

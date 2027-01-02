@@ -1076,9 +1076,63 @@
 <!-- Campaigns -->
 <div id="campaigns" class="section">
   <div class="section-head"><div><h1 tabindex="-1">Campaigns</h1><p>Email sequences Lodége Prospection has written, and how far each one has got.</p></div></div>
+  <div id="campaigns-toolbar" class="campaigns-toolbar">
+    <button type="button" class="btn btn-secondary btn-sm" id="campaigns-templates-btn" data-no-i18n>Modèles de messages</button>
+    <button type="button" class="btn btn-ghost btn-sm" id="campaigns-prepare-btn" onclick="goTab('contacts-local')" data-no-i18n>Préparer depuis Contacts</button>
+  </div>
   <div id="cw-container" hidden></div>
   <div id="campaigns-list"></div>
 </div>
+<dialog id="cw-templates-dialog" class="sc-modal" aria-labelledby="cw-tpl-title">
+  <div class="sc-modal-head">
+    <h2 id="cw-tpl-title" tabindex="-1" data-no-i18n>Modèles de messages</h2>
+    <button type="button" class="btn btn-ghost btn-sm" id="cw-tpl-close" data-no-i18n>Fermer</button>
+  </div>
+  <div class="cw-tpl-layout">
+    <div class="cw-tpl-sidebar">
+      <div class="cw-tpl-filters" role="group" aria-label="Objectif">
+        <button type="button" class="btn btn-secondary btn-sm" data-cw-tpl-filter="" data-no-i18n>Tous</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-cw-tpl-filter="commercial" data-no-i18n>Commercial</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-cw-tpl-filter="application" data-no-i18n>Candidature</button>
+      </div>
+      <div id="cw-tpl-list" class="cw-tpl-list"></div>
+      <button type="button" class="btn btn-secondary btn-sm" id="cw-tpl-new" data-no-i18n>+ Nouveau modèle</button>
+    </div>
+    <form id="cw-tpl-form" class="cw-tpl-editor">
+      <input type="hidden" id="cw-tpl-id" value="">
+      <div class="cw-row-2">
+        <div class="cw-field">
+          <label for="cw-tpl-name" data-no-i18n>Nom du modèle</label>
+          <input id="cw-tpl-name" class="form-input" maxlength="120" required>
+        </div>
+        <div class="cw-field">
+          <label for="cw-tpl-objective" data-no-i18n>Usage</label>
+          <select id="cw-tpl-objective" class="form-input">
+            <option value="commercial" data-no-i18n>Prospection commerciale</option>
+            <option value="application" data-no-i18n>Candidature spontanée</option>
+          </select>
+        </div>
+      </div>
+      <div class="cw-field">
+        <label for="cw-tpl-subject" data-no-i18n>Objet</label>
+        <input id="cw-tpl-subject" class="form-input" maxlength="200" required>
+      </div>
+      <div class="cw-field">
+        <label for="cw-tpl-body" data-no-i18n>Message</label>
+        <textarea id="cw-tpl-body" class="form-input" style="min-height:170px" maxlength="8000" required></textarea>
+        <span class="muted" data-no-i18n>Variables disponibles : {{first_name}}, {{company}}, {{title}}. Aucun pixel d’ouverture.</span>
+      </div>
+      <div id="cw-tpl-feedback" class="cw-notice" hidden role="status"></div>
+      <div class="cw-topbar-left" style="justify-content:space-between">
+        <div class="cw-topbar-left">
+          <button type="submit" class="btn btn-primary btn-sm" id="cw-tpl-save" data-no-i18n>Enregistrer le modèle</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="cw-tpl-delete" hidden data-no-i18n>Supprimer</button>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="cw-tpl-use" hidden data-no-i18n>Appliquer au brouillon</button>
+      </div>
+    </form>
+  </div>
+</dialog>
 
 <!-- Outbox: the decisions desk -->
 <div id="outbox" class="section">

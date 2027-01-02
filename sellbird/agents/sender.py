@@ -260,6 +260,11 @@ class Sender:
         for item in due:
             if item["kind"] != "sequence":
                 continue
+            if item["kind"] == "sequence" and item.get("campaign_id"):
+                camp_status = await self.state.get_campaign_status(item["campaign_id"])
+                if camp_status in ("paused", "cancelled"):
+                    continue
+
             prospect = await self.state.get_prospect(item["prospect_id"])
             country = await self._recipient_country(prospect) if self.precleared is not None else ""
             names = await self._recipient_names(prospect) if self.precleared is not None else ("", "")
@@ -1072,6 +1077,15 @@ class Sender:
                 continue
             needs_check = self.precleared is not None and item["kind"] == "sequence"
 
+            if item["kind"] == "sequence" and item.get("campaign_id"):
+                camp_status = await self.state.get_campaign_status(item["campaign_id"])
+                if camp_status == "cancelled":
+                    await self.state.update_outbox_item(
+                        item["id"], status="cancelled", error="campaign_cancelled")
+                    continue
+                if camp_status == "paused":
+                    continue
+
             prospect = await self.state.get_prospect(item["prospect_id"])
             blocked = await self._blocked(item, prospect, allow_risky)
             if blocked:
@@ -1207,6 +1221,15 @@ class Sender:
             # Send the email as it is now, not as the queue read it: it may
             # have been edited and approved again since.
             item = await self.state.get_outbox_item(item["id"]) or item
+            if item["kind"] == "sequence" and item.get("campaign_id"):
+                camp_status = await self.state.get_campaign_status(item["campaign_id"])
+                if camp_status == "cancelled":
+                    await self.state.update_outbox_item(
+                        item["id"], status="cancelled", error="campaign_cancelled")
+                    continue
+                if camp_status == "paused":
+                    await self.state.update_outbox_item(item["id"], status="approved")
+                    continue
             # Whatever landed between the checks above and the claim (a reply
             # sets the status before it cancels) is caught here, with fresh
             # data. From now on nothing else can cancel this email.

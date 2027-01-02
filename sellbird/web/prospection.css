@@ -776,6 +776,81 @@
 }
 .cw-confirm-recap { display: grid; gap: 4px; font-size: var(--fs-caption); color: var(--fg); }
 
+/* Mission 21E: Campaigns toolbar, stage bar, templates, A/B, lifecycle & step stats */
+.campaigns-toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px;
+  margin-bottom: 14px;
+}
+.cw-stage-bar {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px;
+}
+@media (max-width: 760px) { .cw-stage-bar { grid-template-columns: minmax(0, 1fr); } }
+.cw-stage-pill {
+  display: grid; gap: 5px; padding: 10px 12px; align-content: start;
+  border-radius: var(--r-md); background: var(--subtle); border: 1px solid var(--line);
+  font-size: var(--fs-caption); line-height: 1.35; color: var(--fg2); min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cw-stage-pill strong { color: var(--fg); font-size: var(--fs-ui); line-height: 1.25; }
+.cw-stage-pill.is-active {
+  background: var(--accent-soft, var(--subtle));
+  border-color: var(--accent-line, var(--accent));
+}
+.cw-stage-pill.is-done { border-color: var(--good); }
+.cw-stage-pill.is-cancelled { border-color: var(--bad); background: var(--bad-bg); }
+.cw-tpl-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  padding: 8px 10px; border-radius: var(--r-md);
+  background: var(--subtle); border: 1px solid var(--line);
+}
+.cw-tpl-bar select { flex: 1 1 200px; min-width: 0; max-width: 100%; }
+.cw-ab-box {
+  display: grid; gap: 8px; padding: 10px 12px;
+  border-radius: var(--r-md); background: var(--subtle); border: 1px dashed var(--line2);
+  font-size: var(--fs-caption);
+}
+.cw-lifecycle-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px;
+}
+.cw-cancel-confirm {
+  display: grid; gap: 8px; padding: 12px;
+  border-radius: var(--r-md); background: var(--bad-bg); border: 1px solid var(--bad);
+  font-size: var(--fs-caption); color: var(--fg);
+}
+.cw-step-stats-wrap { overflow-x: auto; max-width: 100%; }
+.cw-step-stats-table {
+  width: 100%; border-collapse: collapse; font-size: var(--fs-caption);
+  font-variant-numeric: tabular-nums;
+}
+.cw-step-stats-table th, .cw-step-stats-table td {
+  padding: 6px 8px; border-bottom: 1px solid var(--line);
+  text-align: left; vertical-align: top;
+}
+.cw-step-stats-table th { color: var(--fg2); font-weight: 600; white-space: nowrap; }
+.cw-step-stats-mini {
+  display: flex; flex-wrap: wrap; gap: 6px 10px; margin-top: 8px;
+  font-size: var(--fs-caption); color: var(--fg2);
+}
+.cw-tpl-layout {
+  display: grid; grid-template-columns: minmax(220px, 0.85fr) minmax(0, 1.35fr);
+  gap: 16px; padding: 16px 20px; overflow: auto;
+}
+@media (max-width: 760px) { .cw-tpl-layout { grid-template-columns: minmax(0, 1fr); } }
+.cw-tpl-sidebar { display: grid; gap: 10px; align-content: start; min-width: 0; }
+.cw-tpl-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.cw-tpl-list { display: grid; gap: 6px; max-height: 320px; overflow: auto; }
+.cw-tpl-item {
+  display: grid; gap: 2px; text-align: left; padding: 8px 10px;
+  border-radius: var(--r-sm); background: var(--subtle); border: 1px solid var(--line);
+  color: var(--fg); cursor: pointer; font-size: var(--fs-caption);
+}
+.cw-tpl-item:hover, .cw-tpl-item.is-selected {
+  border-color: var(--accent-line, var(--accent));
+  background: var(--accent-soft, var(--subtle));
+}
+.cw-tpl-item strong { font-size: var(--fs-ui); color: var(--fg); }
+.cw-tpl-editor { display: grid; gap: 10px; align-content: start; min-width: 0; }
+
 /* 6-Step Import Wizard Modal */
 dialog.sc-modal {
   width: min(920px, calc(100vw - 28px));

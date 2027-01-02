@@ -686,10 +686,37 @@ async def campaign_report(campaign_id: str):
                        tuple(people))
     reached = await n("SELECT COUNT(DISTINCT prospect_id) AS n FROM outbox WHERE campaign_id = ? AND status = 'sent'",
                       (campaign_id,))
-    return {"id": c["id"], "name": c["name"], "status": c["status"], "created_at": c["created_at"],
-            "people": len(people), "reached": reached, "sent": sent, "waiting": waiting, "scheduled": scheduled,
-            "replied": replied, "meetings": meetings,
-            "reply_rate": round(100 * replied / reached) if reached else 0}
+    from sellbird import storage
+    from sellbird.campaign_workbench import compute_campaign_step_stats_on_db, load_campaign_meta
+    step_stats = {"steps": [], "no_open_tracking": True}
+    paused_at = None
+    cancelled_at = None
+    try:
+        seq_rows = await query_db("SELECT sequence_json FROM campaigns WHERE id = ?", (campaign_id,))
+        sequence = json.loads((seq_rows[0].get("sequence_json") if seq_rows else "[]") or "[]")
+        if not isinstance(sequence, list):
+            sequence = []
+        meta = await load_campaign_meta(state, campaign_id)
+        if isinstance(meta, dict):
+            paused_at = meta.get("paused_at")
+            cancelled_at = meta.get("cancelled_at")
+        async with storage.connect(state.db_path) as db:
+            step_stats = await compute_campaign_step_stats_on_db(db, campaign_id, sequence, meta)
+    except Exception:
+        pass
+    out = {
+        "id": c["id"], "name": c["name"], "status": c["status"], "created_at": c["created_at"],
+        "people": len(people), "reached": reached, "sent": sent, "waiting": waiting, "scheduled": scheduled,
+        "replied": replied, "meetings": meetings,
+        "reply_rate": round(100 * replied / reached) if reached else 0,
+        "step_stats": step_stats,
+        "paused_at": paused_at,
+        "cancelled_at": cancelled_at,
+        "no_open_tracking": True,
+    }
+    if "ab_test" in step_stats:
+        out["ab_test"] = step_stats["ab_test"]
+    return out
 
 
 @app.post("/api/finding-choice")
@@ -3904,6 +3931,126 @@ async def confirm_campaign_endpoint(campaign_id: str, request: Request):
         return _cw_error_response(exc)
 
 
+@app.get("/api/campaign-templates")
+async def get_campaign_templates(request: Request, objective: str = "", lang: str = "fr"):
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    from sellbird.campaign_workbench import list_campaign_templates
+    safe_lang = "en" if str(lang or "fr").lower() == "en" else "fr"
+    items = await list_campaign_templates(_state(), objective=objective, lang=safe_lang)
+    return JSONResponse({"templates": items}, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/campaign-templates")
+async def save_campaign_template_endpoint(request: Request):
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    from sellbird.campaign_workbench import CampaignWorkbenchError, save_campaign_template
+    try:
+        body = await request.json()
+    except ValueError:
+        return _refuse("Requête JSON invalide.", 400)
+    if not isinstance(body, dict):
+        return _refuse("Requête JSON invalide.", 400)
+    safe_lang = "en" if str(body.get("lang") or "fr").lower() == "en" else "fr"
+    try:
+        saved = await save_campaign_template(_state(), body, lang=safe_lang)
+        return JSONResponse({"success": True, "template": saved}, headers={"Cache-Control": "no-store"})
+    except CampaignWorkbenchError as exc:
+        return _cw_error_response(exc)
+
+
+@app.delete("/api/campaign-templates/{template_id}")
+async def delete_campaign_template_endpoint(template_id: str, request: Request, lang: str = "fr"):
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    from sellbird.campaign_workbench import CampaignWorkbenchError, delete_campaign_template
+    safe_lang = "en" if str(lang or "fr").lower() == "en" else "fr"
+    try:
+        res = await delete_campaign_template(_state(), template_id, lang=safe_lang)
+        return JSONResponse(res, headers={"Cache-Control": "no-store"})
+    except CampaignWorkbenchError as exc:
+        return _cw_error_response(exc)
+
+
+@app.post("/api/campaigns/{campaign_id}/pause")
+async def pause_campaign_endpoint(campaign_id: str, request: Request):
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    from sellbird.campaign_workbench import CampaignWorkbenchError, pause_workbench_campaign
+    try:
+        body = await request.json()
+    except ValueError:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    config, env = _workbench_config_and_env()
+    try:
+        res = await pause_workbench_campaign(
+            _state(),
+            config,
+            env,
+            campaign_id,
+            reason=str(body.get("reason") or ""),
+            owner_context=_current_catalog_owner_context(request),
+        )
+        return JSONResponse({"success": True, **res}, headers={"Cache-Control": "no-store"})
+    except CampaignWorkbenchError as exc:
+        return _cw_error_response(exc)
+
+
+@app.post("/api/campaigns/{campaign_id}/resume")
+async def resume_campaign_endpoint(campaign_id: str, request: Request):
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    from sellbird.campaign_workbench import CampaignWorkbenchError, resume_workbench_campaign
+    config, env = _workbench_config_and_env()
+    try:
+        res = await resume_workbench_campaign(
+            _state(),
+            config,
+            env,
+            campaign_id,
+            owner_context=_current_catalog_owner_context(request),
+        )
+        return JSONResponse({"success": True, **res}, headers={"Cache-Control": "no-store"})
+    except CampaignWorkbenchError as exc:
+        return _cw_error_response(exc)
+
+
+@app.post("/api/campaigns/{campaign_id}/cancel")
+async def cancel_campaign_endpoint(campaign_id: str, request: Request):
+    refused = _yours_alone(request)
+    if refused:
+        return refused
+    from sellbird.campaign_workbench import CampaignWorkbenchError, cancel_workbench_campaign
+    try:
+        body = await request.json()
+    except ValueError:
+        return _refuse("Requête JSON invalide.", 400)
+    if not isinstance(body, dict):
+        return _refuse("Requête JSON invalide.", 400)
+    config, env = _workbench_config_and_env()
+    try:
+        res = await cancel_workbench_campaign(
+            _state(),
+            config,
+            env,
+            campaign_id,
+            confirm=body.get("confirm") is True,
+            reason=str(body.get("reason") or ""),
+            owner_context=_current_catalog_owner_context(request),
+        )
+        return JSONResponse(res, headers={"Cache-Control": "no-store"})
+    except CampaignWorkbenchError as exc:
+        return _cw_error_response(exc)
+
+
 @app.get("/api/campaigns")
 async def get_campaigns(request: Request):
     rows = await query_db("SELECT * FROM campaigns ORDER BY created_at DESC LIMIT 100")
@@ -3913,9 +4060,11 @@ async def get_campaigns(request: Request):
     committed = await _sellbird_committed_ids()
     hand_sent = await _hand_sent_ids()
     owner_context = _current_catalog_owner_context(request)
+    from sellbird import storage
     from sellbird.campaign_workbench import (
         catalog_owner_matches,
         compute_campaign_outbox_state,
+        compute_campaign_step_stats_on_db,
         is_workbench_campaign_id,
         load_campaign_meta,
     )
@@ -3939,12 +4088,24 @@ async def get_campaigns(request: Request):
             row["display_state"] = ob["display_state"]
             row["outbox_counts"] = ob["outbox_counts"]
             row["is_workbench_draft"] = bool(meta and row.get("status") == "draft")
+            row["objective"] = str(meta.get("objective") or "commercial") if isinstance(meta, dict) else "commercial"
+            row["ab_test_enabled"] = bool(meta.get("ab_test_enabled")) if isinstance(meta, dict) else False
+            row["paused_at"] = meta.get("paused_at") if isinstance(meta, dict) else None
+            row["cancelled_at"] = meta.get("cancelled_at") if isinstance(meta, dict) else None
             if meta and row.get("status") == "draft":
                 row["workbench_recipient_count"] = len(meta.get("draft_recipients") or [])
+            try:
+                async with storage.connect(state_mgr.db_path) as db:
+                    row["step_stats"] = await compute_campaign_step_stats_on_db(
+                        db, str(row["id"]), row["sequence"], meta if isinstance(meta, dict) else None
+                    )
+            except Exception:
+                row["step_stats"] = {"steps": [], "no_open_tracking": True}
         except Exception:
             row["display_state"] = str(row.get("status") or "draft")
             row["outbox_counts"] = {}
             row["is_workbench_draft"] = is_workbench_campaign_id(str(row["id"])) and row.get("status") == "draft"
+            row["step_stats"] = {"steps": [], "no_open_tracking": True}
         # Who each draft goes to, so the UI can open it in the user's own mail client.
         ids = row["prospect_ids"]
         row["recipients"] = await query_db(
