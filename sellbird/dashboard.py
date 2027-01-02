@@ -4508,12 +4508,27 @@ async def private_directory(action: str, request: Request):
 
     def _validate_search_params(p):
         if any(not isinstance(p.get(k, ""), str) or len(p.get(k, "")) > 256
-               for k in ("country", "state", "keywords", "role", "city", "industry", "company", "list_id")):
+               for k in ("country", "state", "keywords", "role", "city", "industry", "company", "list_id",
+                         "seniority", "department", "size_band", "technology", "saved_search_id")):
             raise ValueError("Filtre trop long.")
         if p.get("entity", "") not in ("", "people", "companies"):
             raise ValueError("Type de recherche incorrect.")
         if p.get("tag_mode", "all") not in ("", "all", "any"):
             raise ValueError("Mode de combinaison des étiquettes incorrect.")
+        if p.get("seniority", "") not in ("", *directory.SENIORITY_VALUES):
+            raise ValueError("Niveau hiérarchique incorrect.")
+        if p.get("department", "") not in ("", *directory.DEPARTMENT_VALUES):
+            raise ValueError("Département incorrect.")
+        if p.get("size_band", "") not in ("", *directory.SIZE_BAND_VALUES):
+            raise ValueError("Tranche d’effectif incorrecte.")
+        fresh = p.get("freshness_days")
+        if fresh not in (None, "", 0, "0"):
+            try:
+                f_int = int(fresh)
+            except (TypeError, ValueError):
+                raise ValueError("Filtre de fraîcheur incorrect.") from None
+            if f_int not in directory.FRESHNESS_DAYS_VALUES:
+                raise ValueError("Filtre de fraîcheur incorrect.")
         raw_tags = p.get("tag_ids")
         if raw_tags is not None:
             if not isinstance(raw_tags, list) or len(raw_tags) > 50 or any(
@@ -4652,7 +4667,48 @@ async def private_directory(action: str, request: Request):
             return _export_disabled_response()
         if action == "search":
             _validate_search_params(body)
-            return directory.search(path, body)
+            res = directory.search(path, body)
+            ss_id = str(body.get("saved_search_id") or "").strip()
+            if ss_id:
+                try:
+                    # Record diff against ALL matching rows (not only current page) for exact counts.
+                    with directory.connect(path) as db:
+                        w_sql, w_args = directory.filters(body)
+                        all_rows = db.execute(
+                            f"SELECT id, payload, updated FROM cards WHERE {w_sql} ORDER BY company, id",
+                            w_args,
+                        ).fetchall()
+                    snap_items = [{**directory.unpack(r), "id": r["id"], "updated": r["updated"]} for r in all_rows]
+                    res["saved_search_diff"] = directory.record_saved_search_run(
+                        path, ss_id, items=snap_items, total=res["total"]
+                    )
+                except directory.DirectoryNotFoundError:
+                    pass
+            return res
+        if action == "saved_searches":
+            sc = body.get("scope")
+            return directory.list_saved_searches(path, sc if sc in directory.SAVED_SEARCH_SCOPES else None)
+        if action == "saved_search_create":
+            criteria = body.get("criteria")
+            if body.get("scope") == "local" and isinstance(criteria, dict):
+                _validate_search_params(criteria)
+            return directory.create_saved_search(
+                path, scope=body.get("scope"), name=body.get("name"), criteria=criteria
+            )
+        if action == "saved_search_rename":
+            return directory.rename_saved_search(
+                path, body.get("id"), body.get("name"), revision=body.get("revision")
+            )
+        if action == "saved_search_delete":
+            return directory.delete_saved_search(
+                path, body.get("id"), revision=body.get("revision")
+            )
+        if action == "saved_search_record_run":
+            items = body.get("items") if isinstance(body.get("items"), list) else []
+            total = body.get("total")
+            return directory.record_saved_search_run(
+                path, body.get("id"), items=items, total=total if type(total) is int else None
+            )
         if action == "lists":
             q = body.get("query", "")
             return directory.list_personal_lists(path, q if isinstance(q, str) else "")

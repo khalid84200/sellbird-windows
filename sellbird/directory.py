@@ -109,9 +109,11 @@ COUNTRIES = {
 }
 DRAFT_KINDS = ("commercial", "application")
 ROLES = (
-    ("maintenance manager", "responsable maintenance", "responsable de maintenance", "chef de maintenance"),
-    ("production manager", "responsable production", "responsable de production"),
-    ("chief executive officer", "ceo", "pdg", "directeur general", "directrice generale"),
+    ("maintenance manager", "responsable maintenance", "responsable de maintenance", "chef de maintenance",
+     "مسؤول الصيانة", "مدير الصيانة", "الصيانة"),
+    ("production manager", "responsable production", "responsable de production",
+     "مسؤول الإنتاج", "مدير الإنتاج", "الإنتاج"),
+    ("chief executive officer", "ceo", "pdg", "directeur general", "directrice generale", "المدير العام"),
     ("chief financial officer", "cfo", "directeur financier", "directrice financiere", "daf"),
     ("production director", "directeur de production", "directeur production", "directrice de production"),
     ("technical director", "directeur technique", "directrice technique", "responsable technique"),
@@ -120,7 +122,8 @@ ROLES = (
     ("hr manager", "human resources manager", "hr director", "head of hr",
      "responsable rh", "responsable des ressources humaines", "responsable ressources humaines",
      "directeur rh", "directeur des ressources humaines",
-     "directrice rh", "directrice des ressources humaines", "drh"),
+     "directrice rh", "directrice des ressources humaines", "drh",
+     "rh", "hr", "مسؤول الموارد البشرية", "مدير الموارد البشرية", "الموارد البشرية"),
 )
 
 
@@ -135,7 +138,10 @@ def country(s):
 
 MA_CITIES = {"kenitra": "Kénitra", "fes": "Fès", "meknes": "Meknès", "sale": "Salé",
              "tetouan": "Tétouan", "marrakesh": "Marrakech", "tangier": "Tanger",
-             "casablanca": "Casablanca", "rabat": "Rabat", "oujda": "Oujda"}
+             "casablanca": "Casablanca", "rabat": "Rabat", "oujda": "Oujda",
+             "طنجة": "Tanger", "الدار البيضاء": "Casablanca", "الرباط": "Rabat",
+             "فاس": "Fès", "مراكش": "Marrakech", "القنيطرة": "Kénitra",
+             "مكناس": "Meknès", "تطوان": "Tétouan", "وجدة": "Oujda"}
 SECTORS = {
     "automotive": "automobile", "building materials": "materiaux de construction",
     "food production": "agroalimentaire", "government administration": "administration publique",
@@ -541,7 +547,24 @@ def connect(path, write=False):
               added_at TEXT NOT NULL,
               PRIMARY KEY (tag_id, card_id));
             CREATE INDEX IF NOT EXISTS idx_pct_card ON personal_card_tags(card_id, tag_id);
+            CREATE TABLE IF NOT EXISTS saved_searches (
+              id TEXT PRIMARY KEY,
+              scope TEXT NOT NULL CHECK(scope IN ('local', 'catalog')),
+              name TEXT NOT NULL,
+              name_norm TEXT NOT NULL,
+              criteria_json TEXT NOT NULL,
+              revision INTEGER NOT NULL DEFAULT 1,
+              last_run_at TEXT NOT NULL DEFAULT '',
+              last_total INTEGER NOT NULL DEFAULT 0,
+              last_snapshot_json TEXT NOT NULL DEFAULT '{}',
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              UNIQUE(scope, name_norm));
+            CREATE INDEX IF NOT EXISTS idx_saved_searches_scope ON saved_searches(scope, updated_at DESC);
         """)
+        db.create_function("sb_seniority", 1, _classify_seniority, deterministic=True)
+        db.create_function("sb_department", 1, _classify_department, deterministic=True)
+        db.create_function("sb_size_band", 1, _size_bucket, deterministic=True)
         db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         yield db
 
@@ -970,6 +993,32 @@ def filters(params):
         parts.append("lower(json_extract(payload,'$.email_quality'))='verified' AND email IS NOT NULL")
     elif params.get("quality") == "inferred":
         parts.append("json_extract(payload,'$.derived_sector')=1")
+    seniority = str(params.get("seniority") or "").strip().lower()
+    if seniority in SENIORITY_VALUES:
+        parts.append("sb_seniority(role)=?")
+        args.append(seniority)
+    department = str(params.get("department") or "").strip().lower()
+    if department in DEPARTMENT_VALUES:
+        parts.append("sb_department(role)=?")
+        args.append(department)
+    size_band = str(params.get("size_band") or "").strip()
+    if size_band in SIZE_BAND_VALUES:
+        parts.append("sb_size_band(coalesce(json_extract(payload,'$.size'),''))=?")
+        args.append(size_band)
+    freshness = params.get("freshness_days")
+    if freshness not in (None, "", 0, "0"):
+        try:
+            days = int(freshness)
+        except (TypeError, ValueError):
+            days = 0
+        if days in FRESHNESS_DAYS_VALUES:
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+            parts.append("coalesce(nullif(json_extract(payload,'$.observed'),''), updated) >= ?")
+            args.append(cutoff)
+    tech = fold(str(params.get("technology") or ""))
+    if tech:
+        parts.append("instr(lower(coalesce(json_extract(payload,'$.technologies'),'')), ?) > 0")
+        args.append(tech)
     return (" AND ".join(parts) or "1"), args
 
 
@@ -1044,6 +1093,17 @@ def search(path, params, export=False):
         favorites_count = db.execute("SELECT count(*) FROM private_work WHERE saved=1").fetchone()[0]
         personal_lists = _fetch_personal_lists(db)
         personal_tags = _fetch_personal_tags(db)
+        cov_row = db.execute("""
+            SELECT count(*) AS total_cards,
+                   count(CASE WHEN role<>'' THEN 1 END) AS with_role,
+                   count(CASE WHEN coalesce(trim(json_extract(payload,'$.size')),'')<>'' THEN 1 END) AS with_size,
+                   count(CASE WHEN email IS NOT NULL THEN 1 END) AS with_email,
+                   count(CASE WHEN lower(json_extract(payload,'$.email_quality'))='verified' AND email IS NOT NULL THEN 1 END) AS with_verified_email,
+                   count(CASE WHEN coalesce(nullif(json_extract(payload,'$.observed'),''), updated)<>'' THEN 1 END) AS with_observed_or_updated,
+                   count(CASE WHEN coalesce(trim(json_extract(payload,'$.technologies')),'') NOT IN ('', '[]') THEN 1 END) AS with_technologies
+            FROM cards
+        """).fetchone()
+        field_coverage = {k: int(cov_row[k] or 0) for k in cov_row.keys()} if cov_row else {}
         countries = dict(db.execute("SELECT country,count(*) FROM cards GROUP BY country ORDER BY country"))
         last = db.execute("SELECT source,imported,report FROM imports ORDER BY imported DESC LIMIT 1").fetchone()
         audit = {r["key"]: json.loads(r["value"]) for r in db.execute("SELECT * FROM maintenance")}
@@ -1067,6 +1127,7 @@ def search(path, params, export=False):
                 "favorites_count": favorites_count,
                 "personal_lists": personal_lists,
                 "personal_tags": personal_tags,
+                "field_coverage": field_coverage,
                 "inbox": str(path.parent / INBOX), "last": dict(last) if last else None, "audit": audit}
 
 
@@ -1635,3 +1696,286 @@ def load_cards_for_campaign(path, *, scope="ids", card_ids=None, filter_params=N
         }
         for record in rows
     ]
+
+
+# ── Mission 21C: Advanced Measured-Coverage Filters & Private Saved Searches ──────────────
+
+SENIORITY_VALUES = ("executive", "manager", "specialist")
+DEPARTMENT_VALUES = ("hr", "maintenance", "production", "purchasing", "sales", "finance", "executive")
+SIZE_BAND_VALUES = ("1-10", "11-50", "51-200", "201-1000", "1000+")
+FRESHNESS_DAYS_VALUES = (30, 90, 180, 365)
+SAVED_SEARCH_SCOPES = ("local", "catalog")
+SAVED_SEARCH_TABLES = ("saved_searches",)
+
+
+def _classify_seniority(role_folded):
+    r = fold(role_folded or "")
+    if not r:
+        return ""
+    exec_terms = tuple(fold(t) for t in (
+        "directeur general", "directrice generale", "ceo", "pdg", "president",
+        "cfo", "cto", "coo", "chro", "drh", "daf", "vp ", "vice president",
+        "director", "directeur", "directrice", "head of", "مدير", "المدير العام",
+    ))
+    mgr_terms = tuple(fold(t) for t in (
+        "responsable", "manager", "chef ", "lead ", "supervisor", "superviseur",
+        "team lead", "مسؤول",
+    ))
+    if any(t in r for t in exec_terms):
+        return "executive"
+    if any(t in r for t in mgr_terms):
+        return "manager"
+    return "specialist"
+
+
+def _classify_department(role_folded):
+    r = fold(role_folded or "")
+    if not r:
+        return ""
+    if any(fold(t) in r for t in ("rh", "drh", "ressources humaines", "human resources", "hr ", " hr", "talent", "recrut", "الموارد البشرية")) or r == "hr":
+        return "hr"
+    if any(fold(t) in r for t in ("maintenance", "technique", "technical", "methodes", "hse", "qhse", "travaux", "الصيانة", "تقني")):
+        return "maintenance"
+    if any(fold(t) in r for t in ("production", "usine", "plant", "industriel", "exploitation", "qualite", "quality", "الإنتاج", "مصنع")):
+        return "production"
+    if any(fold(t) in r for t in ("achat", "purchas", "procure", "supply", "logist", "المشتريات")):
+        return "purchasing"
+    if any(fold(t) in r for t in ("commercial", "sales", "vente", "business dev", "account ", "تجاري")):
+        return "sales"
+    if any(fold(t) in r for t in ("financ", "cfo", "daf", "comptab", "controlleur", "المالية")):
+        return "finance"
+    if any(fold(t) in r for t in ("directeur general", "directrice generale", "ceo", "pdg", "president", "المدير العام")):
+        return "executive"
+    return ""
+
+
+def _size_bucket(size_str):
+    raw = str(size_str or "").strip()
+    if not raw:
+        return ""
+    nums = [int(n) for n in re.findall(r"\d+", raw.replace(" ", "").replace("\u202f", ""))]
+    if not nums:
+        return ""
+    val = nums[0] if len(nums) == 1 else (nums[0] + nums[1]) / 2.0
+    if val <= 10:
+        return "1-10"
+    if val <= 50:
+        return "11-50"
+    if val <= 200:
+        return "51-200"
+    if val <= 1000:
+        return "201-1000"
+    return "1000+"
+
+
+def migrate_saved_searches(path):
+    """Idempotent migration for private saved searches (Mission 21C)."""
+    with connect(path, True) as db:
+        count = db.execute("SELECT count(*) FROM saved_searches").fetchone()[0]
+        cards = db.execute("SELECT count(*) FROM cards").fetchone()[0]
+        lists = db.execute("SELECT count(*) FROM personal_lists").fetchone()[0]
+        tags = db.execute("SELECT count(*) FROM personal_tags").fetchone()[0]
+    return {"saved_searches": int(count), "cards": int(cards), "personal_lists": int(lists), "personal_tags": int(tags)}
+
+
+def rollback_saved_searches(path):
+    """Reversibly drop only saved_searches. Preserves all 0.5.38 and 21B tables untouched."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path, timeout=10)) as db, db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("BEGIN IMMEDIATE")
+        for tbl in SAVED_SEARCH_TABLES:
+            db.execute(f"DROP TABLE IF EXISTS {tbl}")
+    return {"dropped": list(SAVED_SEARCH_TABLES)}
+
+
+def _saved_search_row_to_dict(row):
+    try:
+        criteria = json.loads(row["criteria_json"] or "{}")
+    except (TypeError, ValueError):
+        criteria = {}
+    try:
+        snap = json.loads(row["last_snapshot_json"] or "{}")
+    except (TypeError, ValueError):
+        snap = {}
+    return {
+        "id": row["id"],
+        "scope": row["scope"],
+        "name": row["name"],
+        "criteria": criteria if isinstance(criteria, dict) else {},
+        "revision": int(row["revision"]),
+        "last_run_at": row["last_run_at"] or "",
+        "last_total": int(row["last_total"] or 0),
+        "snapshot_size": len(snap) if isinstance(snap, dict) else 0,
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def list_saved_searches(path, scope=None):
+    """Read-only listing of saved searches. Never triggers any search or network call."""
+    with connect(path) as db:
+        if scope in SAVED_SEARCH_SCOPES:
+            rows = db.execute(
+                "SELECT * FROM saved_searches WHERE scope=? ORDER BY updated_at DESC, name_norm",
+                (scope,),
+            ).fetchall()
+        else:
+            rows = db.execute(
+                "SELECT * FROM saved_searches ORDER BY scope, updated_at DESC, name_norm"
+            ).fetchall()
+    return {"searches": [_saved_search_row_to_dict(r) for r in rows]}
+
+
+def create_saved_search(path, *, scope, name, criteria):
+    if scope not in SAVED_SEARCH_SCOPES:
+        raise ValueError("Périmètre de recherche invalide.")
+    cleaned, norm = _clean_label(name, kind="tag")
+    if not isinstance(criteria, dict):
+        raise ValueError("Critères de recherche invalides.")
+    now = timestamp()
+    sid = f"ssrch-{secrets.token_hex(6)}"
+    criteria_json = json.dumps(criteria, ensure_ascii=False, sort_keys=True)
+    with connect(path, True) as db:
+        dup = db.execute(
+            "SELECT id FROM saved_searches WHERE scope=? AND name_norm=?", (scope, norm)
+        ).fetchone()
+        if dup:
+            raise DirectoryConflictError("Une recherche enregistrée portant ce nom existe déjà.")
+        db.execute(
+            "INSERT INTO saved_searches(id, scope, name, name_norm, criteria_json, revision, "
+            "last_run_at, last_total, last_snapshot_json, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, 1, '', 0, '{}', ?, ?)",
+            (sid, scope, cleaned, norm, criteria_json, now, now),
+        )
+        row = db.execute("SELECT * FROM saved_searches WHERE id=?", (sid,)).fetchone()
+    return {"search": _saved_search_row_to_dict(row)}
+
+
+def rename_saved_search(path, search_id, name, revision=None):
+    if not isinstance(search_id, str) or not search_id.strip():
+        raise ValueError("Identifiant de recherche invalide.")
+    search_id = search_id.strip()
+    cleaned, norm = _clean_label(name, kind="tag")
+    now = timestamp()
+    with connect(path, True) as db:
+        cur = db.execute("SELECT * FROM saved_searches WHERE id=?", (search_id,)).fetchone()
+        if not cur:
+            raise DirectoryNotFoundError("Recherche enregistrée introuvable.")
+        if revision is not None and (type(revision) is not int or int(cur["revision"]) != revision):
+            raise DirectoryConflictError("Cette recherche a été modifiée ailleurs. Rechargez la liste.")
+        dup = db.execute(
+            "SELECT id FROM saved_searches WHERE scope=? AND name_norm=? AND id<>?",
+            (cur["scope"], norm, search_id),
+        ).fetchone()
+        if dup:
+            raise DirectoryConflictError("Une autre recherche enregistrée porte déjà ce nom.")
+        new_rev = int(cur["revision"]) + 1
+        db.execute(
+            "UPDATE saved_searches SET name=?, name_norm=?, revision=?, updated_at=? WHERE id=?",
+            (cleaned, norm, new_rev, now, search_id),
+        )
+        row = db.execute("SELECT * FROM saved_searches WHERE id=?", (search_id,)).fetchone()
+    return {"search": _saved_search_row_to_dict(row)}
+
+
+def delete_saved_search(path, search_id, revision=None):
+    if not isinstance(search_id, str) or not search_id.strip():
+        raise ValueError("Identifiant de recherche invalide.")
+    search_id = search_id.strip()
+    with connect(path, True) as db:
+        cur = db.execute("SELECT * FROM saved_searches WHERE id=?", (search_id,)).fetchone()
+        if not cur:
+            raise DirectoryNotFoundError("Recherche enregistrée introuvable.")
+        if revision is not None and (type(revision) is not int or int(cur["revision"]) != revision):
+            raise DirectoryConflictError("Cette recherche a été modifiée ailleurs. Rechargez la liste.")
+        db.execute("DELETE FROM saved_searches WHERE id=?", (search_id,))
+    return {"deleted_id": search_id}
+
+
+def _snapshot_for_items(scope, items):
+    snap = {}
+    if not isinstance(items, list):
+        return snap
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        if scope == "local":
+            key = str(it.get("id") or "").strip()
+            if not key:
+                continue
+            material = {
+                "name": it.get("name") or "",
+                "title": it.get("title") or "",
+                "company": it.get("company") or "",
+                "city": it.get("city") or "",
+                "country": it.get("country") or "",
+                "industry": it.get("industry") or "",
+                "email": it.get("email") or "",
+                "email_quality": it.get("email_quality") or "",
+                "updated": it.get("updated") or "",
+            }
+        else:
+            key = str(it.get("person_id") or it.get("company_id") or it.get("selection_ref") or "").strip()
+            if not key:
+                continue
+            material = {
+                "full_name": it.get("full_name") or it.get("company_name") or "",
+                "title": it.get("title") or "",
+                "company_name": it.get("company_name") or "",
+                "work_city": it.get("work_city") or it.get("establishment_city") or "",
+                "work_country": it.get("work_country") or it.get("establishment_country") or "",
+                "shared_emails": it.get("shared_emails") or it.get("generic_emails") or [],
+                "updated_at": it.get("updated_at") or it.get("verified_at") or "",
+            }
+        digest = hashlib.sha256(json.dumps(material, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+        snap[key] = digest
+    return snap
+
+
+def record_saved_search_run(path, search_id, *, items, total=None):
+    """Compare an explicit successful search run against its previous snapshot and persist it."""
+    if not isinstance(search_id, str) or not search_id.strip():
+        raise ValueError("Identifiant de recherche invalide.")
+    search_id = search_id.strip()
+    now = timestamp()
+    with connect(path, True) as db:
+        cur = db.execute("SELECT * FROM saved_searches WHERE id=?", (search_id,)).fetchone()
+        if not cur:
+            raise DirectoryNotFoundError("Recherche enregistrée introuvable.")
+        scope = cur["scope"]
+        prev_run_at = cur["last_run_at"] or ""
+        try:
+            prev_snap = json.loads(cur["last_snapshot_json"] or "{}")
+            if not isinstance(prev_snap, dict):
+                prev_snap = {}
+        except (TypeError, ValueError):
+            prev_snap = {}
+        current_snap = _snapshot_for_items(scope, items)
+        is_first = not prev_run_at
+        if is_first:
+            new_ids = []
+            updated_ids = []
+            unchanged_count = len(current_snap)
+        else:
+            new_ids = [k for k in current_snap if k not in prev_snap]
+            updated_ids = [k for k, v in current_snap.items() if k in prev_snap and prev_snap[k] != v]
+            unchanged_count = len(current_snap) - len(new_ids) - len(updated_ids)
+        eff_total = int(total) if isinstance(total, int) and total >= 0 else len(current_snap)
+        db.execute(
+            "UPDATE saved_searches SET last_run_at=?, last_total=?, last_snapshot_json=?, "
+            "revision=revision+1, updated_at=? WHERE id=?",
+            (now, eff_total, json.dumps(current_snap, sort_keys=True), now, search_id),
+        )
+        row = db.execute("SELECT * FROM saved_searches WHERE id=?", (search_id,)).fetchone()
+    return {
+        "search": _saved_search_row_to_dict(row),
+        "is_first_run": is_first,
+        "previous_run_at": prev_run_at,
+        "new_ids": new_ids,
+        "updated_ids": updated_ids,
+        "new_count": len(new_ids),
+        "updated_count": len(updated_ids),
+        "unchanged_count": unchanged_count,
+    }

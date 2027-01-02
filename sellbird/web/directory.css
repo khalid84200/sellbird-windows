@@ -852,3 +852,22 @@ dialog.dir-lists-modal[open] {
   border-color: var(--bad);
   background: var(--bad-bg);
 }
+
+/* Mission 21C: Advanced filter actions, coverage & saved search diff badges */
+.dir-more-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 4px;
+}
+.dir-status.dir-diff-new {
+  background: var(--good-bg);
+  color: var(--good);
+  font-weight: 650;
+}
+.dir-status.dir-diff-updated {
+  background: var(--soft);
+  color: var(--accent);
+  font-weight: 650;
+}

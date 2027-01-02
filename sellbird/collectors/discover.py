@@ -1165,13 +1165,45 @@ class OpenStreetMap(DiscoveryProvider):
         body = (f"[out:json][timeout:{self.SERVER_TIMEOUT}];({clauses});"
                 f"out center {query.limit};")
 
-        # Overpass is a free volunteer service and throttles, 502s and times
-        # out readily under load. Walk the mirrors, then RAISE: returning []
-        # would make a throttled run look exactly like a market with no
-        # businesses in it.
-        headers = {"User-Agent": "Sellbird/0.1 (open-source sales agent; "
-                                 "github.com/ethanplusai/sellbird)"}
-        r = None
+        # Overpass is a free volunteer service and throttles, 502s, times out,
+        # and even returns HTTP 200 with HTML error pages or JSON "error"/"remark"
+        # refusals under load. Walk the mirrors on any transient failure or
+        # refusal, then RAISE: returning [] would falsely look like an empty market.
+        refusal_markers = (
+            "error", "timed out", "timeout", "too many", "rate", "limit",
+            "memory", "killed", "refused", "busy", "unavailable", "overload",
+            "slot", "quota",
+        )
+
+        def _overpass_refusal_reason(resp):
+            """Return a short refusal/error message, or (data, None) when valid."""
+            if resp.status_code in self.RETRY_STATUSES:
+                return None, f"HTTP {resp.status_code}"
+            if resp.status_code >= 400:
+                return None, f"HTTP {resp.status_code}"
+            try:
+                payload = resp.json()
+            except ValueError:
+                return None, "non-JSON response (often a mirror error or refusal page)"
+            if not isinstance(payload, dict):
+                return None, "unexpected JSON payload (expected object)"
+            err = payload.get("error")
+            if err:
+                return None, str(err)[:200]
+            elements = payload.get("elements")
+            if not isinstance(elements, list):
+                return None, "missing or invalid 'elements' list in Overpass response"
+            remark = str(payload.get("remark") or "").strip()
+            if remark:
+                rem_low = remark.lower()
+                if any(marker in rem_low for marker in refusal_markers) or not elements:
+                    return None, remark[:200]
+            return payload, None
+
+        headers = {"User-Agent": "LodegeProspection/0.1 (based on Sellbird open-source sales agent; "
+                                 "github.com/khalid84200/lodege-prospection)"}
+        data = None
+        last_reason = ""
         for i, endpoint in enumerate(self.ENDPOINTS):
             if i:
                 await asyncio.sleep(self.BACKOFF)
@@ -1180,37 +1212,24 @@ class OpenStreetMap(DiscoveryProvider):
                                       headers=headers,
                                       timeout=self.HTTP_TIMEOUT)
             except httpx.HTTPError as e:
+                last_reason = str(e)[:200]
                 logger.warning("osm: %s unreachable (%s)", endpoint, e)
                 continue
-            if r.status_code not in self.RETRY_STATUSES:
+            if 400 <= r.status_code < 500 and r.status_code not in self.RETRY_STATUSES:
+                r.raise_for_status()
+            parsed, reason = _overpass_refusal_reason(r)
+            if reason is None:
+                data = parsed
                 break
-            logger.warning("osm: %s is throttling or down (%s) — trying the "
-                           "next mirror", endpoint, r.status_code)
-        else:
+            last_reason = reason
+            logger.warning("osm: %s refused or failed (%s) — trying the next mirror",
+                           endpoint, reason)
+        if data is None:
+            detail = f" ({last_reason})" if last_reason else ""
             raise RuntimeError(
-                "Every public Overpass mirror is unavailable or throttling "
-                "right now. This is free volunteer infrastructure — wait a few "
-                "minutes and re-run, or use a paid provider for bulk work.")
-        if r is None:
-            raise RuntimeError("Could not reach any Overpass mirror.")
-        r.raise_for_status()
-
-        # Overpass reports refusals (bans, runtime errors) with a 200 and an
-        # "error" or "remark" field instead of elements, and some mirrors
-        # answer with an HTML page. Either way there is no answer here, and
-        # returning [] would pass it off as an empty market.
-        try:
-            data = r.json()
-        except ValueError:
-            raise RuntimeError(
-                "Overpass answered with something other than JSON (often a "
-                "mirror's error page). Re-run later or use a paid provider.")
-        if not isinstance(data, dict):
-            raise RuntimeError("Overpass answered with unexpected JSON.")
-        problem = data.get("error") or (
-            data.get("remark") if "error" in str(data.get("remark") or "").lower() else "")
-        if problem:
-            raise RuntimeError(f"Overpass refused the query: {str(problem)[:200]}")
+                f"Every public Overpass mirror refused, failed, or throttled the query{detail}. "
+                "Wait a few minutes and re-run, or choose another source."
+            )
 
         out = []
         for el in data.get("elements") or []:

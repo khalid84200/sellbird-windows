@@ -4205,13 +4205,49 @@ class SharedCatalogClient:
             return op_key, target_team
 
 
+MULTILINGUAL_ROLE_SHORTCUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (
+        ("rh", "drh", "hr", "ressources humaines", "human resources", "الموارد البشرية", "موارد بشرية"),
+        ("Responsable RH", "Directeur RH", "DRH", "HR Manager", "HR Director", "Head of HR"),
+    ),
+    (
+        ("maint", "maintenance", "الصيانة", "مسؤول الصيانة", "تقني"),
+        ("Responsable maintenance", "Maintenance Manager", "Directeur technique", "Technical Director", "Chef de maintenance"),
+    ),
+    (
+        ("prod", "production", "usine", "plant", "الإنتاج", "مصنع"),
+        ("Responsable production", "Production Manager", "Directeur de production", "Plant Manager", "Directeur d’usine"),
+    ),
+    (
+        ("dg", "pdg", "ceo", "cfo", "daf", "المدير العام", "المالية"),
+        ("Directeur général", "CEO", "Directeur financier", "CFO", "DAF"),
+    ),
+    (
+        ("achats", "purchasing", "procurement", "commercial", "sales", "المشتريات", "تجاري"),
+        ("Responsable des achats", "Directeur commercial", "Sales Manager", "Responsable logistique"),
+    ),
+)
+
+
 def suggest_local_roles(prefix: str, *, local_directory_path: Path | None = None, limit: int = 12) -> list[str]:
-    """Pure local prefix-only job title suggestions (zero network calls, zero contact fields)."""
+    """Pure local multilingual (FR/EN/AR) job title suggestions (zero network calls, zero contact fields)."""
     key_prefix = _fold_prefix(prefix)
     if not key_prefix:
         return []
 
-    shortcuts = {"rh": ["Responsable RH", "Directeur RH", "DRH"]}
+    shortcut_hits: list[str] = []
+    for aliases, expanded in MULTILINGUAL_ROLE_SHORTCUTS:
+        norm_aliases = tuple(_fold_prefix(a) for a in aliases)
+        matched = any(
+            alias == key_prefix
+            or (len(key_prefix) >= 2 and alias.startswith(key_prefix))
+            or (len(key_prefix) >= 3 and key_prefix in alias)
+            for alias in norm_aliases
+            if alias
+        )
+        if matched:
+            shortcut_hits.extend(expanded)
+
     candidates: list[str] = list(BUILTIN_JOB_TITLES)
     if local_directory_path is not None and local_directory_path.is_file():
         try:
@@ -4223,11 +4259,12 @@ def suggest_local_roles(prefix: str, *, local_directory_path: Path | None = None
 
     seen: set[str] = set()
     matches: list[str] = []
-    for title in [*shortcuts.get(key_prefix, ()), *candidates]:
+    shortcut_set = set(shortcut_hits)
+    for title in [*shortcut_hits, *candidates]:
         folded = _fold_prefix(title)
         if not folded or folded in seen or "@" in title:
             continue
-        if folded.startswith(key_prefix) or title in shortcuts.get(key_prefix, ()):
+        if folded.startswith(key_prefix) or title in shortcut_set:
             seen.add(folded)
             matches.append(title)
             if len(matches) >= limit:

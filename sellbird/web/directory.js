@@ -101,6 +101,9 @@ const localDirectory = (() => {
   let lastFilteredSnapshot = null, bulkBusy = false, listsDialogBusy = false, tagsDialogBusy = false;
   let listMergeState = null, listDeleteState = null, bulkListMode = 'add', dialogTriggerEl = null;
   let lastBulkFeedback = {msg: '', isError: false};
+  // Mission 21C: Private saved searches & diff state (strictly local, zero background runs).
+  let savedSearches = [], activeSavedSearchId = '', savedSearchDiff = null;
+  let lastFieldCoverage = null;
   let cachedRoleTitles = [], roleTitlesLoaded = false, roleSuggestIdx = -1, roleSuggestItems = [];
   let rolePickerPending = false, roleSuggestTimer = 0;
   const notice = (msg, error = false) => {
@@ -418,14 +421,36 @@ const localDirectory = (() => {
     const used = new Set(multiTerms.role.map(normTerm));
     const seen = new Set();
     const matches = [];
-    for (const title of [...ROLE_SUGGESTIONS, ...cachedRoleTitles]) {
+    const arShortcuts = [
+      [['rh', 'drh', 'hr', 'ressources humaines', 'human resources', 'الموارد البشرية', 'موارد بشرية'],
+       ['Responsable RH', 'Directeur RH', 'DRH', 'HR Manager', 'HR Director', 'Head of HR']],
+      [['maint', 'maintenance', 'الصيانة', 'مسؤول الصيانة', 'تقني'],
+       ['Responsable maintenance', 'Maintenance Manager', 'Directeur technique', 'Technical Director', 'Chef de maintenance']],
+      [['prod', 'production', 'usine', 'plant', 'الإنتاج', 'مصنع'],
+       ['Responsable production', 'Production Manager', 'Directeur de production', 'Plant Manager', 'Directeur d’usine']],
+      [['dg', 'pdg', 'ceo', 'cfo', 'daf', 'المدير العام', 'المالية'],
+       ['Directeur général', 'CEO', 'Directeur financier', 'CFO', 'DAF']],
+      [['achats', 'purchasing', 'procurement', 'commercial', 'sales', 'المشتريات', 'تجاري'],
+       ['Responsable des achats', 'Directeur commercial', 'Sales Manager', 'Responsable logistique']],
+    ];
+    const extraTitles = [];
+    for (const [aliases, expanded] of arShortcuts) {
+      if (aliases.some(a => {
+        const na = normTerm(a);
+        return na === q || (q.length >= 2 && na.startsWith(q)) || (q.length >= 3 && na.includes(q));
+      })) {
+        extraTitles.push(...expanded);
+      }
+    }
+    const extraSet = new Set(extraTitles);
+    for (const title of [...extraTitles, ...ROLE_SUGGESTIONS, ...cachedRoleTitles]) {
       const id = normTerm(title);
       if (!id || seen.has(id) || used.has(id)) continue;
-      const hit = id.includes(q) || (q === 'rh' && id.includes('ressources humaines')) || (q === 'hr' && id.includes('human resources'));
+      const hit = id.includes(q) || extraSet.has(title);
       if (!hit) continue;
       seen.add(id);
       matches.push(title);
-      if (matches.length >= 10) break;
+      if (matches.length >= 12) break;
     }
     if (!matches.length || (matches.length === 1 && normTerm(matches[0]) === q)) {
       closeRoleSuggestions();
@@ -639,6 +664,24 @@ const localDirectory = (() => {
     if (Array.isArray(d.personal_lists)) personalLists = d.personal_lists;
     if (Array.isArray(d.personal_tags)) personalTags = d.personal_tags;
     if (typeof d.favorites_count === 'number') favoritesCount = d.favorites_count;
+    if (d.field_coverage && typeof d.field_coverage === 'object') {
+      lastFieldCoverage = d.field_coverage;
+      const tc = Number(lastFieldCoverage.with_technologies || 0);
+      if (el('technology-wrap')) el('technology-wrap').hidden = tc <= 0;
+      if (el('field-coverage')) {
+        const tot = Number(lastFieldCoverage.total_cards || 0);
+        el('field-coverage').textContent = tot
+          ? T(
+              `Couverture mesurée (${fmt(tot)} fiches) : Taille ${fmt(lastFieldCoverage.with_size || 0)} · E-mail vérifié ${fmt(lastFieldCoverage.with_verified_email || 0)} · Date ${fmt(lastFieldCoverage.with_observed_or_updated || 0)} · Technologies ${fmt(tc)}${tc ? '' : ' (masqué tant que non renseigné)'}`,
+              `Measured coverage (${fmt(tot)} cards): Size ${fmt(lastFieldCoverage.with_size || 0)} · Verified email ${fmt(lastFieldCoverage.with_verified_email || 0)} · Date ${fmt(lastFieldCoverage.with_observed_or_updated || 0)} · Technologies ${fmt(tc)}${tc ? '' : ' (hidden until populated)'}`
+            )
+          : '';
+      }
+    }
+    if (d.saved_search_diff) {
+      savedSearchDiff = d.saved_search_diff;
+      renderSavedSearchDiff();
+    }
     syncPersonalCatalogUI();
     el('start').hidden = true;
     el('pages').hidden = !d.total;
@@ -705,6 +748,11 @@ const localDirectory = (() => {
           const draftBadge = hasDraft ? ` <span class="dir-status dir-draft-badge">${esc(T('Brouillon', 'Draft'))}</span>` : '';
           const listBadges = (c.lists || []).map(l => ` <span class="dir-status dir-list-badge" data-no-i18n dir="auto">${esc(l.name)}</span>`).join('');
           const tagBadges = (c.tags || []).map(t => ` <span class="dir-status dir-tag-badge" data-no-i18n dir="auto">#${esc(t.name)}</span>`).join('');
+          const diffNew = savedSearchDiff?.new_ids?.includes(String(c.id));
+          const diffUpd = savedSearchDiff?.updated_ids?.includes(String(c.id));
+          const diffBadge = diffNew
+            ? ` <span class="dir-status dir-diff-new">${esc(T('Nouveau', 'New'))}</span>`
+            : (diffUpd ? ` <span class="dir-status dir-diff-updated">${esc(T('Mis à jour', 'Updated'))}</span>` : '');
           const q = qualityInfo(c);
           const primaryContact = byCompany ? (c.company_phone || c.email || c.phone || '—') : (c.email || c.phone || '—');
           const altChannels = [
@@ -726,7 +774,7 @@ const localDirectory = (() => {
           return `<div class="dir-item${isActive ? ' is-active' : ''}" data-card-id="${c.id}">
             <label class="dir-row-chk-wrap"><input type="checkbox" class="dir-row-chk" data-chk-id="${c.id}"${isChecked ? ' checked' : ''} aria-label="${esc(T('Sélectionner', 'Select'))} ${esc(favName)}"></label>
             <button type="button" class="dir-row dir-record" data-i="${i}" data-card-id="${c.id}"${isActive ? ' aria-current="true"' : ''}>
-              <span class="dir-identity"><span class="dir-col-label">${esc(l1)}</span>${monogram(byCompany ? c.company : c.name)}<strong data-no-i18n dir="auto">${escHtml(mainTitle)}</strong>${(savedBadge || draftBadge || listBadges || tagBadges) ? `<span class="dir-row-badges">${savedBadge}${draftBadge}${listBadges}${tagBadges}</span>` : ''}<small class="dir-role-sub" data-no-i18n dir="auto">${escHtml(mainSub)}</small></span>
+              <span class="dir-identity"><span class="dir-col-label">${esc(l1)}</span>${monogram(byCompany ? c.company : c.name)}<strong data-no-i18n dir="auto">${escHtml(mainTitle)}</strong>${(savedBadge || draftBadge || diffBadge || listBadges || tagBadges) ? `<span class="dir-row-badges">${diffBadge}${savedBadge}${draftBadge}${listBadges}${tagBadges}</span>` : ''}<small class="dir-role-sub" data-no-i18n dir="auto">${escHtml(mainSub)}</small></span>
               <span class="dir-col-company"><span class="dir-col-label">${esc(l2)}</span><strong class="dir-company-main" data-no-i18n dir="auto">${escHtml(loc.primary)}</strong><small data-no-i18n dir="auto">${escHtml(loc.secondary)}</small></span>
               <span class="dir-col-contact"><span class="dir-col-label">${esc(l3)}</span><span class="dir-contact-main" data-no-i18n>${escHtml(primaryContact)}</span><small class="dir-contact-meta"><span class="dir-status dir-qual ${q.cls}">${esc(q.label)}</span>${noCallBadge}${altChannels ? ` <span class="dir-alt-channels" data-no-i18n>${escHtml(altChannels)}</span>` : ''}</small></span>
               <span class="dir-col-status"><span class="dir-col-label">${esc(l4)}</span><b class="dir-status dir-${c.state}">${esc(displayState)}</b><small>${escHtml(updatedLabel)}</small></span>
@@ -792,6 +840,7 @@ const localDirectory = (() => {
   async function load(page = 1, {restoreFocus = null, scrollTop = false} = {}) {
     const rev = ++revision;
     const reqFilters = {...filters(), page};
+    if (activeSavedSearchId) reqFilters.saved_search_id = activeSavedSearchId;
     lastFilteredSnapshot = {...reqFilters};
     // A locale change must not replace a pending request or error with the previous page.
     data = null;
@@ -1598,7 +1647,141 @@ const localDirectory = (() => {
     if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); load(1); }
   };
   el('filters').onsubmit = event => { event.preventDefault(); load(); };
-  if (el('search-btn')) el('search-btn').onclick = () => load(1);
+  if (el('search-btn')) el('search-btn').onclick = () => { activeSavedSearchId = ''; savedSearchDiff = null; renderSavedSearchDiff(); load(1); };
+  if (el('search-bottom')) el('search-bottom').onclick = () => { activeSavedSearchId = ''; savedSearchDiff = null; renderSavedSearchDiff(); load(1); };
+  function renderSavedSearchDiff() {
+    const box = el('saved-search-diff');
+    if (!box) return;
+    if (!savedSearchDiff) { box.hidden = true; box.textContent = ''; return; }
+    const ssName = savedSearchDiff.search?.name || '';
+    if (savedSearchDiff.is_first_run) {
+      box.textContent = T(
+        `Recherche « ${ssName} » enregistrée : ${fmt(savedSearchDiff.unchanged_count)} fiche(s) mémorisées comme référence.`,
+        `Saved search "${ssName}" recorded: ${fmt(savedSearchDiff.unchanged_count)} card(s) stored as baseline.`
+      );
+    } else {
+      box.textContent = T(
+        `Recherche « ${ssName} » : ${fmt(savedSearchDiff.new_count)} nouvelle(s) · ${fmt(savedSearchDiff.updated_count)} mise(s) à jour · ${fmt(savedSearchDiff.unchanged_count)} inchangée(s).`,
+        `Saved search "${ssName}": ${fmt(savedSearchDiff.new_count)} new · ${fmt(savedSearchDiff.updated_count)} updated · ${fmt(savedSearchDiff.unchanged_count)} unchanged.`
+      );
+    }
+    box.hidden = false;
+  }
+  function renderSavedSearchesDialog() {
+    const wrap = el('saved-searches-items');
+    if (!wrap) return;
+    if (!savedSearches.length) {
+      wrap.innerHTML = `<div class="dir-empty" role="status"><strong>${esc(T('Aucune recherche enregistrée', 'No saved searches yet'))}</strong><p>${esc(T('Nommez et enregistrez vos critères ci-dessus pour les relancer sans saisie répétée.', 'Name and save your criteria above to relaunch them easily.'))}</p></div>`;
+      return;
+    }
+    wrap.innerHTML = savedSearches.map(s => `
+      <div class="dir-list-row" data-ss-row="${esc(s.id)}">
+        <div class="dir-list-row-main">
+          <strong dir="auto">${esc(s.name)}</strong>
+          <span class="dir-hint">${s.last_run_at ? esc(T(`Dernier lancement : ${date(s.last_run_at)} · ${fmt(s.last_total)} fiche(s)`, `Last run: ${date(s.last_run_at)} · ${fmt(s.last_total)} card(s)`)) : esc(T('Pas encore relancée', 'Not run yet'))}</span>
+        </div>
+        <div class="dir-list-row-actions">
+          <button type="button" class="btn btn-primary btn-sm" data-ss-run="${esc(s.id)}">${esc(T('Relancer', 'Relaunch'))}</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-ss-rename="${esc(s.id)}">${esc(T('Renommer', 'Rename'))}</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-ss-delete="${esc(s.id)}">${esc(T('Supprimer', 'Delete'))}</button>
+        </div>
+      </div>
+    `).join('');
+  }
+  async function openSavedSearchesDialog(trigger) {
+    dialogTriggerEl = trigger || el('saved-searches-btn');
+    setDialogError('saved-searches-error', '');
+    if (el('saved-searches-status')) { el('saved-searches-status').hidden = true; el('saved-searches-status').textContent = ''; }
+    try {
+      const r = await request('saved_searches', {scope: 'local'});
+      savedSearches = Array.isArray(r.searches) ? r.searches : [];
+    } catch (e) { setDialogError('saved-searches-error', e.message); }
+    renderSavedSearchesDialog();
+    el('saved-searches-dialog')?.showModal();
+    el('saved-searches-title')?.focus({preventScroll: true});
+  }
+  function applySavedCriteria(criteria) {
+    if (!criteria || typeof criteria !== 'object') return;
+    for (const ctrl of el('filters').elements) {
+      if (ctrl.type === 'checkbox' || ctrl.type === 'radio') ctrl.checked = false;
+      else if (ctrl.tagName === 'INPUT' || ctrl.tagName === 'SELECT' || ctrl.tagName === 'TEXTAREA') ctrl.value = '';
+    }
+    multiTerms = {role: [], city: [], industry: []};
+    activeListId = String(criteria.list_id || '');
+    selectedTagIds = new Set(Array.isArray(criteria.tag_ids) ? criteria.tag_ids : []);
+    tagMode = criteria.tag_mode === 'any' ? 'any' : 'all';
+    entity = criteria.entity === 'companies' ? 'companies' : 'people';
+    el('query').value = String(criteria.keywords || '');
+    if (criteria.country !== undefined) el('country').value = String(criteria.country || '');
+    for (const key of MULTI_KEYS) {
+      if (criteria[key]) multiTerms[key] = splitTerms(criteria[key]);
+    }
+    for (const key of ['company', 'state', 'quality', 'seniority', 'department', 'size_band', 'freshness_days', 'technology']) {
+      const fld = el('filters').elements.namedItem(key);
+      if (fld && criteria[key] !== undefined && criteria[key] !== null) fld.value = String(criteria[key]);
+    }
+    if (criteria.saved && el('saved')) el('saved').checked = true;
+    updateEntityTabs();
+    syncPersonalCatalogUI();
+  }
+  if (el('save-search-btn')) el('save-search-btn').onclick = e => openSavedSearchesDialog(e.currentTarget);
+  if (el('saved-searches-btn')) el('saved-searches-btn').onclick = e => openSavedSearchesDialog(e.currentTarget);
+  el('saved-searches-dialog')?.addEventListener('close', () => restoreDialogFocus('saved-searches-btn'));
+  if (el('saved-search-create-form')) el('saved-search-create-form').onsubmit = async e => {
+    e.preventDefault();
+    setDialogError('saved-searches-error', '');
+    try {
+      const res = await request('saved_search_create', {
+        scope: 'local',
+        name: el('saved-search-name')?.value || '',
+        criteria: filters(),
+      });
+      el('saved-search-name').value = '';
+      savedSearches.unshift(res.search);
+      if (el('saved-searches-status')) {
+        el('saved-searches-status').textContent = T(`Recherche « ${res.search.name} » enregistrée.`, `Saved search "${res.search.name}" created.`);
+        el('saved-searches-status').hidden = false;
+      }
+      renderSavedSearchesDialog();
+    } catch (err) { setDialogError('saved-searches-error', err.message); }
+  };
+  if (el('saved-searches-items')) el('saved-searches-items').onclick = async e => {
+    const runBtn = e.target.closest('[data-ss-run]');
+    if (runBtn) {
+      const s = savedSearches.find(x => x.id === runBtn.dataset.ssRun);
+      if (!s) return;
+      activeSavedSearchId = s.id;
+      savedSearchDiff = null;
+      applySavedCriteria(s.criteria);
+      el('saved-searches-dialog')?.close();
+      await load(1);
+      return;
+    }
+    const renBtn = e.target.closest('[data-ss-rename]');
+    if (renBtn) {
+      const s = savedSearches.find(x => x.id === renBtn.dataset.ssRename);
+      if (!s) return;
+      const next = window.prompt(T('Nouveau nom de la recherche :', 'New search name:'), s.name);
+      if (next === null) return;
+      try {
+        const res = await request('saved_search_rename', {id: s.id, name: next, revision: s.revision});
+        savedSearches = savedSearches.map(x => x.id === s.id ? res.search : x);
+        renderSavedSearchesDialog();
+      } catch (err) { setDialogError('saved-searches-error', err.message); }
+      return;
+    }
+    const delBtn = e.target.closest('[data-ss-delete]');
+    if (delBtn) {
+      const s = savedSearches.find(x => x.id === delBtn.dataset.ssDelete);
+      if (!s) return;
+      try {
+        await request('saved_search_delete', {id: s.id, revision: s.revision});
+        savedSearches = savedSearches.filter(x => x.id !== s.id);
+        if (activeSavedSearchId === s.id) { activeSavedSearchId = ''; savedSearchDiff = null; renderSavedSearchDiff(); }
+        renderSavedSearchesDialog();
+      } catch (err) { setDialogError('saved-searches-error', err.message); }
+    }
+  };
   let importing = false, previewReport = null, doneReport = null, lastImportedPayload = null;
   let loadedFile = null, inspectData = null, columnMapping = [];
   let previewError = '';

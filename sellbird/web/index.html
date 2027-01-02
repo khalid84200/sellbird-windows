@@ -490,6 +490,10 @@
             <button type="button" class="dir-link sc-cfg-sources-link" onclick="goFix('settings','sc-settings-catalog-card')" data-en="Configure sources">Configurer les sources</button>
           </div>
           <button type="submit" class="btn btn-primary sc-search-submit" id="sc-search-bottom" disabled data-en="Search">Rechercher</button>
+          <div class="sc-saved-search-bar">
+            <button type="button" class="btn btn-secondary btn-sm" id="sc-save-search-btn" data-en="Save search">Enregistrer</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="sc-saved-searches-btn" data-en="Saved searches">Mes recherches</button>
+          </div>
         </form>
       </div>
 
@@ -508,6 +512,7 @@
         <span id="sc-collection-live" class="sc-sr-only" role="status" aria-live="polite"></span>
         <div class="sc-banner sc-collection-box" id="sc-collection-summary" hidden></div>
         <div class="sc-banner" id="sc-banner" role="status"></div>
+        <div class="sc-banner" id="sc-saved-search-diff" role="status" aria-live="polite" data-no-i18n hidden></div>
 
         <!-- Gemini 09: Current-page quality review bar (read-only, distinct from global team conflicts) -->
         <div class="sc-review-bar" id="sc-review-bar" role="region" aria-label="Fiches à vérifier sur cette page" data-en-aria-label="Records to review on this page" hidden>
@@ -622,8 +627,46 @@
                 <option value="estimated" data-en="Estimated email">E-mail estimé</option><option value="verified" data-en="Verified by source">E-mail vérifié selon la source</option>
                 <option value="inferred" data-en="Inferred industry">Secteur déduit</option>
               </select></label>
+              <label class="dir-field"><span data-en="Seniority">Niveau hiérarchique</span><select class="form-input" name="seniority" id="dir-seniority">
+                <option value="" data-en="All levels">Tous les niveaux</option>
+                <option value="executive" data-en="Executive / Director">Direction / Directeur</option>
+                <option value="manager" data-en="Manager / Lead">Manager / Responsable</option>
+                <option value="specialist" data-en="Specialist / Staff">Opérationnel / Spécialiste</option>
+              </select></label>
+              <label class="dir-field"><span data-en="Department">Département</span><select class="form-input" name="department" id="dir-department">
+                <option value="" data-en="All departments">Tous les départements</option>
+                <option value="hr" data-en="HR">Ressources humaines</option>
+                <option value="maintenance" data-en="Maintenance / Technical">Maintenance / Technique</option>
+                <option value="production" data-en="Production / Plant">Production / Usine</option>
+                <option value="purchasing" data-en="Purchasing / Supply">Achats / Logistique</option>
+                <option value="sales" data-en="Sales / Commercial">Commercial / Ventes</option>
+                <option value="finance" data-en="Finance">Finance</option>
+                <option value="executive" data-en="Executive">Direction générale</option>
+              </select></label>
+              <label class="dir-field"><span data-en="Company size">Taille d’entreprise</span><select class="form-input" name="size_band" id="dir-size-band">
+                <option value="" data-en="All sizes">Toutes les tailles</option>
+                <option value="1-10">1–10</option>
+                <option value="11-50">11–50</option>
+                <option value="51-200">51–200</option>
+                <option value="201-1000">201–1 000</option>
+                <option value="1000+">1 000+</option>
+              </select></label>
+              <label class="dir-field"><span data-en="Freshness">Fraîcheur</span><select class="form-input" name="freshness_days" id="dir-freshness">
+                <option value="" data-en="Any date">Toutes les dates</option>
+                <option value="30" data-en="Last 30 days">30 derniers jours</option>
+                <option value="90" data-en="Last 90 days">90 derniers jours</option>
+                <option value="180" data-en="Last 180 days">180 derniers jours</option>
+                <option value="365" data-en="Last 12 months">12 derniers mois</option>
+              </select></label>
+              <label class="dir-field" id="dir-technology-wrap" hidden><span data-en="Technology">Technologie</span><input class="form-input" name="technology" id="dir-technology" maxlength="120" placeholder="Ex. SAP, Salesforce…" data-en-placeholder="e.g. SAP, Salesforce…"></label>
               <label class="dir-check"><input type="checkbox" name="profile"> <span data-en="With LinkedIn profile">Avec profil LinkedIn</span></label>
               <label class="dir-check"><input type="checkbox" name="missing"> <span data-en="Missing city or industry">Ville ou secteur manquant</span></label>
+            </div>
+            <p class="dir-hint" id="dir-field-coverage" data-no-i18n></p>
+            <div class="dir-more-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="dir-search-bottom" data-en="Search">Rechercher</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="dir-save-search-btn" data-en="Save search">Enregistrer cette recherche</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="dir-saved-searches-btn" data-en="Saved searches">Recherches enregistrées</button>
             </div>
             <p class="dir-hint" data-en="Add multiple roles, cities or industries with + or semicolons: values within the same field match with OR, different fields match with AND. Job location is distinct from company headquarters. No job posting is required to search.">Ajoutez plusieurs fonctions, villes ou secteurs avec + ou un point-virgule : les valeurs d’un même critère se combinent par OU, les critères différents par ET. Le lieu du poste est distinct du siège de l’entreprise. Aucune offre d’emploi n’est nécessaire pour rechercher.</p>
           </details>
@@ -633,6 +676,7 @@
       </form>
 
       <div class="dir-results">
+        <div class="dir-bulk-feedback" id="dir-saved-search-diff" role="status" aria-live="polite" data-no-i18n hidden></div>
         <div class="dir-results-head" id="dir-results-head" hidden>
           <div id="dir-stats" aria-live="polite"></div>
           <div id="dir-coverage" class="dir-hint"></div>
@@ -755,6 +799,20 @@
           <input class="form-input" id="dir-bulk-list-new-name" maxlength="80" placeholder="Ou créer une nouvelle liste…" data-en-placeholder="Or create a new list…" aria-label="Nouvelle liste personnelle" data-en-aria-label="New personal list">
           <button type="submit" class="btn btn-secondary btn-sm" data-en="Create & add">Créer et ajouter</button>
         </form>
+      </dialog>
+      <dialog class="modal dir-lists-modal" id="dir-saved-searches-dialog" aria-labelledby="dir-saved-searches-title">
+        <div class="dir-line">
+          <h2 id="dir-saved-searches-title" tabindex="-1" data-en="Private saved searches">Recherches privées enregistrées</h2>
+          <button type="button" class="dir-link" data-dir-modal-close="saved-searches-dialog" data-en="Close">Fermer</button>
+        </div>
+        <p class="dir-hint" data-en="Stored strictly on this PC. Opening this list runs zero background searches. Click Relaunch to compare new and updated cards.">Enregistrées uniquement sur ce PC. Aucune recherche n’est exécutée automatiquement en arrière-plan. Cliquez sur Relancer pour voir les nouvelles fiches et mises à jour.</p>
+        <form id="dir-saved-search-create-form" class="dir-modal-row">
+          <input class="form-input" id="dir-saved-search-name" maxlength="80" placeholder="Nom de la recherche actuelle…" data-en-placeholder="Name for current search…" aria-label="Nom de la recherche à enregistrer" data-en-aria-label="Name of search to save">
+          <button type="submit" class="btn btn-primary btn-sm" id="dir-saved-search-save-submit" data-en="Save current">Enregistrer</button>
+        </form>
+        <p class="dir-error" id="dir-saved-searches-error" role="alert" data-no-i18n hidden></p>
+        <p class="dir-hint" id="dir-saved-searches-status" role="status" data-no-i18n hidden></p>
+        <div id="dir-saved-searches-items" class="dir-lists-items" data-no-i18n></div>
       </dialog>
       <dialog class="modal" id="dir-uploader" aria-labelledby="dir-uploader-title">
         <div class="dir-line"><h2 id="dir-uploader-title" data-en="Import into My contacts">Importer dans Mes contacts</h2><button type="button" class="dir-link" data-close data-en="Close">Fermer</button></div>
@@ -1517,6 +1575,22 @@
   <button type="button" id="import-connect" class="dir-link" hidden data-en="Go to connection">Accéder à la connexion</button>
 </dialog>
 
+<dialog class="sc-modal" id="sc-saved-searches-dialog" aria-labelledby="sc-saved-searches-title" style="width:min(640px,calc(100vw - 24px))">
+  <div class="sc-modal-head">
+    <h2 id="sc-saved-searches-title" tabindex="-1" data-en="Private saved searches">Recherches privées enregistrées</h2>
+    <button type="button" class="btn btn-ghost btn-sm" data-sc-close data-en="Close">Fermer</button>
+  </div>
+  <div class="sc-modal-body" style="display:grid;gap:10px;padding:16px 20px;">
+    <p class="dir-hint" data-en="Stored strictly on this PC. Never sent to the shared catalog and never runs in the background. Click Relaunch to compare results explicitly.">Enregistrées uniquement sur ce PC. Jamais transmises au catalogue commun et jamais exécutées en arrière-plan. Cliquez sur Relancer pour comparer les nouvelles fiches et mises à jour.</p>
+    <form id="sc-saved-search-create-form" class="dir-modal-row">
+      <input class="form-input" id="sc-saved-search-name" maxlength="80" placeholder="Nom de la recherche actuelle…" data-en-placeholder="Name for current search…" aria-label="Nom de la recherche à enregistrer" data-en-aria-label="Name of search to save">
+      <button type="submit" class="btn btn-primary btn-sm" id="sc-saved-search-save-submit" data-en="Save current">Enregistrer</button>
+    </form>
+    <p class="dir-error" id="sc-saved-searches-error" role="alert" data-no-i18n hidden></p>
+    <p class="dir-hint" id="sc-saved-searches-status" role="status" data-no-i18n hidden></p>
+    <div id="sc-saved-searches-items" class="dir-lists-items" data-no-i18n></div>
+  </div>
+</dialog>
 <!-- Shared import only, after explicit destination choice -->
 <dialog class="sc-modal" id="sc-import-wizard" aria-labelledby="sc-wiz-title">
   <div class="sc-modal-head">

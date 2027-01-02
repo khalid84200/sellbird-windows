@@ -9429,7 +9429,7 @@
     }
 
     // Close modals & right-side detail drawer
-    document.querySelectorAll('#sc-import-wizard [data-sc-close], #sc-manual-dialog [data-sc-close], #sc-correct-dialog [data-sc-close], #sc-conflicts-dialog [data-sc-close], #sc-proofs-dialog [data-sc-close], #sc-detail-drawer [data-sc-close], #sc-paid-confirm-dialog [data-sc-close], #sc-sqlite-transition-dialog [data-sc-close], #sc-activity-dialog [data-sc-close], #sc-cancel-batch-dialog [data-sc-close], #sc-lists-dialog [data-sc-close], #sc-list-members-dialog [data-sc-close], #sc-add-list-dialog [data-sc-close]')
+    document.querySelectorAll('#sc-import-wizard [data-sc-close], #sc-manual-dialog [data-sc-close], #sc-correct-dialog [data-sc-close], #sc-conflicts-dialog [data-sc-close], #sc-proofs-dialog [data-sc-close], #sc-detail-drawer [data-sc-close], #sc-paid-confirm-dialog [data-sc-close], #sc-sqlite-transition-dialog [data-sc-close], #sc-activity-dialog [data-sc-close], #sc-cancel-batch-dialog [data-sc-close], #sc-lists-dialog [data-sc-close], #sc-list-members-dialog [data-sc-close], #sc-add-list-dialog [data-sc-close], #sc-saved-searches-dialog [data-sc-close]')
       .forEach(btn => { btn.onclick = () => {
         const dialog = btn.closest('dialog');
         if (dialog === $('sc-correct-dialog') && corrBusy) return;
@@ -9440,6 +9440,123 @@
       }; });
 
     bindRoleSuggestions();
+
+    // Mission 21C: Private saved searches for Prospection (stored strictly on this PC via /api/directory/*).
+    let scSavedSearches = [];
+    let scActiveSavedSearchId = '';
+    const scSetSsError = (msg) => {
+      const el = $('sc-saved-searches-error');
+      if (!el) return;
+      el.textContent = msg || '';
+      el.hidden = !msg;
+    };
+    const scSetSsDiff = (diff) => {
+      const box = $('sc-saved-search-diff');
+      if (!box) return;
+      if (!diff) { box.hidden = true; box.textContent = ''; return; }
+      const name = diff.search?.name || '';
+      box.textContent = diff.is_first_run
+        ? T(`Recherche « ${name} » : ${diff.unchanged_count} fiche(s) mémorisées comme référence.`,
+            `Saved search "${name}": ${diff.unchanged_count} card(s) recorded as baseline.`)
+        : T(`Recherche « ${name} » : ${diff.new_count} nouvelle(s) · ${diff.updated_count} mise(s) à jour · ${diff.unchanged_count} inchangée(s).`,
+            `Saved search "${name}": ${diff.new_count} new · ${diff.updated_count} updated · ${diff.unchanged_count} unchanged.`);
+      box.hidden = false;
+    };
+    const scRenderSavedSearches = () => {
+      const wrap = $('sc-saved-searches-items');
+      if (!wrap) return;
+      if (!scSavedSearches.length) {
+        wrap.innerHTML = `<div class="sc-empty-box"><strong>${esc(T('Aucune recherche enregistrée', 'No saved searches yet'))}</strong><p>${esc(T('Enregistrez vos critères ci-dessus pour les relancer explicitement plus tard.', 'Save your criteria above to relaunch them explicitly later.'))}</p></div>`;
+        return;
+      }
+      wrap.innerHTML = scSavedSearches.map(s => `
+        <div class="dir-list-row" data-sc-ss-row="${esc(s.id)}">
+          <div class="dir-list-row-main">
+            <strong dir="auto">${esc(s.name)}</strong>
+            <span class="dir-hint">${s.last_run_at ? esc(T(`Dernier lancement : ${fmtDateHonest(s.last_run_at) || s.last_run_at} · ${s.last_total} fiche(s)`, `Last run: ${fmtDateHonest(s.last_run_at) || s.last_run_at} · ${s.last_total} card(s)`)) : esc(T('Pas encore relancée', 'Not run yet'))}</span>
+          </div>
+          <div class="dir-list-row-actions">
+            <button type="button" class="btn btn-primary btn-sm" data-sc-ss-run="${esc(s.id)}">${esc(T('Relancer', 'Relaunch'))}</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-sc-ss-delete="${esc(s.id)}">${esc(T('Supprimer', 'Delete'))}</button>
+          </div>
+        </div>
+      `).join('');
+    };
+    const scOpenSavedSearches = async () => {
+      scSetSsError('');
+      if ($('sc-saved-searches-status')) { $('sc-saved-searches-status').hidden = true; $('sc-saved-searches-status').textContent = ''; }
+      try {
+        const res = await req('/api/directory/saved_searches', postJson({scope: 'catalog'}));
+        scSavedSearches = Array.isArray(res.searches) ? res.searches : [];
+      } catch (e) { scSetSsError(e.message); }
+      scRenderSavedSearches();
+      $('sc-saved-searches-dialog')?.showModal();
+      $('sc-saved-searches-title')?.focus?.({preventScroll: true});
+    };
+    if ($('sc-save-search-btn')) $('sc-save-search-btn').onclick = () => scOpenSavedSearches();
+    if ($('sc-saved-searches-btn')) $('sc-saved-searches-btn').onclick = () => scOpenSavedSearches();
+    if ($('sc-saved-search-create-form')) $('sc-saved-search-create-form').onsubmit = async ev => {
+      ev.preventDefault();
+      scSetSsError('');
+      try {
+        const crit = currentCriteria();
+        const res = await req('/api/directory/saved_search_create', postJson({
+          scope: 'catalog',
+          name: $('sc-saved-search-name')?.value || '',
+          criteria: crit,
+        }));
+        if ($('sc-saved-search-name')) $('sc-saved-search-name').value = '';
+        scSavedSearches.unshift(res.search);
+        if ($('sc-saved-searches-status')) {
+          $('sc-saved-searches-status').textContent = T(`Recherche « ${res.search.name} » enregistrée (0 appel réseau).`, `Saved search "${res.search.name}" stored (0 network calls).`);
+          $('sc-saved-searches-status').hidden = false;
+        }
+        scRenderSavedSearches();
+      } catch (err) { scSetSsError(err.message); }
+    };
+    if ($('sc-saved-searches-items')) $('sc-saved-searches-items').onclick = async ev => {
+      const runBtn = ev.target.closest('[data-sc-ss-run]');
+      if (runBtn) {
+        const s = scSavedSearches.find(x => x.id === runBtn.dataset.scSsRun);
+        if (!s) return;
+        const c = s.criteria || {};
+        pinned.role = []; pinned.city = []; pinned.industry = [];
+        if ($('sc-f-role')) $('sc-f-role').value = Array.isArray(c.roles) ? c.roles.join('; ') : (c.role || '');
+        if ($('sc-f-country')) $('sc-f-country').value = c.country || '';
+        if ($('sc-f-city')) $('sc-f-city').value = Array.isArray(c.cities) ? c.cities.join('; ') : (c.city || '');
+        if ($('sc-f-industry')) $('sc-f-industry').value = Array.isArray(c.industries) ? c.industries.join('; ') : (c.industry || '');
+        if ($('sc-f-query')) $('sc-f-query').value = c.query || '';
+        if ((c.city || c.cities?.length || c.industry || c.industries?.length) && $('sc-more')) $('sc-more').open = true;
+        renderChips();
+        scActiveSavedSearchId = s.id;
+        $('sc-saved-searches-dialog')?.close();
+        const searchResp = await runSearch(1);
+        const items = searchResp?.items || state.trialResult?.items || state.searchResult?.items;
+        const failed = Boolean(state.error || state.quotaError || state.trialError);
+        if (!failed && Array.isArray(items) && scActiveSavedSearchId === s.id) {
+          try {
+            const diff = await req('/api/directory/saved_search_record_run', postJson({
+              id: s.id,
+              items,
+              total: Number(searchResp?.total ?? items.length),
+            }));
+            scSetSsDiff(diff);
+          } catch { /* ignore local diff failure */ }
+        }
+        return;
+      }
+      const delBtn = ev.target.closest('[data-sc-ss-delete]');
+      if (delBtn) {
+        const s = scSavedSearches.find(x => x.id === delBtn.dataset.scSsDelete);
+        if (!s) return;
+        try {
+          await req('/api/directory/saved_search_delete', postJson({id: s.id, revision: s.revision}));
+          scSavedSearches = scSavedSearches.filter(x => x.id !== s.id);
+          if (scActiveSavedSearchId === s.id) { scActiveSavedSearchId = ''; scSetSsDiff(null); }
+          scRenderSavedSearches();
+        } catch (err) { scSetSsError(err.message); }
+      }
+    };
   }
 
   async function openSqliteTransitionDialog() {
