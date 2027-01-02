@@ -837,11 +837,19 @@ const localDirectory = (() => {
     el('history').textContent = d.last ? T('Dernier import · ', 'Latest import · ') + d.last.source + ' · ' + date(d.last.imported) : '';
     updateBulkBar();
   }
-  async function load(page = 1, {restoreFocus = null, scrollTop = false} = {}) {
+  async function load(page = 1, {restoreFocus = null, scrollTop = false, runId = ''} = {}) {
     const rev = ++revision;
-    const reqFilters = {...filters(), page};
-    if (activeSavedSearchId) reqFilters.saved_search_id = activeSavedSearchId;
+    const criteria = filters();
+    const previous = {...lastFilteredSnapshot};
+    delete previous.page;
+    if (runId || JSON.stringify(previous) !== JSON.stringify(criteria)) {
+      activeSavedSearchId = runId;
+      savedSearchDiff = null;
+      renderSavedSearchDiff();
+    }
+    const reqFilters = {...criteria, page};
     lastFilteredSnapshot = {...reqFilters};
+    if (runId) reqFilters.saved_search_id = runId;
     // A locale change must not replace a pending request or error with the previous page.
     data = null;
     el('pages').hidden = true;
@@ -1750,11 +1758,9 @@ const localDirectory = (() => {
     if (runBtn) {
       const s = savedSearches.find(x => x.id === runBtn.dataset.ssRun);
       if (!s) return;
-      activeSavedSearchId = s.id;
-      savedSearchDiff = null;
       applySavedCriteria(s.criteria);
       el('saved-searches-dialog')?.close();
-      await load(1);
+      await load(1, {runId: s.id});
       return;
     }
     const renBtn = e.target.closest('[data-ss-rename]');

@@ -5323,7 +5323,10 @@
     }
   }
 
+  let savedRunSerial = 0;
   async function runSearch(page = 1, isPagination = false, refreshOnly = false, confirmPaid = false) {
+    savedRunSerial++;
+    if ($('sc-saved-search-diff')) $('sc-saved-search-diff').hidden = true;
     if (!state.status?.authenticated) {
       return runTrialSearch();
     }
@@ -9530,9 +9533,10 @@
         renderChips();
         scActiveSavedSearchId = s.id;
         $('sc-saved-searches-dialog')?.close();
+        const serial = savedRunSerial + 1;
         const searchResp = await runSearch(1);
-        const items = searchResp?.items || state.trialResult?.items || state.searchResult?.items;
-        const failed = Boolean(state.error || state.quotaError || state.trialError);
+        const items = searchResp?.items;
+        const failed = serial !== savedRunSerial || (searchResp?.account_required && !items?.length) || searchResp?.success === false;
         if (!failed && Array.isArray(items) && scActiveSavedSearchId === s.id) {
           try {
             const diff = await req('/api/directory/saved_search_record_run', postJson({
@@ -9540,7 +9544,7 @@
               items,
               total: Number(searchResp?.total ?? items.length),
             }));
-            scSetSsDiff(diff);
+            if (serial === savedRunSerial && scActiveSavedSearchId === s.id) scSetSsDiff(diff);
           } catch { /* ignore local diff failure */ }
         }
         return;

@@ -41,7 +41,10 @@ def test_21c_multilingual_saved_searches_coverage_and_visual_matrix(browser):
                 "field_coverage": {"total_cards": 2, "with_role": 2, "with_size": 1, "with_email": 2, "with_verified_email": 1, "with_observed_or_updated": 2, "with_technologies": 0},
                 "audit": {},
             }
+            resp.update(page=body.get("page", 1), page_size=1)
+            resp["items"] = items[resp["page"] - 1:resp["page"]]
             if body.get("saved_search_id"):
+                seq["record"] = seq.get("record", 0) + 1
                 ss = next((s for s in saved_searches if s["id"] == body["saved_search_id"]), None)
                 if ss:
                     if not ss["last_run_at"]:
@@ -130,13 +133,16 @@ def test_21c_multilingual_saved_searches_coverage_and_visual_matrix(browser):
     page.click("#sc-saved-search-save-submit")
     expect(page.locator("#sc-saved-searches-items")).to_contain_text("RH Tanger")
     assert not trial_calls  # zero background execution or quota debit!
-    page.keyboard.press("Escape")
+    page.locator("[data-sc-ss-run]").click()
+    expect(page.locator("#sc-saved-search-diff")).to_be_visible()
+    assert len(trial_calls) == 1
 
     # Distinct states: empty vs provider error vs quota exhausted (100% free)
     page.fill("#sc-f-role", "EMPTY")
     page.click("#sc-search-bottom")
     expect(page.locator("#sc-results-area")).to_contain_text("Aucun résultat pour ces critères")
 
+    expect(page.locator("#sc-saved-search-diff")).to_be_hidden()
     page.fill("#sc-f-role", "ERROR")
     page.click("#sc-search-bottom")
     expect(page.locator("#sc-results-area")).to_contain_text("Délai")
@@ -176,8 +182,12 @@ def test_21c_multilingual_saved_searches_coverage_and_visual_matrix(browser):
     page.locator("#dir-saved-searches-items [data-ss-run]").click()
     expect(page.locator("#dir-saved-search-diff")).to_contain_text("1 nouvelle(s)")
     expect(page.locator("#dir-saved-search-diff")).to_contain_text("1 mise(s) à jour")
-    expect(page.locator("#dir-list")).to_contain_text("Nouveau")
     expect(page.locator("#dir-list")).to_contain_text("Mis à jour")
+    page.click("#dir-next")
+    expect(page.locator("#dir-page")).to_contain_text("2 / 2")
+    assert seq["record"] == 2
+    expect(page.locator("#dir-saved-search-diff")).to_contain_text("1 nouvelle(s)")
+    expect(page.locator("#dir-list")).to_contain_text("Nouveau")
 
     _capture(page, "contacts_filtres_21c_fr_1366_standard")
 
