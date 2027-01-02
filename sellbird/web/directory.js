@@ -2286,13 +2286,22 @@ const localDirectory = (() => {
     box.hidden = false;
     el('merge-target').onchange = async ev => {
       const tgtId = ev.target.value;
-      listMergeState.targetId = tgtId;
-      listMergeState.preview = null;
+      // Each choice owns its request, including A → B → A and cancellation.
+      const choice = {sourceId: src.id, targetId: tgtId, preview: null};
+      listMergeState = choice;
       setDialogError('lists-error', '');
-      if (tgtId) {
-        try {
-          listMergeState.preview = await request('list_merge_preview', {source_id: src.id, target_id: tgtId});
-        } catch (e) { setDialogError('lists-error', e.message); }
+      renderListMergeBox();
+      if (!tgtId) return;
+      try {
+        const preview = await request('list_merge_preview', {source_id: src.id, target_id: tgtId});
+        if (listMergeState !== choice) return;
+        if (preview?.source?.id !== src.id || preview?.target?.id !== tgtId) {
+          throw new Error(T('Aperçu incohérent. Choisissez à nouveau la destination.', 'Preview mismatch. Select the destination again.'));
+        }
+        choice.preview = preview;
+      } catch (e) {
+        if (listMergeState !== choice) return;
+        setDialogError('lists-error', e.message);
       }
       renderListMergeBox();
     };

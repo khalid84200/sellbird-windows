@@ -1875,6 +1875,13 @@ main.content { grid-area: main; flex: 1; min-width: 0; }
 /* The views of a place sit under its answer, as in the mockup. */
 .section-head + #screen-nav { margin: -8px 0 20px; }
 #screen-nav .pills { margin-bottom: 0; }
+/* Keep every Contacts view readable when the text is enlarged. */
+#prospection-head + #screen-nav .pills {
+  flex-wrap: wrap;
+  padding-right: 0;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
 
 /* The answer line holds its room before the data arrives: two lines, three when narrow. */
 :is(#today, #outbox, #leads, #prospects, #calendar, #numbers, #setup, #stat) > .section-head > div:first-child > p { min-height: 60px; }

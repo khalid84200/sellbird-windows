@@ -348,6 +348,24 @@ def test_21b_lists_tags_merge_bulk_campaign_and_visual_matrix(browser):
     page.click("#dir-manage-lists-btn")
     page.locator("#dir-lists-items .dir-list-row").filter(has_text="Liste A").locator("[data-lst-merge]").click()
     tgt_id = next(l["id"] for l in store.lists.values() if l["name"] == "Liste B")
+    # A late preview must not enable a destructive action after clearing the target.
+    page.evaluate("""() => {
+        const original = window.api;
+        window.api = async (...args) => {
+            const answer = await original(...args);
+            if (args[0] === '/api/directory/list_merge_preview') {
+                window.api = original;
+                await new Promise(resolve => { window.releasePreview = resolve; });
+            }
+            return answer;
+        };
+    }""")
+    page.select_option("#dir-merge-target", tgt_id)
+    page.wait_for_function("typeof window.releasePreview === 'function'")
+    page.select_option("#dir-merge-target", "")
+    page.evaluate("() => { window.releasePreview(); return new Promise(requestAnimationFrame); }")
+    expect(page.locator("#dir-merge-confirm")).to_be_disabled(timeout=1500)
+    expect(page.locator("#dir-merge-target")).to_have_value("")
     page.select_option("#dir-merge-target", tgt_id)
     expect(page.locator("#dir-list-merge-box")).to_contain_text("1 doublon")
     expect(page.locator("#dir-list-merge-box")).to_contain_text("Total final : 5")
@@ -399,6 +417,9 @@ def test_21b_lists_tags_merge_bulk_campaign_and_visual_matrix(browser):
 
     page.evaluate("() => { document.documentElement.style.fontSize='200%'; }")
     assert page.evaluate("document.documentElement.scrollWidth - innerWidth") <= 2
+    tabs = page.locator("#screen-nav .pills")
+    expect(tabs).to_be_visible()
+    assert tabs.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
     _capture(page, "contacts_listes_en_1093_premium_200")
 
     assert not errors and not external
