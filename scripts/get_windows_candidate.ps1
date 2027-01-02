@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-$repo = 'khalid84200/sellbird-windows'
+$repo = 'khalid84200/lodege-prospection'
 $sha = '^[0-9a-f]{40}$'
 $digest = '^[0-9a-f]{64}$'
 $run = gh api "repos/$repo/actions/runs/$RunId" | ConvertFrom-Json

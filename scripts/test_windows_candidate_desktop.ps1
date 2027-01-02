@@ -49,7 +49,7 @@ function Install-Sellbird([string]$Path, [string]$Log, [string[]]$Extra) {
 New-Item -ItemType Directory -Path $WorkDirectory | Out-Null
 $report = Get-Content -Raw -LiteralPath (Join-Path $Artifact 'build.json') | ConvertFrom-Json
 $baselineName = 'Sellbird-Setup-0.5.7.exe'
-$baselineUrl = "https://github.com/khalid84200/sellbird-windows/releases/download/v0.5.7-windows/$baselineName"
+$baselineUrl = "https://github.com/khalid84200/lodege-prospection/releases/download/v0.5.7-windows/$baselineName"
 $baselineDigest = 'a392e4aafcd29d857e843d959d9573d66747691633ccf84f124048d6dd111b5b'
 $baseline = Join-Path $WorkDirectory $baselineName
 Invoke-WebRequest -Uri $baselineUrl -OutFile $baseline -TimeoutSec 180

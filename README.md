@@ -10,33 +10,33 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/khalid84200/sellbird-windows/releases/latest"><img alt="Download Windows Installer" src="https://img.shields.io/badge/Download-Windows%20Installer%20(.exe)-2e9e5b?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/khalid84200/lodege-prospection/releases/latest"><img alt="Download Windows Installer" src="https://img.shields.io/badge/Download-Windows%20Installer%20(.exe)-2e9e5b?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/khalid84200/sellbird-windows/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/khalid84200/sellbird-windows?style=flat&color=244b62"></a>
-  <a href="https://github.com/khalid84200/sellbird-windows/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/khalid84200/sellbird-windows/total?style=flat&color=244b62"></a>
-  <a href="https://github.com/khalid84200/sellbird-windows/actions/workflows/tests.yml"><img alt="Tests" src="https://github.com/khalid84200/sellbird-windows/actions/workflows/tests.yml/badge.svg"></a>
-  <a href="https://github.com/khalid84200/sellbird-windows/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/khalid84200/sellbird-windows?style=flat&logo=github&label=stars&color=244b62"></a>
+  <a href="https://github.com/khalid84200/lodege-prospection/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/khalid84200/lodege-prospection?style=flat&color=244b62"></a>
+  <a href="https://github.com/khalid84200/lodege-prospection/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/khalid84200/lodege-prospection/total?style=flat&color=244b62"></a>
+  <a href="https://github.com/khalid84200/lodege-prospection/actions/workflows/tests.yml"><img alt="Tests" src="https://github.com/khalid84200/lodege-prospection/actions/workflows/tests.yml/badge.svg"></a>
+  <a href="https://github.com/khalid84200/lodege-prospection/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/khalid84200/lodege-prospection?style=flat&logo=github&label=stars&color=244b62"></a>
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-244b62"></a>
   <img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%2F%2011%20(64--bit)-0078D6?logo=windows&logoColor=white">
   <img alt="Languages: FR / EN" src="https://img.shields.io/badge/UI-Fran%C3%A7ais%20%7C%20English-244b62">
 </p>
 
-> **Based on [ethanplusai/sellbird](https://github.com/ethanplusai/sellbird) (AGPL-3.0).** Contributions, translations, and bug reports are welcome via [Issues](https://github.com/khalid84200/sellbird-windows/issues) and Pull Requests.
+> **Based on [ethanplusai/sellbird](https://github.com/ethanplusai/sellbird) (AGPL-3.0).** Contributions, translations, and bug reports are welcome via [Issues](https://github.com/khalid84200/lodege-prospection/issues) and Pull Requests.
 
 ## Installer et démarrer
 
 [Code signing policy](docs/code-signing.md) · [Vérifier la signature et l’empreinte du Setup Windows](docs/code-signing.md#contrôle-local)
 
-- [Versions Windows publiées](https://github.com/khalid84200/sellbird-windows/releases/latest). À partir de la version 0.5.21, choisir le fichier `Lodege-Prospection-Setup-X.Y.Z.exe`. Les versions antérieures portent le nom historique du projet. Un second nom de téléchargement assure la compatibilité des anciens programmes de mise à jour. Un seul installateur suffit.
+- [Versions Windows publiées](https://github.com/khalid84200/lodege-prospection/releases/latest). À partir de la version 0.5.21, choisir le fichier `Lodege-Prospection-Setup-X.Y.Z.exe`. Les versions antérieures portent le nom historique du projet. Le second nom de téléchargement ne corrige pas les anciennes adresses de mise à jour. Un seul installateur suffit.
 - Fermer le programme, puis installer la mise à jour au même emplacement. Les raccourcis ouvrent **Lodége Prospection**. Sur un PC mis à niveau, le dossier peut conserver son ancien nom.
-- Dans **Prospection → Sur ce PC**, importer un CSV privé ou créer une fiche. Rechercher par poste, ville ou pays. « Ma liste uniquement » limite la recherche aux fiches enregistrées dans votre sélection.
+- Dans **Prospection → Sur ce PC**, importer un CSV selon les conditions de partage ou créer une fiche. Rechercher par poste, ville ou pays. « Ma liste uniquement » limite la recherche aux fiches enregistrées dans votre sélection.
 - Dans **Configuration**, régler la messagerie ou l’IA si nécessaire. L’accès au catalogue commun nécessite un serveur configuré et une équipe autorisée. Le pilote hébergé reste en préparation.
 
 ## Windows edition
 
-Choose the **Lodége Prospection** installer from the [latest published Windows release](https://github.com/khalid84200/sellbird-windows/releases/latest). Keep the existing installation directory when upgrading. Use **Prospection → On this PC** for private CSV import, search and drafts. The **FR / EN** switch is in the top bar. AI and mailbox connections are optional for these tasks. Shared search requires an authorized account and a configured catalog service.
+Choose the **Lodége Prospection** installer from the [latest published Windows release](https://github.com/khalid84200/lodege-prospection/releases/latest). Keep the existing installation directory when upgrading. Use **Prospection → On this PC** for CSV import under the sharing terms, search and drafts. The **FR / EN** switch is in the top bar. AI and mailbox connections are optional for these tasks. Shared search requires an authorized account and a configured catalog service.
 
 ### Building the Windows Installer from source
 
@@ -52,13 +52,11 @@ $setuptools = Select-String '^setuptools==' requirements-windows-build.txt | Sel
 
 Use Python 3.12.10 x64 and Inno Setup 6.7.3 to match the Windows build workflow. The script downloads and verifies the required Windows Codex CLI and its notices. Find the generated installer in `installer\output\`, with the version from `installer/sellbird.iss` in its filename. [Inno Setup](https://jrsoftware.org/isinfo.php)
 
-### Maintaining the Windows edition
+### Transition Windows et veille Sellbird
 
-- In GitHub Actions, run **Synchronize official Sellbird** in **preview** mode to check the current merge without writing a branch or issue. **Sync** mode updates a single conflict issue or opens a draft pull request. Review the French translation report and wait for the test matrix before merging with **Create a merge commit**.
-- Run **Build and qualify Lodege Prospection Windows** on `main` with the full Windows merge SHA and the official Sellbird SHA. The next workflow tests the same Setup in an interactive Windows session and attaches it to a release draft. Use the build run ID to retry **Qualify desktop and prepare Windows release draft** with the same installer.
-- After the pilot and retry checks, set the repository Actions variable `SELLBIRD_WEEKLY_SYNC` to `true` to enable synchronization on Mondays at 08:17 UTC. Keep the default workflow token read-only and enable GitHub Actions pull request creation on the fork. A workflow opened by the Actions bot can require a maintainer to approve its tests.
+Les anciennes installations qui interrogent encore le dépôt précédent peuvent ne plus détecter les versions. Lors de la prochaine publication compatible, télécharger manuellement le Setup Lodége depuis [les versions officielles](https://github.com/khalid84200/lodege-prospection/releases/latest), vérifier son SHA-256, sauvegarder le profil, fermer le logiciel et installer la mise à niveau sans désinstaller. Vérifier ensuite la version et les données. La version 0.5.22 elle-même utilise encore l’ancienne adresse.
 
-
+Run `python scripts/sync_upstream.py` to list upstream changes since the last review. This read-only report never merges or publishes. Review each relevant commit, adapt it on an isolated branch, preserve attribution and run the Windows tests. Advance the review cursor only after recording the decisions. The Windows build input `upstream_sha` remains the shared ancestor in the build history, independent of the review cursor.
 ---
 
 ## Documentation du projet d’origine

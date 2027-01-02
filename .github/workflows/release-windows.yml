@@ -2,7 +2,7 @@ name: Qualify desktop and prepare Windows release draft
 
 on:
   workflow_run:
-    workflows: [Build and qualify Sellbird Windows]
+    workflows: [Build and qualify Lodege Prospection Windows]
     types: [completed]
     branches: [main]
   workflow_dispatch:
@@ -15,7 +15,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: sellbird-windows-release-draft
+  group: lodege-prospection-release-draft
   cancel-in-progress: false
 
 env:
@@ -24,7 +24,7 @@ env:
 jobs:
   qualify-desktop:
     if: >-
-      github.repository == 'khalid84200/sellbird-windows' && github.ref == 'refs/heads/main' &&
+      github.repository == 'khalid84200/lodege-prospection' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
        (github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.head_repository.full_name == github.repository))

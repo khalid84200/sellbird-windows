@@ -2,7 +2,7 @@
 #define MyAppName "Lodége Prospection"
 #define MyAppVersion "0.5.38"
 #define MyAppPublisher "Lodége"
-#define MyAppURL "https://github.com/khalid84200/sellbird-windows"
+#define MyAppURL "https://github.com/khalid84200/lodege-prospection"
 #define MyAppExeName "Lodége Prospection.exe"
 #define PreviousExe "Sellbird.exe"
 

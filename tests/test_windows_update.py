@@ -66,6 +66,17 @@ def branded_release():
     return dict(published_release(), tag_name=tag, assets=assets)
 
 
+def test_renamed_repository_only():
+    assert updates.LATEST_RELEASE_URL == "https://api.github.com/repos/khalid84200/lodege-prospection/releases/latest"
+    data = branded_release()
+    for asset in data["assets"]:
+        asset["browser_download_url"] = asset["browser_download_url"].replace(
+            "/lodege-prospection/", "/unrelated-repository/"
+        )
+    with pytest.raises(ValueError):
+        updates.eligible_release(data, "0.5.20")
+
+
 def test_new_installer_is_canonical_even_with_identical_compatibility_copy():
     data = branded_release()
     for current in ("0.5.8", "0.5.20"):

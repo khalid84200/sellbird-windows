@@ -1,4 +1,4 @@
-name: Build and qualify Sellbird Windows
+name: Build and qualify Lodege Prospection Windows
 
 on:
   workflow_dispatch:
@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       upstream_sha:
-        description: Full SHA of the official Sellbird commit included in the build
+        description: Full SHA of the last shared Sellbird ancestor (not the monitoring cursor)
         required: true
         type: string
 
@@ -32,7 +32,7 @@ jobs:
     steps:
       - name: Require a dispatch from Windows main
         run: |
-          if ($env:GITHUB_REPOSITORY -ne 'khalid84200/sellbird-windows' -or $env:GITHUB_REF -ne 'refs/heads/main') {
+          if ($env:GITHUB_REPOSITORY -ne 'khalid84200/lodege-prospection' -or $env:GITHUB_REF -ne 'refs/heads/main') {
             throw 'Dispatch this workflow from main of the public Sellbird Windows repository.'
           }
           if ($env:SOURCE_SHA -notmatch '^[0-9a-f]{40}$' -or $env:UPSTREAM_SHA -notmatch '^[0-9a-f]{40}$') {
@@ -71,7 +71,7 @@ jobs:
           $version = $Matches[1]
           if ([version]$version -le [version]'0.5.7') { throw 'The candidate must be newer than the pilot baseline.' }
           "version=$version" >> $env:GITHUB_OUTPUT
-          "name=Sellbird-Windows-$version-$($env:SOURCE_SHA.Substring(0, 12))" >> $env:GITHUB_OUTPUT
+          "name=Lodege-Prospection-Windows-$version-$($env:SOURCE_SHA.Substring(0, 12))" >> $env:GITHUB_OUTPUT
 
       - uses: actions/setup-python@v5
         with:
@@ -103,7 +103,7 @@ jobs:
           SETUP_VERSION: ${{ steps.source.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $work = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'sellbird-windows-build')).FullName
+          $work = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'lodege-prospection-build')).FullName
           $inno = Join-Path $work "innosetup-$env:INNO_VERSION.exe"
           $innoTag = $env:INNO_VERSION.Replace('.', '_')
           $innoUrl = "https://github.com/jrsoftware/issrc/releases/download/is-$innoTag/innosetup-$env:INNO_VERSION.exe"
@@ -123,7 +123,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed.' }
           $files = @(Get-ChildItem -LiteralPath 'installer/output' -Filter '*.exe' -File)
           $version = $env:SETUP_VERSION
-          if ($files.Count -ne 1 -or $files[0].Name -ne "Sellbird-Setup-$version.exe" -or
+          if ($files.Count -ne 1 -or $files[0].Name -ne "Lodege-Prospection-Setup-$version.exe" -or
               $files[0].VersionInfo.ProductVersion.Trim() -ne $version) {
             throw 'The Setup filename or PE product version does not match the installer definition.'
           }
@@ -145,7 +145,7 @@ jobs:
             workflow_run = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/attempts/$env:GITHUB_RUN_ATTEMPT"
             python = ($pythonInfo | ConvertFrom-Json)
             inno = @{ version = $env:INNO_VERSION; url = $innoUrl; setup_sha256 = $env:INNO_SHA256; compiler_sha256 = $compilerDigest }
-            sellbird_exe_sha256 = (Get-FileHash -LiteralPath 'dist/Sellbird/Sellbird.exe').Hash.ToLowerInvariant()
+            sellbird_exe_sha256 = (Get-FileHash -LiteralPath 'dist/Sellbird/Lodége Prospection.exe').Hash.ToLowerInvariant()
             codex_assets = (Get-Content -LiteralPath 'scripts/windows_codex_assets.json' -Raw | ConvertFrom-Json)
             dependencies_lock_sha256 = (Get-FileHash -LiteralPath 'requirements-windows-build.txt').Hash.ToLowerInvariant()
           }

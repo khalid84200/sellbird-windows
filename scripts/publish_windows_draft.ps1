@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-$repo = 'khalid84200/sellbird-windows'
+$repo = 'khalid84200/lodege-prospection'
 $report = Get-Content -Raw -LiteralPath (Join-Path $Artifact 'build.json') | ConvertFrom-Json
 $setup = Join-Path $Artifact $report.setup
 if ($report.sha256 -ne $DesktopSha256 -or (Get-FileHash -LiteralPath $setup).Hash -ine $DesktopSha256) {

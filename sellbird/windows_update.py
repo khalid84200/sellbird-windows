@@ -21,7 +21,7 @@ from sellbird.msix_identity import detect_windows_process_identity
 
 
 logger = logging.getLogger(__name__)
-REPOSITORY = "khalid84200/sellbird-windows"
+REPOSITORY = "khalid84200/lodege-prospection"
 LATEST_RELEASE_URL = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F3D9E2A-6C4B-4D1E-9B8A-2E7F4A1C5D3E}_is1"
 VERSION = r"(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}"

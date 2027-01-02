@@ -133,7 +133,7 @@ if (Test-Path -LiteralPath $productKey) {
 $baselineVersion = '0.5.7'
 $baselineName = "Sellbird-Setup-$baselineVersion.exe"
 $baselineDigest = 'a392e4aafcd29d857e843d959d9573d66747691633ccf84f124048d6dd111b5b'
-$baselineUrl = "https://github.com/khalid84200/sellbird-windows/releases/download/v$baselineVersion-windows/$baselineName"
+$baselineUrl = "https://github.com/khalid84200/lodege-prospection/releases/download/v$baselineVersion-windows/$baselineName"
 $baseline = Join-Path $WorkDirectory $baselineName
 Invoke-WebRequest -Uri $baselineUrl -OutFile $baseline -TimeoutSec 180
 if ((Get-FileHash -LiteralPath $baseline).Hash -ine $baselineDigest) {
