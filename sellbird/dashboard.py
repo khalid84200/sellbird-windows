@@ -4538,6 +4538,85 @@ async def private_directory(action: str, request: Request):
         if not isinstance(p.get("page", 1), int):
             raise ValueError("Page incorrecte.")
 
+    if action in ("email_find_domain", "email_find_person", "email_verify", "email_verify_bulk", "email_complete_missing"):
+        from sellbird import email_tools
+
+        try:
+            _config, env = _workbench_config_and_env()
+            state = _state()
+            shared_client = getattr(request.app.state, "shared_catalog_client", None)
+            use_paid = bool(body.get("use_paid_provider"))
+            confirm_paid = bool(body.get("confirm_paid"))
+            allow_network = bool(body.get("allow_network"))
+            if action == "email_find_domain":
+                res = await email_tools.find_emails_by_domain(
+                    path,
+                    str(body.get("domain") or ""),
+                    state=state,
+                    shared_client=shared_client,
+                    allow_network=allow_network,
+                )
+            elif action == "email_find_person":
+                res = await email_tools.find_email_by_person(
+                    path,
+                    first_name=str(body.get("first_name") or ""),
+                    last_name=str(body.get("last_name") or ""),
+                    company=str(body.get("company") or ""),
+                    domain=str(body.get("domain") or ""),
+                    state=state,
+                    env=env,
+                    shared_client=shared_client,
+                    verify=bool(body.get("verify")),
+                    allow_network=allow_network,
+                    use_paid_provider=use_paid,
+                    confirm_paid=confirm_paid,
+                )
+            elif action == "email_verify":
+                res = await email_tools.verify_email_single(
+                    path,
+                    str(body.get("email") or ""),
+                    env=env,
+                    allow_network=allow_network,
+                    use_paid_provider=use_paid,
+                    confirm_paid=confirm_paid,
+                )
+            elif action == "email_verify_bulk":
+                scope = str(body.get("scope") or "ids")
+                filt = body.get("filters") if isinstance(body.get("filters"), dict) else {}
+                if scope == "filtered":
+                    _validate_search_params(filt)
+                res = await email_tools.verify_cards_bulk(
+                    path,
+                    scope=scope,
+                    card_ids=body.get("card_ids") if isinstance(body.get("card_ids"), list) else [],
+                    filter_params=filt,
+                    env=env,
+                    allow_network=allow_network,
+                    use_paid_provider=use_paid,
+                    confirm_paid=confirm_paid,
+                    force=bool(body.get("force")),
+                    preview=bool(body.get("preview")),
+                )
+            else:
+                scope = str(body.get("scope") or "missing")
+                filt = body.get("filters") if isinstance(body.get("filters"), dict) else {}
+                if scope == "filtered":
+                    _validate_search_params(filt)
+                res = await email_tools.complete_missing_emails(
+                    path,
+                    scope=scope,
+                    card_ids=body.get("card_ids") if isinstance(body.get("card_ids"), list) else [],
+                    filter_params=filt,
+                    state=state,
+                    shared_client=shared_client,
+                    preview=bool(body.get("preview", True)),
+                )
+            return JSONResponse({"success": True, **res}, headers={"Cache-Control": "no-store"})
+        except ValueError as exc:
+            return _refuse(str(exc), 400)
+        except (OSError, sqlite3.Error):
+            return _refuse("Accès impossible à la base locale. Vérifiez le dossier et l’espace libre.", 500)
+
     if action == "prepare_campaign":
         from sellbird.campaign_workbench import CampaignWorkbenchError, create_workbench_draft
         from sellbird.selection_handoff import sanitize_person_card

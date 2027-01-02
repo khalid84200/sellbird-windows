@@ -585,7 +585,7 @@ def state(row):
         return "bounce"
     if row["replied"] == "yes":
         return "reply"
-    return "sent" if int(row["sent"]) or row["last"] or row["first"] else "unknown"
+    return "sent" if int(row.get("sent") or 0) or row["last"] or row["first"] else "unknown"
 
 
 def unpack(record):
@@ -988,9 +988,15 @@ def filters(params):
     if params.get("quality") == "missing":
         parts.append("email IS NULL")
     elif params.get("quality") == "estimated":
-        parts.append("lower(json_extract(payload,'$.email_quality'))='extrapolated'")
+        parts.append("lower(json_extract(payload,'$.email_quality')) IN ('extrapolated','guess')")
     elif params.get("quality") == "verified":
         parts.append("lower(json_extract(payload,'$.email_quality'))='verified' AND email IS NOT NULL")
+    elif params.get("quality") == "risky":
+        parts.append("lower(json_extract(payload,'$.email_quality'))='risky' AND email IS NOT NULL")
+    elif params.get("quality") == "invalid":
+        parts.append("(lower(json_extract(payload,'$.email_quality'))='invalid' OR contact_state='bounce')")
+    elif params.get("quality") == "unverified":
+        parts.append("email IS NOT NULL AND coalesce(trim(lower(json_extract(payload,'$.email_quality'))),'') IN ('','unverified') AND contact_state<>'bounce'")
     elif params.get("quality") == "inferred":
         parts.append("json_extract(payload,'$.derived_sector')=1")
     seniority = str(params.get("seniority") or "").strip().lower()

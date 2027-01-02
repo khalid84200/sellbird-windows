@@ -576,6 +576,7 @@
           </div>
           <div class="dir-lists-bar-group dir-tags-group">
             <button type="button" class="btn btn-secondary btn-sm" id="dir-manage-tags-btn" data-en="Tags">Étiquettes</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="dir-email-tools-btn" data-en="Email tools">Outils e-mail</button>
             <select class="form-input dir-tag-mode-select" id="dir-tag-mode" aria-label="Combinaison des étiquettes" data-en-aria-label="Tag matching mode" hidden>
               <option value="all" data-en="All selected tags (AND)">Toutes les étiquettes (ET)</option>
               <option value="any" data-en="Any selected tag (OR)">Au moins une étiquette (OU)</option>
@@ -597,11 +598,11 @@
           <div class="dir-field" id="dir-city-wrap">
             <label for="dir-city"><span data-en="City">Ville</span></label>
             <div class="dir-multi-input">
-              <input class="form-input" name="city" id="dir-city" maxlength="256" placeholder="Tanger, Kénitra…" data-en-placeholder="Tangier, Kenitra…">
+              <input class="form-input" name="city" id="dir-city" maxlength="256" placeholder="Tanger, Kénitra…" data-en-placeholder="e.g. Tangier">
               <button type="button" class="btn btn-secondary btn-sm dir-add-btn" id="dir-city-add" aria-label="Ajouter cette ville" data-en-aria-label="Add this city" title="Ajouter cette ville" data-en-title="Add this city">+</button>
             </div>
           </div>
-          <label class="dir-field"><span data-en="Keyword / company">Mot-clé / entreprise</span><input class="form-input" id="dir-query" maxlength="256" type="search" placeholder="Nom, entreprise, e-mail…" data-en-placeholder="Name, company, email…" aria-label="Rechercher dans ma base" data-en-aria-label="Search my local base"></label>
+          <label class="dir-field"><span data-en="Keyword / company">Mot-clé / entreprise</span><input class="form-input" id="dir-query" maxlength="256" type="search" placeholder="Nom, entreprise, e-mail…" data-en-placeholder="Name, company…" aria-label="Rechercher dans ma base" data-en-aria-label="Search my local base"></label>
           <button class="btn btn-primary dir-search-submit" type="button" id="dir-search-btn"><svg class="icon premium-icon" aria-hidden="true"><use href="#i-discover"/></svg><span data-en="Search">Rechercher</span></button>
         </div>
 
@@ -623,8 +624,13 @@
                 <option value="bounce" data-en="Bounced">Rebond</option><option value="unknown" data-en="No history">Sans historique</option>
               </select></label>
               <label class="dir-field"><span data-en="Data quality">Qualité des données</span><select class="form-input" name="quality">
-                <option value="" data-en="All records">Toutes les fiches</option><option value="missing" data-en="No email">Sans e-mail</option>
-                <option value="estimated" data-en="Estimated email">E-mail estimé</option><option value="verified" data-en="Verified by source">E-mail vérifié selon la source</option>
+                <option value="" data-en="All records">Toutes les fiches</option>
+                <option value="verified" data-en="Verified">Vérifié</option>
+                <option value="risky" data-en="Risky">Risqué</option>
+                <option value="estimated" data-en="Guessed">Supposé</option>
+                <option value="invalid" data-en="Invalid / bounce">Invalide / rebond</option>
+                <option value="unverified" data-en="Unverified">Non vérifié</option>
+                <option value="missing" data-en="No email">Sans e-mail</option>
                 <option value="inferred" data-en="Inferred industry">Secteur déduit</option>
               </select></label>
               <label class="dir-field"><span data-en="Seniority">Niveau hiérarchique</span><select class="form-input" name="seniority" id="dir-seniority">
@@ -692,6 +698,8 @@
             <button type="button" class="btn btn-secondary btn-sm" id="dir-bulk-add-list" disabled data-en="Add to list">Ajouter à une liste</button>
             <button type="button" class="btn btn-secondary btn-sm" id="dir-bulk-remove-list" disabled data-en="Remove from list">Retirer d’une liste</button>
             <button type="button" class="btn btn-secondary btn-sm" id="dir-bulk-tags" disabled data-en="Manage tags">Étiquettes</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="dir-bulk-verify-emails" disabled data-en="Verify emails">Vérifier les e-mails</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="dir-complete-emails-btn" data-en="Fill missing emails">Compléter les manquants</button>
             <button type="button" class="btn btn-primary btn-sm" id="dir-bulk-campaign-commercial" disabled data-en="Sales draft">Campagne commerciale</button>
             <button type="button" class="btn btn-secondary btn-sm" id="dir-bulk-campaign-application" disabled data-en="Application draft">Candidature spontanée</button>
           </div>
@@ -729,6 +737,7 @@
         <div id="dir-actions">
           <button class="btn btn-primary btn-sm" id="dir-bookmark" aria-pressed="false" data-en="Add to my list">Ajouter à ma liste</button>
           <button class="btn btn-secondary btn-sm" id="dir-compose" data-en="Write a draft">Rédiger un brouillon</button>
+          <button class="btn btn-secondary btn-sm" id="dir-card-verify-email" data-en="Verify email">Vérifier l’e-mail</button>
           <button class="btn btn-ghost btn-sm" id="dir-edit" data-en="Edit">Modifier</button>
         </div>
         <div id="dir-editor-memberships" class="dir-editor-memberships" hidden></div>
@@ -813,6 +822,63 @@
         <p class="dir-error" id="dir-saved-searches-error" role="alert" data-no-i18n hidden></p>
         <p class="dir-hint" id="dir-saved-searches-status" role="status" data-no-i18n hidden></p>
         <div id="dir-saved-searches-items" class="dir-lists-items" data-no-i18n></div>
+      </dialog>
+      <dialog class="modal dir-lists-modal" id="dir-email-tools-dialog" aria-labelledby="dir-email-tools-title">
+        <div class="dir-line">
+          <h2 id="dir-email-tools-title" tabindex="-1" data-en="Email finder & verifier">Recherche et vérification d’e-mails</h2>
+          <button type="button" class="dir-link" data-dir-modal-close="email-tools-dialog" data-en="Close">Fermer</button>
+        </div>
+        <p class="dir-hint" data-en="Reuses local and community records first (0 €). Paid external verifiers are never enabled automatically and always require your confirmation.">Réutilise d’abord vos contacts locaux et la base communautaire (0 €). Aucun fournisseur externe payant n’est activé automatiquement sans votre confirmation explicite.</p>
+        <div class="sc-tabs dir-et-tabs" role="tablist" aria-label="Outils e-mail" data-en-aria-label="Email tools">
+          <button type="button" class="sc-tab" id="dir-et-tab-domain" role="tab" data-et-tab="domain" aria-selected="true" data-en="By domain">Par domaine</button>
+          <button type="button" class="sc-tab" id="dir-et-tab-person" role="tab" data-et-tab="person" aria-selected="false" data-en="By person">Par personne</button>
+          <button type="button" class="sc-tab" id="dir-et-tab-verify" role="tab" data-et-tab="verify" aria-selected="false" data-en="Verify">Vérifier</button>
+          <button type="button" class="sc-tab" id="dir-et-tab-complete" role="tab" data-et-tab="complete" aria-selected="false" data-en="Fill missing">Compléter</button>
+        </div>
+        <p class="dir-error" id="dir-et-error" role="alert" data-no-i18n hidden></p>
+        <div id="dir-et-confirm-box" class="dir-confirm-box" hidden></div>
+
+        <section id="dir-et-pane-domain" class="dir-et-pane">
+          <form id="dir-et-domain-form" class="dir-modal-row">
+            <input class="form-input" id="dir-et-domain-input" maxlength="200" placeholder="entreprise.ma" data-en-placeholder="company.com" aria-label="Domaine de l’entreprise" data-en-aria-label="Company domain">
+            <button type="submit" class="btn btn-primary btn-sm" id="dir-et-domain-submit" data-en="Search domain">Rechercher</button>
+          </form>
+        </section>
+
+        <section id="dir-et-pane-person" class="dir-et-pane" hidden>
+          <form id="dir-et-person-form" class="dir-modal-col">
+            <div class="dir-modal-row">
+              <input class="form-input" id="dir-et-first" maxlength="100" placeholder="Prénom" data-en-placeholder="First name" aria-label="Prénom" data-en-aria-label="First name">
+              <input class="form-input" id="dir-et-last" maxlength="100" placeholder="Nom" data-en-placeholder="Last name" aria-label="Nom" data-en-aria-label="Last name">
+            </div>
+            <div class="dir-modal-row">
+              <input class="form-input" id="dir-et-company" maxlength="160" placeholder="Entreprise" data-en-placeholder="Company" aria-label="Entreprise" data-en-aria-label="Company">
+              <input class="form-input" id="dir-et-person-domain" maxlength="200" placeholder="Domaine (facultatif)" data-en-placeholder="Domain (optional)" aria-label="Domaine" data-en-aria-label="Domain">
+            </div>
+            <label class="dir-check"><input type="checkbox" id="dir-et-person-paid"> <span data-en="Use configured external verifier if needed (confirmation required)">Vérifier via un fournisseur externe configuré (confirmation requise)</span></label>
+            <button type="submit" class="btn btn-primary btn-sm" id="dir-et-person-submit" data-en="Find email">Trouver l’e-mail</button>
+          </form>
+        </section>
+
+        <section id="dir-et-pane-verify" class="dir-et-pane" hidden>
+          <form id="dir-et-verify-form" class="dir-modal-col">
+            <div class="dir-modal-row">
+              <input class="form-input" id="dir-et-verify-input" type="email" maxlength="256" placeholder="nom@entreprise.ma" data-en-placeholder="name@company.com" aria-label="Adresse e-mail à vérifier" data-en-aria-label="Email address to verify">
+              <button type="submit" class="btn btn-primary btn-sm" id="dir-et-verify-submit" data-en="Verify address">Vérifier</button>
+            </div>
+            <label class="dir-check"><input type="checkbox" id="dir-et-verify-paid"> <span data-en="Use configured external verifier (confirmation required)">Utiliser un fournisseur externe configuré (confirmation requise)</span></label>
+          </form>
+        </section>
+
+        <section id="dir-et-pane-complete" class="dir-et-pane" hidden>
+          <div class="dir-modal-row">
+            <button type="button" class="btn btn-secondary btn-sm" id="dir-et-complete-preview-btn" data-en="Preview missing emails">Prévisualiser les manques</button>
+            <button type="button" class="btn btn-primary btn-sm" id="dir-et-complete-apply-btn" disabled data-en="Apply proposals">Appliquer les propositions</button>
+          </div>
+          <p class="dir-hint" data-en="Proposals deduced from local patterns are marked Guessed (never Verified) and never overwrite locked fields.">Les adresses déduites de modèles locaux restent marquées « Supposé » (jamais « Vérifié ») et ne modifient jamais un champ verrouillé.</p>
+        </section>
+
+        <div id="dir-et-results" class="dir-et-results" role="status" aria-live="polite" data-no-i18n></div>
       </dialog>
       <dialog class="modal" id="dir-uploader" aria-labelledby="dir-uploader-title">
         <div class="dir-line"><h2 id="dir-uploader-title" data-en="Import into My contacts">Importer dans Mes contacts</h2><button type="button" class="dir-link" data-close data-en="Close">Fermer</button></div>

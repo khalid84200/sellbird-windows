@@ -41,8 +41,11 @@ const localDirectory = (() => {
   })[s] || s;
   const qualityFilterLabel = q => ({
     missing: T('Sans e-mail', 'No email'),
-    estimated: T('E-mail estimé', 'Estimated email'),
-    verified: T('E-mail vérifié', 'Verified email'),
+    estimated: T('Supposé', 'Guessed'),
+    verified: T('Vérifié', 'Verified'),
+    risky: T('Risqué', 'Risky'),
+    invalid: T('Invalide / rebond', 'Invalid / bounce'),
+    unverified: T('Non vérifié', 'Unverified'),
     inferred: T('Secteur déduit', 'Inferred industry'),
   })[q] || q;
   const date = s => s ? new Date(s).toLocaleDateString(loc()) : '—';
@@ -56,12 +59,22 @@ const localDirectory = (() => {
       .map(word => Array.from(word)[0]).join('').toUpperCase();
     return `<span class="dir-monogram" aria-hidden="true" data-initials="${esc(initials)}"></span>`;
   }
+  const emailStatusMeta = st => ({
+    verified: {label: T('Vérifié', 'Verified'), cls: 'dir-qual-good'},
+    risky: {label: T('Risqué', 'Risky'), cls: 'dir-qual-warn'},
+    guess: {label: T('Supposé', 'Guessed'), cls: 'dir-qual-warn'},
+    invalid: {label: T('Invalide', 'Invalid'), cls: 'dir-qual-bad'},
+    unverified: {label: T('Non vérifié', 'Unverified'), cls: 'dir-qual-neutral'},
+  })[st] || {label: T('Non vérifié', 'Unverified'), cls: 'dir-qual-neutral'};
   const qualityInfo = c => {
     if (c.bounced === 'yes') return {label: T('Rebond signalé', 'Bounce reported'), cls: 'dir-qual-bad'};
     if (!c.email) return {label: T('E-mail absent', 'No email'), cls: 'dir-qual-muted'};
-    if (c.email_quality?.toLowerCase() === 'verified') return {label: T('Vérifié selon la source', 'Verified by source'), cls: 'dir-qual-good'};
-    if (c.email_quality?.toLowerCase() === 'extrapolated') return {label: T('E-mail estimé', 'Estimated email'), cls: 'dir-qual-warn'};
-    return {label: T('E-mail à vérifier', 'Email to verify'), cls: 'dir-qual-neutral'};
+    const q = (c.email_quality || '').toLowerCase();
+    if (q === 'verified') return emailStatusMeta('verified');
+    if (q === 'risky') return emailStatusMeta('risky');
+    if (q === 'extrapolated' || q === 'guess') return emailStatusMeta('guess');
+    if (q === 'invalid') return emailStatusMeta('invalid');
+    return emailStatusMeta('unverified');
   };
   const quality = c => qualityInfo(c).label;
   const starSvg = saved => `<svg class="dir-star-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4 6.1 20.5l1.2-6.5L2.5 9.4l6.6-.9z" fill="${saved ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>`;
@@ -213,7 +226,7 @@ const localDirectory = (() => {
       }
     }
     const hasSel = effCount > 0 && !bulkBusy;
-    for (const id of ['bulk-add-list', 'bulk-remove-list', 'bulk-tags', 'bulk-campaign-commercial', 'bulk-campaign-application']) {
+    for (const id of ['bulk-add-list', 'bulk-remove-list', 'bulk-tags', 'bulk-verify-emails', 'bulk-campaign-commercial', 'bulk-campaign-application']) {
       if (el(id)) el(id).disabled = !hasSel;
     }
     if (el('sel-clear')) el('sel-clear').disabled = !effCount || bulkBusy;
@@ -958,7 +971,7 @@ const localDirectory = (() => {
       [T('Lieu de travail', 'Work location'), work || (!hq ? T('Non renseigné', 'Not provided') : '')],
       [T('Siège de l’entreprise', 'Company HQ'), hq && normTerm(hq) !== normTerm(work) ? hq : (!work ? hq : '')],
       [T('E-mail', 'Email'), c.email || T('Non renseigné', 'Not provided')],
-      [T('Fiabilité', 'Reliability'), quality(c) + (c.email_checked ? ' · ' + date(c.email_checked) : '')],
+      [T('Fiabilité', 'Reliability'), [quality(c), c.email_source || '', c.email_checked ? date(c.email_checked) : ''].filter(Boolean).join(' · ')],
       [T('Téléphone direct', 'Direct phone'), c.phone || T('Non renseigné', 'Not provided')],
       [T('Standard', 'Switchboard'), c.company_phone],
       [T('Origine et mise à jour', 'Source & updated'), [c.source, c.updated ? date(c.updated) : ''].filter(Boolean).join(' · ')],
@@ -2838,6 +2851,214 @@ const localDirectory = (() => {
   }
   if (el('bulk-campaign-commercial')) el('bulk-campaign-commercial').onclick = () => launchBulkCampaign('commercial');
   if (el('bulk-campaign-application')) el('bulk-campaign-application').onclick = () => launchBulkCampaign('application');
+
+  // ── Mission 21D: Email Finder, Single/Bulk Verifier & Post-Import Completion ──
+  let etActiveTab = 'domain';
+  let etCompleteProposals = [];
+  let etPendingConfirmFn = null;
+  const etSetErr = msg => {
+    const node = el('et-error');
+    if (!node) return;
+    node.textContent = msg || '';
+    node.hidden = !msg;
+  };
+  const etClearConfirm = () => {
+    etPendingConfirmFn = null;
+    const box = el('et-confirm-box');
+    if (box) { box.hidden = true; box.replaceChildren(); }
+  };
+  const etShowConfirm = (res, onConfirm) => {
+    const box = el('et-confirm-box');
+    if (!box) return;
+    etPendingConfirmFn = onConfirm;
+    box.className = 'dir-confirm-box';
+    box.innerHTML = `
+      <strong>${esc(T('Confirmation avant appel externe', 'Confirm before external call'))}</strong>
+      <p class="dir-hint">${esc(res.estimated_cost_note || '')} ${esc(res.uncertainty || '')}</p>
+      <div class="dir-modal-row">
+        <button type="button" class="btn btn-primary btn-sm" id="dir-et-confirm-yes">${esc(T('Confirmer et lancer', 'Confirm and run'))}</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="dir-et-confirm-no">${esc(T('Annuler', 'Cancel'))}</button>
+      </div>`;
+    box.hidden = false;
+    el('et-confirm-no').onclick = () => etClearConfirm();
+    el('et-confirm-yes').onclick = async () => {
+      const fn = etPendingConfirmFn;
+      etClearConfirm();
+      if (fn) await fn();
+    };
+  };
+  const etRenderBadge = st => {
+    const m = emailStatusMeta(st);
+    return `<span class="dir-status dir-qual ${esc(m.cls)}">${esc(m.label)}</span>`;
+  };
+  const etRenderCard = item => {
+    const meta = [
+      item.source ? `${T('Source', 'Source')} : ${item.source}` : '',
+      item.verified_at ? `${T('Vérifié le', 'Checked')} ${date(item.verified_at)}` : T('Date non renseignée', 'Not verified yet'),
+      item.cost_note || '',
+    ].filter(Boolean).join(' · ');
+    return `<div class="dir-et-card">
+      <div class="dir-et-card-head">
+        <strong dir="auto">${esc(item.email || item.candidate_email || T('Aucune adresse trouvée', 'No email found'))}</strong>
+        ${etRenderBadge(item.status || 'unverified')}
+      </div>
+      ${item.name || item.company ? `<span class="dir-hint" dir="auto">${esc([item.name, item.title, item.company].filter(Boolean).join(' · '))}</span>` : ''}
+      <span class="dir-hint">${esc(meta)}</span>
+      ${item.uncertainty ? `<span class="dir-hint">${esc(item.uncertainty)}</span>` : ''}
+    </div>`;
+  };
+  function etSwitchTab(next) {
+    etActiveTab = next;
+    etSetErr('');
+    etClearConfirm();
+    for (const tab of ['domain', 'person', 'verify', 'complete']) {
+      el('et-tab-' + tab)?.setAttribute('aria-selected', String(tab === next));
+      const pane = el('et-pane-' + tab);
+      if (pane) pane.hidden = tab !== next;
+    }
+    if (el('et-results')) el('et-results').replaceChildren();
+  }
+  function openEmailToolsDialog(tab = 'domain', trigger = null) {
+    dialogTriggerEl = trigger || el('email-tools-btn');
+    etCompleteProposals = [];
+    if (el('et-complete-apply-btn')) el('et-complete-apply-btn').disabled = true;
+    etSwitchTab(tab);
+    el('email-tools-dialog')?.showModal();
+    el('email-tools-title')?.focus({preventScroll: true});
+  }
+  el('email-tools-dialog')?.addEventListener('close', () => restoreDialogFocus('email-tools-btn'));
+  if (el('email-tools-btn')) el('email-tools-btn').onclick = e => openEmailToolsDialog('domain', e.currentTarget);
+  if (el('complete-emails-btn')) el('complete-emails-btn').onclick = e => openEmailToolsDialog('complete', e.currentTarget);
+  for (const tab of ['domain', 'person', 'verify', 'complete']) {
+    el('et-tab-' + tab)?.addEventListener('click', () => etSwitchTab(tab));
+  }
+  if (el('et-domain-form')) el('et-domain-form').onsubmit = async e => {
+    e.preventDefault();
+    etSetErr('');
+    etClearConfirm();
+    try {
+      const res = await request('email_find_domain', {domain: el('et-domain-input')?.value || ''});
+      const head = `<p class="dir-hint">${esc(T(
+        `Domaine : ${res.domain} · Modèle : ${res.pattern} (${res.pattern_source}) · ${res.reused_count} fiche(s) réutilisée(s) · ${res.cost_note}`,
+        `Domain: ${res.domain} · Pattern: ${res.pattern} (${res.pattern_source}) · ${res.reused_count} reused · ${res.cost_note}`
+      ))}</p>`;
+      el('et-results').innerHTML = head + (res.items?.length
+        ? res.items.map(etRenderCard).join('')
+        : `<p class="dir-hint">${esc(T('Aucune fiche locale ou communautaire trouvée pour ce domaine.', 'No local or community record found for this domain.'))}</p>`);
+    } catch (err) { etSetErr(err.message); }
+  };
+  const runEtPerson = async (confirmPaid = false) => {
+    etSetErr('');
+    try {
+      const usePaid = Boolean(el('et-person-paid')?.checked);
+      const res = await request('email_find_person', {
+        first_name: el('et-first')?.value || '',
+        last_name: el('et-last')?.value || '',
+        company: el('et-company')?.value || '',
+        domain: el('et-person-domain')?.value || '',
+        verify: usePaid,
+        use_paid_provider: usePaid,
+        confirm_paid: confirmPaid,
+      });
+      if (res.requires_paid_confirmation) {
+        etShowConfirm(res, () => runEtPerson(true));
+        return;
+      }
+      el('et-results').innerHTML = etRenderCard(res);
+    } catch (err) { etSetErr(err.message); }
+  };
+  if (el('et-person-form')) el('et-person-form').onsubmit = e => { e.preventDefault(); runEtPerson(false); };
+  const runEtVerify = async (confirmPaid = false) => {
+    etSetErr('');
+    try {
+      const usePaid = Boolean(el('et-verify-paid')?.checked);
+      const res = await request('email_verify', {
+        email: el('et-verify-input')?.value || '',
+        use_paid_provider: usePaid,
+        confirm_paid: confirmPaid,
+      });
+      if (res.requires_paid_confirmation) {
+        etShowConfirm(res, () => runEtVerify(true));
+        return;
+      }
+      el('et-results').innerHTML = etRenderCard(res);
+    } catch (err) { etSetErr(err.message); }
+  };
+  if (el('et-verify-form')) el('et-verify-form').onsubmit = e => { e.preventDefault(); runEtVerify(false); };
+  if (el('et-complete-preview-btn')) el('et-complete-preview-btn').onclick = async () => {
+    etSetErr('');
+    try {
+      const res = await request('email_complete_missing', {scope: 'missing', preview: true});
+      etCompleteProposals = res.items || [];
+      if (el('et-complete-apply-btn')) el('et-complete-apply-btn').disabled = !etCompleteProposals.length;
+      const head = `<p class="dir-hint">${esc(T(
+        `${fmt(res.proposed_count)} proposition(s) · ${fmt(res.skipped_count)} ignorée(s) · ${res.cost_note}`,
+        `${fmt(res.proposed_count)} proposal(s) · ${fmt(res.skipped_count)} skipped · ${res.cost_note}`
+      ))}</p>`;
+      el('et-results').innerHTML = head + (etCompleteProposals.length
+        ? etCompleteProposals.map(etRenderCard).join('')
+        : `<p class="dir-hint">${esc(T('Aucune fiche sans e-mail complétable localement.', 'No missing-email record can be filled locally.'))}</p>`);
+    } catch (err) { etSetErr(err.message); }
+  };
+  if (el('et-complete-apply-btn')) el('et-complete-apply-btn').onclick = async () => {
+    etSetErr('');
+    try {
+      const res = await request('email_complete_missing', {scope: 'missing', preview: false});
+      etCompleteProposals = [];
+      el('et-complete-apply-btn').disabled = true;
+      el('et-results').innerHTML = `<p class="dir-hint">${esc(T(
+        `${fmt(res.applied_count)} fiche(s) complétée(s) avec le statut « Supposé » · ${fmt(res.skipped_count)} ignorée(s).`,
+        `${fmt(res.applied_count)} card(s) updated as Guessed · ${fmt(res.skipped_count)} skipped.`
+      ))}</p>`;
+      if (data) await load(data.page);
+    } catch (err) { etSetErr(err.message); }
+  };
+  if (el('bulk-verify-emails')) el('bulk-verify-emails').onclick = async () => {
+    if (bulkBusy) return;
+    bulkBusy = true;
+    updateBulkBar();
+    setBulkFeedback('');
+    try {
+      const res = await request('email_verify_bulk', {
+        ...currentSelectionPayload(),
+        use_paid_provider: false,
+      });
+      const c = res.status_counts || {};
+      setBulkFeedback(T(
+        `Vérification terminée (0 €) : ${fmt(res.verified_emails_count)} adresse(s) traitée(s) · ${fmt(c.verified || 0)} vérifiée(s), ${fmt(c.risky || 0)} risquée(s), ${fmt(c.guess || 0)} supposée(s), ${fmt(c.invalid || 0)} invalide(s), ${fmt(c.unverified || 0)} non vérifiée(s) · ${fmt(res.reused_count)} déjà vérifiée(s), ${fmt(res.missing_count)} sans e-mail.`,
+        `Verification complete (0 €): ${fmt(res.verified_emails_count)} checked · ${fmt(c.verified || 0)} verified, ${fmt(c.risky || 0)} risky, ${fmt(c.guess || 0)} guessed, ${fmt(c.invalid || 0)} invalid, ${fmt(c.unverified || 0)} unverified · ${fmt(res.reused_count)} reused, ${fmt(res.missing_count)} missing.`
+      ));
+      if (data) await load(data.page);
+    } catch (err) {
+      setBulkFeedback(err.message || T('Échec de la vérification.', 'Verification failed.'), true);
+    } finally {
+      bulkBusy = false;
+      updateBulkBar();
+    }
+  };
+  if (el('card-verify-email')) el('card-verify-email').onclick = async () => {
+    if (!editing?.email) {
+      el('saved-state').textContent = T('Aucune adresse e-mail sur cette fiche.', 'No email address on this record.');
+      return;
+    }
+    el('card-verify-email').disabled = true;
+    try {
+      const res = await request('email_verify_bulk', {scope: 'ids', card_ids: [editing.id], use_paid_provider: false, force: true});
+      const v = res.results?.[0];
+      if (v) {
+        editing.email_quality = v.status;
+        editing.email_checked = v.verified_at || editing.email_checked;
+        editing.email_source = v.source;
+        renderCardText(editing);
+        el('saved-state').textContent = `${emailStatusMeta(v.status).label} · ${v.source}${v.uncertainty ? ' · ' + v.uncertainty : ''}`;
+      }
+      if (data) await load(data.page);
+    } catch (err) {
+      el('saved-state').textContent = err.message;
+    } finally {
+      el('card-verify-email').disabled = false;
+    }
+  };
   document.addEventListener('sellbird-language-change', () => {
     updateEntityTabs();
     renderChips();
